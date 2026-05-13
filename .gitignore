@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+
+# Node
+node_modules/
+frontend/dist/
+*.log
+.pnpm-store/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local env / secrets
+.env
+.env.local
+ops/.env
+secrets/
+credentials.*
+
+# Build outputs
+backend/dist/
+backend/build/
+
+# Backend is its own git repo (see backend/.git/); parent monorepo only
+# tracks docs/issues/frontend/ops/compose/README.
+backend/
