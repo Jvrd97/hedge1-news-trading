@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from "react";
 
 import { HealthPage } from "@/pages/HealthPage";
 import { NewsPage } from "@/pages/NewsPage";
+import { SignalsPage } from "@/pages/SignalsPage";
 
 import "./index.css";
 
@@ -15,10 +16,12 @@ const queryClient = new QueryClient({
   },
 });
 
-type Route = "health" | "news";
+type Route = "health" | "news" | "signals";
 
 function getRoute(): Route {
-  return window.location.hash === "#/news" ? "news" : "health";
+  if (window.location.hash === "#/news") return "news";
+  if (window.location.hash === "#/signals") return "signals";
+  return "health";
 }
 
 function Nav({ current }: { current: Route }) {
@@ -34,6 +37,7 @@ function Nav({ current }: { current: Route }) {
     <nav className="fixed top-0 left-0 right-0 z-10 flex gap-2 px-6 py-3 bg-background/80 backdrop-blur border-b border-border">
       <a href="#/" className={linkClass("health")}>Health</a>
       <a href="#/news" className={linkClass("news")}>News</a>
+      <a href="#/signals" className={linkClass("signals")}>Signals</a>
     </nav>
   );
 }
@@ -53,7 +57,13 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <Nav current={route} />
       <div className="pt-12">
-        {route === "news" ? <NewsPage /> : <HealthPage />}
+        {route === "news" ? (
+          <NewsPage />
+        ) : route === "signals" ? (
+          <SignalsPage />
+        ) : (
+          <HealthPage />
+        )}
       </div>
     </QueryClientProvider>
   );

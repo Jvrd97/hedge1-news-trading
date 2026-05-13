@@ -43,6 +43,11 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
+      QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
+      DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=2).status == 200 else 1)"]
       interval: 5s
@@ -63,6 +68,11 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
+      QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
+      DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
@@ -70,11 +80,25 @@ services:
   frontend:
     build:
       context: ./frontend/
+      target: build
     command: bun run dev --host
     ports:
       - 3000:3000
 
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama_data:/root/.ollama
+    # Pull qwen:3.5b on startup (comment out if you want manual control)
+    # entrypoint: /bin/sh
+    # command: -c "ollama serve &/PID=$$! && sleep 2 && ollama pull qwen:3.5b && wait $$PID"
 
 
 volumes:
   postgres_data:
+  ollama_data:
