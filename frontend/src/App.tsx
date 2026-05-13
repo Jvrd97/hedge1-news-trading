@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState, useCallback } from "react";
 
 import { HealthPage } from "@/pages/HealthPage";
+import { NewsPage } from "@/pages/NewsPage";
 
 import "./index.css";
 
@@ -14,15 +15,46 @@ const queryClient = new QueryClient({
   },
 });
 
+type Route = "health" | "news";
+
+function getRoute(): Route {
+  return window.location.hash === "#/news" ? "news" : "health";
+}
+
+function Nav({ current }: { current: Route }) {
+  const linkClass = (route: Route) =>
+    [
+      "px-3 py-1 rounded text-sm font-medium transition-colors",
+      current === route
+        ? "bg-accent text-accent-foreground"
+        : "text-muted-foreground hover:text-foreground",
+    ].join(" ");
+
+  return (
+    <nav className="fixed top-0 left-0 right-0 z-10 flex gap-2 px-6 py-3 bg-background/80 backdrop-blur border-b border-border">
+      <a href="#/" className={linkClass("health")}>Health</a>
+      <a href="#/news" className={linkClass("news")}>News</a>
+    </nav>
+  );
+}
+
 export function App() {
+  const [route, setRoute] = useState<Route>(getRoute);
+
+  const handleHashChange = useCallback(() => setRoute(getRoute()), []);
+
   useEffect(() => {
-    // Slice #1 ships dark theme only per issue 1 acceptance.
     document.documentElement.classList.add("dark");
-  }, []);
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, [handleHashChange]);
 
   return (
     <QueryClientProvider client={queryClient}>
-      <HealthPage />
+      <Nav current={route} />
+      <div className="pt-12">
+        {route === "news" ? <NewsPage /> : <HealthPage />}
+      </div>
     </QueryClientProvider>
   );
 }
