@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState, useCallback } from "react";
 
+import { AccountPage } from "@/pages/AccountPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { NewsPage } from "@/pages/NewsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
@@ -16,11 +17,12 @@ const queryClient = new QueryClient({
   },
 });
 
-type Route = "health" | "news" | "signals";
+type Route = "health" | "news" | "signals" | "account";
 
 function getRoute(): Route {
   if (window.location.hash === "#/news") return "news";
   if (window.location.hash === "#/signals") return "signals";
+  if (window.location.hash === "#/account") return "account";
   return "health";
 }
 
@@ -38,6 +40,7 @@ function Nav({ current }: { current: Route }) {
       <a href="#/" className={linkClass("health")}>Health</a>
       <a href="#/news" className={linkClass("news")}>News</a>
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
+      <a href="#/account" className={linkClass("account")}>Account</a>
     </nav>
   );
 }
@@ -61,6 +64,8 @@ export function App() {
           <NewsPage />
         ) : route === "signals" ? (
           <SignalsPage />
+        ) : route === "account" ? (
+          <AccountPage />
         ) : (
           <HealthPage />
         )}
