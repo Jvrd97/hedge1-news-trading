@@ -16,6 +16,7 @@ dependencies = [
     "python-json-logger>=2.0.7",
     "httpx>=0.28",
     "docker>=7.1",
+    "croniter>=3.0",
 ]
 
 [dependency-groups]
@@ -71,13 +72,13 @@ namespace_packages = true
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*", "pythonjsonlogger.*", "docker.*"]
+module = ["testcontainers.*", "pythonjsonlogger.*", "docker.*", "croniter.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers --cov=src --cov-fail-under=70"
 
 [tool.coverage.run]
 source = ["src"]

@@ -1,8 +1,8 @@
 # hedge1
 
-Autonomous demo-trading system: news → LLM analysis → Capital.com demo trades, with a React dashboard. Modular monolith, async Python 3.12, Postgres 16, Bun-built React frontend served by FastAPI.
+Autonomous demo-trading system: news → LLM analysis → Capital.com demo trades, with a React dashboard. Modular monolith, async Python 3.14, Postgres 16, Bun-built React frontend served by FastAPI.
 
-Architecture lives in [`docs/architecture/`](docs/architecture/) and design decisions in [`docs/adr/`](docs/adr/). Slice #1 (this commit) is the **foundation**: end-to-end skeleton that proves Docker → Postgres → Alembic → FastAPI → React → browser before any business logic lands.
+Architecture lives in [`docs/architecture/`](docs/architecture/) and design decisions in [`docs/adr/`](docs/adr/). Slice #1 is the **foundation-to-scheduler** vertical: news ingestion → Qwen filter → GPT analysis → risk → demo execution, driven automatically by an in-process hourly scheduler (ADR-0021).
 
 ## Quickstart (5 steps)
 
@@ -25,7 +25,10 @@ curl http://localhost:8000/api/health        # → {"status":"ok","db":"1"}
 open  http://localhost:8000                  # browser → dark HealthPage with "healthy" badge
 ```
 
-`docker compose ps` should show `postgres` and `hedge1-web` both `healthy` within ~60s of `up`.
+`docker compose up -d --build` starts all four services — `postgres`, `ollama`,
+`hedge1-web`, `hedge1-scheduler` — and `docker compose ps` should show every one
+`healthy` within ~60s. The scheduler then runs `run_hourly_chain` automatically
+at the top of every hour (see [Scheduler](#scheduler) below).
 
 ## Development
 
@@ -34,7 +37,7 @@ open  http://localhost:8000                  # browser → dark HealthPage with 
 ```bash
 cd backend
 uv sync                                       # creates .venv and installs deps
-uv run pytest                                 # integration test via testcontainers-postgres
+uv run pytest                                 # testcontainers-postgres; gated at 70% coverage
 uv run mypy --strict src/
 uv run ruff check src/ tests/
 ```
@@ -55,8 +58,9 @@ The production image (`backend/Dockerfile`) builds the frontend with Bun in a mu
 ## Layout
 
 ```
-backend/        Python 3.12 modular monolith (FastAPI + SQLAlchemy + Alembic)
+backend/        Python 3.14 modular monolith (FastAPI + SQLAlchemy + Alembic)
   src/<module>/{api,services,models,...}.py per ADR-0002
+  src/scheduler/main.py                      hedge1-scheduler entrypoint (ADR-0021)
   tests/{unit,integration}/                  testcontainers + VCR cassettes
   alembic/                                   single migration chain (ADR-0017)
 frontend/       Bun + React 19 + Tailwind 4 + shadcn/ui (ADR-0022)
@@ -64,7 +68,9 @@ docs/
   adr/          architecture decision records
   architecture/ C4 container / component / data flow
 ops/.env.example all configurable env vars, no secrets committed
-docker-compose.yml postgres + hedge1-web (+ hedge1-cli profile for ad-hoc runs)
+scripts/e2e_smoke.py  manual end-to-end smoke test against real dependencies
+docker-compose.yml postgres + ollama + hedge1-web + hedge1-scheduler
+                   (+ hedge1-cli profile for ad-hoc runs)
 issues/         kanban issues; closed/ archive
 ```
 
@@ -78,10 +84,29 @@ The hard rules live in [`.claude/CLAUDE.md`](.claude/CLAUDE.md). Highlights:
 - Structured JSON logs to stdout; no `errors` table (ADR-0016)
 - Demo Capital.com only in v1 (ADR-0018)
 
+## Scheduler
+
+`hedge1-scheduler` is the third entrypoint (ADR-0021): an in-process `croniter` +
+`asyncio` loop that calls `run_hourly_chain` at the top of every hour. It is part
+of `docker compose up` — no host crontab, no separate deploy step. The cron
+expression lives in code (`backend/src/scheduler/main.py`), capped at one replica;
+the Postgres advisory lock in `run_hourly_chain` is the defense-in-depth.
+
+```bash
+# Watch the scheduler — structured JSON: "scheduler_started", then "tick_started"
+# / "tick_finished" at each :00.
+docker compose logs -f hedge1-scheduler
+
+# Restart is transparent — restart: unless-stopped resumes the loop. A missed
+# tick during downtime is skipped, not caught up (ADR-0021).
+docker compose restart hedge1-scheduler
+```
+
 ## Trigger hourly chain manually
 
-The full pipeline (news ingest → Qwen filter → GPT analysis → risk → demo execution)
-runs as one CLI command — no scheduler needed for development:
+The same pipeline (news ingest → Qwen filter → GPT analysis → risk → demo
+execution) is also a one-shot CLI command — use it to force a tick for dev,
+debug, or smoke tests instead of waiting for the next hour:
 
 ```bash
 docker compose run --rm hedge1-cli hourly-chain
@@ -96,6 +121,17 @@ are skipped (logged as `phase2_skipped_no_capital_creds` /
 The dashboard exposes the same trigger as a button on `#/signals`; results land on
 `#/signals` (analysis) and `#/trades` (executions).
 
+## Smoke test
+
+`scripts/e2e_smoke.py` runs one `run_hourly_chain` against the *real* dependencies
+(Capital.com demo, OpenAI, Ollama) and prints a before/after summary of news,
+`llm_calls`, signal and trade row counts plus the demo account balance delta.
+Requires a populated `.env`:
+
+```bash
+cd backend && uv run python ../scripts/e2e_smoke.py
+```
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -106,7 +142,8 @@ The dashboard exposes the same trigger as a button on `#/signals`; results land 
 | `Live trading requires both CAPITAL_COM_MODE=live AND LIVE_TRADING_CONFIRMED=true` | Only one of the two live-mode flags is set | v1 is demo-only — leave `CAPITAL_COM_MODE=demo` (ADR-0018) |
 | Signals appear but no trades | Risk rejected every signal — check logs for `risk_skip_*` (wrong TP/SL side, min-distance, size below `min_deal_size`) | Adjust `MAX_POSITION_PCT`, or verify the LLM is emitting sane absolute prices |
 | A trade is stuck `SENT` | `GET /confirms` did not resolve within the retry budget | Left for the slice #2 WebSocket reconcile; the position is real — check the Capital.com UI |
+| `hedge1-scheduler` never ticks | Container not running, or you are mid-hour and the next `:00` has not arrived | `docker compose ps hedge1-scheduler`; check logs for `scheduler_started`; force a run with `docker compose run --rm hedge1-cli hourly-chain` |
 
 ## Roadmap
 
-See [`docs/roadmap-v1.md`](docs/roadmap-v1.md) and the open issues under [`issues/`](issues/). Slice #1 is the foundation; slices #2..#5 add news ingest, LLM analysis, demo execution, and the scheduler container respectively.
+See [`docs/roadmap-v1.md`](docs/roadmap-v1.md) and the open issues under [`issues/`](issues/). Slice #1 is complete: foundation, news ingest, LLM analysis, demo execution, and the in-process scheduler container. Slice #2 adds WebSocket trade-close reconciliation.

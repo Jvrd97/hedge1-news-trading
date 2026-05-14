@@ -94,6 +94,48 @@ services:
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
+  # Third entrypoint per ADR-0021: in-process croniter loop that runs
+  # `run_hourly_chain` at the top of every hour. Same image, CMD override.
+  # `entrypoint: []` skips entrypoint.sh's `alembic upgrade head` — hedge1-web
+  # owns migrations; the scheduler must not race it.
+  # DO NOT scale: replicas is exactly 1 (ADR-0021). The Postgres advisory lock
+  # in run_hourly_chain is the defense-in-depth if this is ever violated.
+  hedge1-scheduler:
+    image: hedge1:local
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
+      QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
+      DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
+      CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
+      CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
+      CAPITAL_COM_PASSWORD: ${CAPITAL_COM_PASSWORD:-}
+      CAPITAL_COM_BASE_URL: ${CAPITAL_COM_BASE_URL:-https://demo-api-capital.backend-capital.com}
+      CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
+      LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
+      ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+    entrypoint: []
+    command: ["python", "-m", "src.scheduler.main"]
+    # Liveness only — PID 1 is the scheduler loop, so `kill -0 1` succeeds
+    # while the process is alive. A crashed loop exits PID 1, stopping the
+    # container, which `restart: unless-stopped` then revives. A deeper check
+    # is bounded by the hourly cadence, so this is the honest signal.
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
   frontend:
     build:
