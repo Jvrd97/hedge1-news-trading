@@ -5,6 +5,7 @@ import { useLlmHealthQuery } from "@/api/llm";
 import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
 import { HealthPage } from "@/pages/HealthPage";
+import { LogsPage } from "@/pages/LogsPage";
 import { NewsPage } from "@/pages/NewsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
 
@@ -19,12 +20,13 @@ const queryClient = new QueryClient({
   },
 });
 
-type Route = "health" | "news" | "signals" | "account";
+type Route = "health" | "news" | "signals" | "account" | "logs";
 
 function getRoute(): Route {
   if (window.location.hash === "#/news") return "news";
   if (window.location.hash === "#/signals") return "signals";
   if (window.location.hash === "#/account") return "account";
+  if (window.location.hash === "#/logs") return "logs";
   return "health";
 }
 
@@ -67,6 +69,7 @@ function Nav({ current }: { current: Route }) {
       <a href="#/news" className={linkClass("news")}>News</a>
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
       <a href="#/account" className={linkClass("account")}>Account</a>
+      <a href="#/logs" className={linkClass("logs")}>Logs</a>
       <div className="ml-auto flex items-center gap-2">
         <LlmStatusBadges />
       </div>
@@ -95,6 +98,8 @@ export function App() {
           <SignalsPage />
         ) : route === "account" ? (
           <AccountPage />
+        ) : route === "logs" ? (
+          <LogsPage />
         ) : (
           <HealthPage />
         )}
