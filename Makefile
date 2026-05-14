@@ -12,7 +12,7 @@ ENV_FILE ?= $(shell \
 	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend clean ps dev
+.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -60,6 +60,18 @@ rebuild-web:  ## Rebuild only hedge1-web (faster when only Python changed).
 
 rebuild-frontend:  ## Rebuild only frontend.
 	$(COMPOSE) build --no-cache frontend
+
+redeploy-web:  ## Rebuild hedge1-web image + recreate container (picks up code AND .env).
+	$(COMPOSE) build --no-cache hedge1-web
+	$(COMPOSE) up -d --force-recreate hedge1-web
+
+redeploy-frontend:  ## Rebuild frontend image + recreate container.
+	$(COMPOSE) build --no-cache frontend
+	$(COMPOSE) up -d --force-recreate frontend
+
+redeploy:  ## Rebuild + recreate both web and frontend.
+	$(COMPOSE) build --no-cache hedge1-web frontend
+	$(COMPOSE) up -d --force-recreate hedge1-web frontend
 
 clean:  ## Stop and remove volumes (DESTROYS database).
 	$(COMPOSE) down -v
