@@ -1,6 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState, useCallback } from "react";
 
+import { useLlmHealthQuery } from "@/api/llm";
+import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { NewsPage } from "@/pages/NewsPage";
@@ -26,6 +28,30 @@ function getRoute(): Route {
   return "health";
 }
 
+function LlmStatusBadges() {
+  const { data, isLoading, isError } = useLlmHealthQuery();
+  if (isLoading) return <Badge variant="secondary">llm…</Badge>;
+  if (isError || !data) return <Badge variant="destructive">llm:off</Badge>;
+
+  const ollamaVariant =
+    data.ollama === "ok" ? "success" : data.ollama === "model_missing" ? "secondary" : "destructive";
+  const openaiVariant = data.openai === "configured" ? "success" : "destructive";
+
+  const ollamaLabel =
+    data.ollama === "ok" && data.qwen_model
+      ? `qwen:${data.qwen_model.split(":")[1] ?? "ok"}`
+      : `qwen:${data.ollama}`;
+
+  return (
+    <>
+      <Badge variant={ollamaVariant} title={data.qwen_model ?? "model not loaded"}>
+        {ollamaLabel}
+      </Badge>
+      <Badge variant={openaiVariant}>gpt:{data.openai}</Badge>
+    </>
+  );
+}
+
 function Nav({ current }: { current: Route }) {
   const linkClass = (route: Route) =>
     [
@@ -36,11 +62,14 @@ function Nav({ current }: { current: Route }) {
     ].join(" ");
 
   return (
-    <nav className="fixed top-0 left-0 right-0 z-10 flex gap-2 px-6 py-3 bg-background/80 backdrop-blur border-b border-border">
+    <nav className="fixed top-0 left-0 right-0 z-10 flex items-center gap-2 px-6 py-3 bg-background/80 backdrop-blur border-b border-border">
       <a href="#/" className={linkClass("health")}>Health</a>
       <a href="#/news" className={linkClass("news")}>News</a>
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
       <a href="#/account" className={linkClass("account")}>Account</a>
+      <div className="ml-auto flex items-center gap-2">
+        <LlmStatusBadges />
+      </div>
     </nav>
   );
 }

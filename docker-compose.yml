@@ -25,11 +25,10 @@ services:
       retries: 10
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    # Postgres is reachable from other services via the compose network as
-    # `postgres:5432`. To expose on the host, set POSTGRES_PORT in ops/.env
-    # and uncomment the next two lines.
-    # ports:
-    #   - "${POSTGRES_PORT:-5432}:5432"
+    # Postgres reachable as `postgres:5432` inside the compose network and
+    # `localhost:${POSTGRES_PORT:-5432}` from the host (needed for `make dev`).
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
 
   hedge1-web:
     build:
@@ -96,8 +95,20 @@ services:
       context: ./frontend/
       target: build
     command: bun run dev --host
+    environment:
+      BACKEND_URL: http://hedge1-web:8000
     ports:
       - 3000:3000
+    # Bind src + styles so Bun --hot picks up host edits without `make rebuild`.
+    # node_modules stays inside the container (anonymous volume) to avoid the
+    # host's empty bind clobbering the image's installed deps.
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/styles:/app/styles
+      - /app/node_modules
+    depends_on:
+      hedge1-web:
+        condition: service_healthy
 
   ollama:
     image: ollama/ollama:latest

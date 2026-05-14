@@ -1,6 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+
+export interface RunPipelineResult {
+  status: string;
+}
 
 export interface SignalItem {
   id: number;
@@ -24,5 +28,19 @@ export function useSignalsQuery(limit = 50) {
     queryFn: () => apiFetch<SignalItem[]>(`/api/signals?limit=${limit}`),
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+}
+
+export function useRunPipelineMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<RunPipelineResult, Error>({
+    mutationFn: () =>
+      apiFetch<RunPipelineResult>("/api/orchestrator/run-hourly-chain", {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["signals"] });
+      void queryClient.invalidateQueries({ queryKey: ["news"] });
+    },
   });
 }

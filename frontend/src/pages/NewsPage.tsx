@@ -1,12 +1,15 @@
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { NewsTable } from "@/components/NewsTable";
-import { useNewsQuery } from "@/api/news";
+import { useFetchNewsMutation, useNewsQuery } from "@/api/news";
 
 export function NewsPage() {
   const { data, isLoading, isError, dataUpdatedAt } = useNewsQuery(50);
+  const fetchMutation = useFetchNewsMutation();
 
   const statusBadge = () => {
+    if (fetchMutation.isPending) return <Badge variant="secondary">fetching…</Badge>;
     if (isLoading) return <Badge variant="secondary">loading…</Badge>;
     if (isError) return <Badge variant="destructive">error</Badge>;
     return <Badge variant="success">{data?.length ?? 0} articles</Badge>;
@@ -16,21 +19,38 @@ export function NewsPage() {
     ? new Date(dataUpdatedAt).toLocaleTimeString()
     : null;
 
+  const fetchError = fetchMutation.error?.message;
+  const lastFetch = fetchMutation.data;
+
   return (
     <main className="min-h-dvh bg-background text-foreground p-8">
       <Card className="w-full max-w-5xl mx-auto">
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle>hedge1 — news</CardTitle>
-            {statusBadge()}
+            <div className="flex items-center gap-2">
+              {statusBadge()}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => fetchMutation.mutate()}
+                disabled={fetchMutation.isPending}
+              >
+                {fetchMutation.isPending ? "Fetching…" : "Fetch now"}
+              </Button>
+            </div>
           </div>
           <CardDescription>
             GDELT feed · auto-refreshes every 30s
             {lastUpdated ? ` · last updated ${lastUpdated}` : ""}
+            {lastFetch ? ` · last fetch: ${lastFetch.fetched} new` : ""}
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           <NewsTable items={data ?? []} />
+          {fetchError ? (
+            <p className="text-sm text-destructive font-mono">{fetchError}</p>
+          ) : null}
         </CardContent>
       </Card>
     </main>

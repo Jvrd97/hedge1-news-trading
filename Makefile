@@ -1,17 +1,29 @@
 # hedge1 — developer convenience Makefile.
-# Targets that wrap docker compose use `--env-file ops/.env` so the same
-# variables seed the compose file and the running containers.
+# Targets that wrap docker compose use the same env file so the compose
+# substitutions and the running containers see identical values.
+#
+# ENV_FILE auto-detection order: ops/.env → backend/.env → .env (root).
+# Override explicitly with: `make up ENV_FILE=path/to/.env`.
 
-ENV_FILE := ops/.env
+ENV_FILE ?= $(shell \
+	if [ -f ops/.env ]; then echo ops/.env; \
+	elif [ -f backend/.env ]; then echo backend/.env; \
+	elif [ -f .env ]; then echo .env; \
+	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild clean ps
+.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend clean ps dev
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up:  ## Start postgres + hedge1-web + frontend (detached). Migrations run automatically.
 	$(COMPOSE) up -d postgres hedge1-web frontend
+
+dev:  ## Run src.web.main:app locally with --reload (needs postgres on localhost:5432 + $(ENV_FILE)).
+	@test -f $(ENV_FILE) || { echo "ENV_FILE=$(ENV_FILE) not found — pass ENV_FILE=path/to/.env"; exit 1; }
+	set -a && . $(abspath $(ENV_FILE)) && set +a && \
+		cd backend && uv run uvicorn src.web.main:app --reload --host 0.0.0.0 --port 8000
 
 down:  ## Stop and remove containers (data volumes preserved).
 	$(COMPOSE) down
@@ -40,8 +52,14 @@ lint:  ## ruff check + mypy --strict on backend.
 typecheck:  ## Frontend tsc --noEmit.
 	cd frontend && bun run typecheck
 
-rebuild:  ## Rebuild hedge1-web image without cache (after Dockerfile / deps change).
+rebuild:  ## Rebuild hedge1-web + frontend images without cache.
+	$(COMPOSE) build --no-cache hedge1-web frontend
+
+rebuild-web:  ## Rebuild only hedge1-web (faster when only Python changed).
 	$(COMPOSE) build --no-cache hedge1-web
+
+rebuild-frontend:  ## Rebuild only frontend.
+	$(COMPOSE) build --no-cache frontend
 
 clean:  ## Stop and remove volumes (DESTROYS database).
 	$(COMPOSE) down -v
