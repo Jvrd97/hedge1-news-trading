@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useLlmHealthQuery } from "@/api/llm";
 import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
+import { DockerLogsPage } from "@/pages/DockerLogsPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { NewsPage } from "@/pages/NewsPage";
@@ -20,13 +21,14 @@ const queryClient = new QueryClient({
   },
 });
 
-type Route = "health" | "news" | "signals" | "account" | "logs";
+type Route = "health" | "news" | "signals" | "account" | "logs" | "docker";
 
 function getRoute(): Route {
   if (window.location.hash === "#/news") return "news";
   if (window.location.hash === "#/signals") return "signals";
   if (window.location.hash === "#/account") return "account";
   if (window.location.hash === "#/logs") return "logs";
+  if (window.location.hash === "#/docker") return "docker";
   return "health";
 }
 
@@ -70,6 +72,7 @@ function Nav({ current }: { current: Route }) {
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
       <a href="#/account" className={linkClass("account")}>Account</a>
       <a href="#/logs" className={linkClass("logs")}>Logs</a>
+      <a href="#/docker" className={linkClass("docker")}>Docker</a>
       <div className="ml-auto flex items-center gap-2">
         <LlmStatusBadges />
       </div>
@@ -100,6 +103,8 @@ export function App() {
           <AccountPage />
         ) : route === "logs" ? (
           <LogsPage />
+        ) : route === "docker" ? (
+          <DockerLogsPage />
         ) : (
           <HealthPage />
         )}

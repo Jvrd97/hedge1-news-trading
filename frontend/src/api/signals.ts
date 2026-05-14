@@ -6,6 +6,24 @@ export interface RunPipelineResult {
   status: string;
 }
 
+export type PipelinePhase =
+  | "idle"
+  | "fetching_news"
+  | "analyzing"
+  | "done"
+  | "failed";
+
+export interface PipelineProgress {
+  running: boolean;
+  phase: PipelinePhase;
+  done: number;
+  total: number;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  signals_created: number;
+}
+
 export interface SignalItem {
   id: number;
   news_id: number;
@@ -39,8 +57,18 @@ export function useRunPipelineMutation() {
         method: "POST",
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["signals"] });
-      void queryClient.invalidateQueries({ queryKey: ["news"] });
+      void queryClient.invalidateQueries({ queryKey: ["pipeline-progress"] });
     },
+  });
+}
+
+export function usePipelineProgressQuery() {
+  return useQuery<PipelineProgress>({
+    queryKey: ["pipeline-progress"],
+    queryFn: () => apiFetch<PipelineProgress>("/api/orchestrator/progress"),
+    // Poll fast while a run is in flight, idle otherwise.
+    refetchInterval: (query) =>
+      query.state.data?.running ? 2_000 : false,
+    staleTime: 0,
   });
 }

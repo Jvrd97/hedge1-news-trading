@@ -54,6 +54,11 @@ services:
       CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+    # DEV ONLY: read-only docker socket so the dashboard can tail sibling
+    # container logs (GET /api/docker/*). Grants the container visibility into
+    # the host's docker daemon — do NOT ship this mount to a real deployment.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=2).status == 200 else 1)"]
       interval: 5s

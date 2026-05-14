@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -7,15 +10,34 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { PipelineProgress } from "@/components/PipelineProgress";
 import { SignalsTable } from "@/components/SignalsTable";
-import { useRunPipelineMutation, useSignalsQuery } from "@/api/signals";
+import {
+  usePipelineProgressQuery,
+  useRunPipelineMutation,
+  useSignalsQuery,
+} from "@/api/signals";
 
 export function SignalsPage() {
+  const queryClient = useQueryClient();
   const { data, isLoading, isError, dataUpdatedAt } = useSignalsQuery(50);
   const pipelineMutation = useRunPipelineMutation();
+  const { data: progress } = usePipelineProgressQuery();
+
+  const running = progress?.running ?? false;
+  const wasRunning = useRef(false);
+
+  // When a run transitions running → not running, refresh signals + news.
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: ["signals"] });
+      void queryClient.invalidateQueries({ queryKey: ["news"] });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
 
   const statusBadge = () => {
-    if (pipelineMutation.isPending) return <Badge variant="secondary">running…</Badge>;
+    if (running) return <Badge variant="secondary">running…</Badge>;
     if (isLoading) return <Badge variant="secondary">loading…</Badge>;
     if (isError) return <Badge variant="destructive">error</Badge>;
     return <Badge variant="success">{data?.length ?? 0} signals</Badge>;
@@ -25,7 +47,9 @@ export function SignalsPage() {
     ? new Date(dataUpdatedAt).toLocaleTimeString()
     : null;
 
-  const pipelineError = pipelineMutation.error?.message;
+  const triggerError =
+    pipelineMutation.error?.message ??
+    (pipelineMutation.isError ? "failed to start pipeline" : null);
 
   return (
     <main className="min-h-dvh bg-background text-foreground p-8">
@@ -39,10 +63,10 @@ export function SignalsPage() {
                 size="sm"
                 variant="outline"
                 onClick={() => pipelineMutation.mutate()}
-                disabled={pipelineMutation.isPending}
-                title="Trigger one full pipeline cycle: GDELT → Qwen → GPT (30-60 s)"
+                disabled={running || pipelineMutation.isPending}
+                title="Trigger one full pipeline cycle: GDELT → Qwen → GPT"
               >
-                {pipelineMutation.isPending ? "Running…" : "Run pipeline"}
+                {running ? "Running…" : "Run pipeline"}
               </Button>
             </div>
           </div>
@@ -52,9 +76,10 @@ export function SignalsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {progress ? <PipelineProgress progress={progress} /> : null}
           <SignalsTable items={data ?? []} />
-          {pipelineError ? (
-            <p className="text-sm text-destructive font-mono">{pipelineError}</p>
+          {triggerError ? (
+            <p className="text-sm text-destructive font-mono">{triggerError}</p>
           ) : null}
         </CardContent>
       </Card>
