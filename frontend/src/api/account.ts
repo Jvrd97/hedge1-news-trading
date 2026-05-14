@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch, ApiError } from "./client";
 
@@ -27,5 +27,16 @@ export function useAccountQuery() {
     },
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+}
+
+export function useSyncAccountMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<AccountSnapshot, Error>({
+    mutationFn: () =>
+      apiFetch<AccountSnapshot>("/api/account/sync", { method: "POST" }),
+    onSuccess: (snapshot) => {
+      queryClient.setQueryData(["account"], snapshot);
+    },
   });
 }

@@ -48,6 +48,13 @@ services:
       QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
       QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
       DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
+      CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
+      CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
+      CAPITAL_COM_PASSWORD: ${CAPITAL_COM_PASSWORD:-}
+      CAPITAL_COM_BASE_URL: ${CAPITAL_COM_BASE_URL:-https://demo-api-capital.backend-capital.com}
+      CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
+      LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
+      ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=2).status == 200 else 1)"]
       interval: 5s
@@ -73,6 +80,13 @@ services:
       QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
       QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
       DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
+      CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
+      CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
+      CAPITAL_COM_PASSWORD: ${CAPITAL_COM_PASSWORD:-}
+      CAPITAL_COM_BASE_URL: ${CAPITAL_COM_BASE_URL:-https://demo-api-capital.backend-capital.com}
+      CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
+      LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
+      ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
