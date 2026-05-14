@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -68,6 +69,10 @@ class Settings(BaseSettings):
     allow_hedging_mode: bool = Field(
         default=False,
         description="Bypass the hedgingMode-OFF refusal. Default False = refuse hedging accounts.",
+    )
+    max_position_pct: Decimal = Field(
+        default=Decimal("10.0"),
+        description="Max share of account equity per position, used by risk sizing (4c).",
     )
 
     @model_validator(mode="after")

@@ -20,7 +20,9 @@ from src.dashboard.dtos import (
     NewsDTO,
     PeriodStatsDTO,
     SignalDTO,
+    TradeDTO,
 )
+from src.execution.api import list_recent_trades
 from src.news.api import list_recent_news, news_service_cm
 from src.news.models import News
 from src.orchestrator import progress
@@ -108,6 +110,16 @@ async def get_signals(
 ) -> list[SignalDTO]:
     rows = await list_recent_analysis(session, limit)
     return [SignalDTO.from_row(row) for row in rows]
+
+
+@router.get("/trades", response_model=list[TradeDTO])
+async def get_trades(
+    limit: int = Query(default=50, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+) -> list[TradeDTO]:
+    """Most recent trades regardless of FSM state, newest first."""
+    rows = await list_recent_trades(session, limit)
+    return [TradeDTO.from_record(row) for row in rows]
 
 
 def _parse_period(value: str) -> Period:

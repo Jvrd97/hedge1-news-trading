@@ -15,6 +15,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import TracebackType
 from typing import Self
 
@@ -27,6 +28,7 @@ from src.shared.clients.capital_com.auth import (
 )
 from src.shared.clients.capital_com.errors import (
     CapitalAuthError,
+    CapitalRejectedError,
     CapitalTransportError,
     IncompatibleAccountConfig,
 )
@@ -35,9 +37,13 @@ from src.shared.clients.capital_com.schemas import (
     AccountPreferences,
     AccountPreferencesRaw,
     AccountsResponse,
+    ConfirmsResponse,
+    ConfirmsResponseRaw,
     DealingRules,
     MarketDetails,
     MarketDetailsRaw,
+    PlaceOrderResponse,
+    PlaceOrderResponseRaw,
 )
 from src.shared.config import Settings
 from src.shared.dto.quote import Quote
@@ -47,6 +53,8 @@ logger = logging.getLogger(__name__)
 _PREFERENCES_PATH = "/api/v1/accounts/preferences"
 _ACCOUNTS_PATH = "/api/v1/accounts"
 _MARKETS_PATH = "/api/v1/markets"
+_POSITIONS_PATH = "/api/v1/positions"
+_CONFIRMS_PATH = "/api/v1/confirms"
 
 
 class CapitalClient:
@@ -176,6 +184,48 @@ class CapitalClient:
         self._market_details_cache[epic] = details
         return details
 
+    async def place_order(
+        self,
+        *,
+        epic: str,
+        direction: str,
+        size: Decimal,
+        stop_level: Decimal,
+        limit_level: Decimal,
+    ) -> PlaceOrderResponse:
+        """POST a market order with absolute stop/limit levels. Returns the dealReference.
+
+        Raises `CapitalRejectedError` on a 4xx business rejection,
+        `CapitalTransportError` on 5xx / network failure.
+        """
+        body: dict[str, object] = {
+            "epic": epic,
+            "direction": direction,
+            "size": float(size),
+            "stopLevel": float(stop_level),
+            "limitLevel": float(limit_level),
+            "guaranteedStop": False,
+        }
+        response = await self._authed_post(_POSITIONS_PATH, body)
+        if response.status_code >= 400:
+            raise CapitalRejectedError(
+                f"Capital.com POST /positions HTTP {response.status_code}: {response.text}"
+            )
+        raw = PlaceOrderResponseRaw.model_validate(response.json())
+        return PlaceOrderResponse(deal_reference=raw.deal_reference)
+
+    async def get_confirms(self, deal_reference: str) -> ConfirmsResponse:
+        """Read the terminal outcome of a placed order. Raises `CapitalTransportError`
+        if the confirmation is not yet available (caller may retry)."""
+        response = await self._authed_get(f"{_CONFIRMS_PATH}/{deal_reference}")
+        raw = ConfirmsResponseRaw.model_validate(response.json())
+        return ConfirmsResponse(
+            deal_reference=raw.deal_reference,
+            deal_id=raw.deal_id,
+            deal_status=raw.deal_status,
+            reason=raw.reason,
+        )
+
     # ── internals ───────────────────────────────────────────────────────────
 
     async def _fetch_market(self, epic: str) -> MarketDetailsRaw:
@@ -231,6 +281,39 @@ class CapitalClient:
                 f"Capital.com {path} HTTP {response.status_code}: {response.text}"
             )
         if response.status_code >= 400 and response.status_code != 401:
+            raise CapitalTransportError(
+                f"Capital.com {path} HTTP {response.status_code}: {response.text}"
+            )
+        return response
+
+    async def _authed_post(self, path: str, json_body: dict[str, object]) -> httpx.Response:
+        """POST with one transparent re-login on 401. 4xx responses are returned
+        as-is so the caller can map them to `CapitalRejectedError`."""
+        if self._cst is None or self._security_token is None:
+            raise CapitalAuthError("CapitalClient used before successful login.")
+        response = await self._send_post(path, json_body)
+        if response.status_code != 401:
+            return response
+        logger.info("capital_com_session_expired -- attempting re-login")
+        await self._login()
+        response = await self._send_post(path, json_body)
+        if response.status_code == 401:
+            raise CapitalAuthError(f"Capital.com {path} returned 401 after re-login.")
+        return response
+
+    async def _send_post(self, path: str, json_body: dict[str, object]) -> httpx.Response:
+        try:
+            response = await self._http.post(
+                path,
+                json=json_body,
+                headers={
+                    HEADER_CST: self._cst or "",
+                    HEADER_SECURITY_TOKEN: self._security_token or "",
+                },
+            )
+        except httpx.RequestError as exc:
+            raise CapitalTransportError(f"Capital.com {path} network error: {exc}") from exc
+        if response.status_code >= 500:
             raise CapitalTransportError(
                 f"Capital.com {path} HTTP {response.status_code}: {response.text}"
             )

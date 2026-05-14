@@ -1,20 +1,22 @@
-"""Capital.com REST client — session, account, preferences, quotes, market details.
-
-`place_order` / `confirms` land in slice 4c.
+"""Capital.com REST client — session, account, preferences, quotes, market
+details, market orders, and order confirmations.
 """
 
 from src.shared.clients.capital_com.client import CapitalClient
 from src.shared.clients.capital_com.errors import (
     CapitalAuthError,
     CapitalError,
+    CapitalRejectedError,
     CapitalTransportError,
     IncompatibleAccountConfig,
 )
 from src.shared.clients.capital_com.schemas import (
     Account,
     AccountPreferences,
+    ConfirmsResponse,
     DealingRules,
     MarketDetails,
+    PlaceOrderResponse,
 )
 
 __all__ = [
@@ -23,8 +25,11 @@ __all__ = [
     "CapitalAuthError",
     "CapitalClient",
     "CapitalError",
+    "CapitalRejectedError",
     "CapitalTransportError",
+    "ConfirmsResponse",
     "DealingRules",
     "IncompatibleAccountConfig",
     "MarketDetails",
+    "PlaceOrderResponse",
 ]

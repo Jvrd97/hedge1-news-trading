@@ -18,7 +18,13 @@ class CapitalAuthError(CapitalError):
 
 
 class CapitalTransportError(CapitalError):
-    """5xx, network failure, or timeout."""
+    """5xx, network failure, or timeout (transient — caller may retry)."""
+
+
+class CapitalRejectedError(CapitalError):
+    """The broker rejected an order with a business reason (4xx with a known
+    reason, or a `confirms` response with `dealStatus=REJECTED`). Terminal —
+    retrying the same order will not help."""
 
 
 class IncompatibleAccountConfig(CapitalError):

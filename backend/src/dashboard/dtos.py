@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from src.analysis.api import LLMCallWithNews, PeriodStats, SignalWithNews
+from src.execution.api import TradeDTO as TradeRecord
 from src.portfolio.schemas import AccountSnapshotDTO
 
 
@@ -144,6 +145,59 @@ class PeriodStatsDTO(BaseModel):
             qwen_confidence_avg=stats.qwen_confidence_avg,
             qwen_confidence_max=stats.qwen_confidence_max,
             borderline_count=stats.borderline_count,
+        )
+
+
+class TradeDTO(BaseModel):
+    """JSON shape for GET /api/trades. Decimals serialize as strings to avoid float drift."""
+
+    id: int
+    intent_id: int
+    asset: str
+    direction: str
+    size: Decimal
+    entry_price_estimate: Decimal
+    take_profit_price: Decimal
+    stop_loss_price: Decimal
+    status: str
+    broker_deal_reference: str | None
+    broker_order_id: str | None
+    failure_reason: str | None
+    closed_at: datetime | None
+    closed_price: Decimal | None
+    created_at: datetime
+
+    @field_serializer(
+        "size",
+        "entry_price_estimate",
+        "take_profit_price",
+        "stop_loss_price",
+    )
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+    @field_serializer("closed_price")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_record(cls, row: TradeRecord) -> TradeDTO:
+        return cls(
+            id=row.id,
+            intent_id=row.intent_id,
+            asset=row.asset,
+            direction=row.direction,
+            size=row.size,
+            entry_price_estimate=row.entry_price_estimate,
+            take_profit_price=row.take_profit_price,
+            stop_loss_price=row.stop_loss_price,
+            status=row.status.value,
+            broker_deal_reference=row.broker_deal_reference,
+            broker_order_id=row.broker_order_id,
+            failure_reason=row.failure_reason,
+            closed_at=row.closed_at,
+            closed_price=row.closed_price,
+            created_at=row.created_at,
         )
 
 

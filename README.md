@@ -78,6 +78,35 @@ The hard rules live in [`.claude/CLAUDE.md`](.claude/CLAUDE.md). Highlights:
 - Structured JSON logs to stdout; no `errors` table (ADR-0016)
 - Demo Capital.com only in v1 (ADR-0018)
 
+## Trigger hourly chain manually
+
+The full pipeline (news ingest → Qwen filter → GPT analysis → risk → demo execution)
+runs as one CLI command — no scheduler needed for development:
+
+```bash
+docker compose run --rm hedge1-cli hourly-chain
+```
+
+This is safe to re-run: news is SHA-256 deduplicated, signals carry a `processed_at`
+marker, and the `trades_active_per_asset` partial-unique index prevents a second
+open trade on the same asset. With no Capital.com credentials set, Phases 2 and 3
+are skipped (logged as `phase2_skipped_no_capital_creds` /
+`phase3_skipped_no_capital_creds`) and only news ingestion runs.
+
+The dashboard exposes the same trigger as a button on `#/signals`; results land on
+`#/signals` (analysis) and `#/trades` (executions).
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Capital.com credentials not configured` | `CAPITAL_COM_API_KEY` / `IDENTIFIER` / `PASSWORD` unset | Set all three in `.env`; demo keys must be generated while the Capital.com UI is in **demo** mode |
+| `error.null.accountId` from Capital.com | API key generated against the wrong account mode | Regenerate the key in demo mode and update `.env` |
+| `hedgingMode=ON detected` (409 on `/api/account/sync`) | The Capital.com account has hedging enabled | Disable hedging in the Capital.com UI, or set `ALLOW_HEDGING_MODE=true` |
+| `Live trading requires both CAPITAL_COM_MODE=live AND LIVE_TRADING_CONFIRMED=true` | Only one of the two live-mode flags is set | v1 is demo-only — leave `CAPITAL_COM_MODE=demo` (ADR-0018) |
+| Signals appear but no trades | Risk rejected every signal — check logs for `risk_skip_*` (wrong TP/SL side, min-distance, size below `min_deal_size`) | Adjust `MAX_POSITION_PCT`, or verify the LLM is emitting sane absolute prices |
+| A trade is stuck `SENT` | `GET /confirms` did not resolve within the retry budget | Left for the slice #2 WebSocket reconcile; the position is real — check the Capital.com UI |
+
 ## Roadmap
 
 See [`docs/roadmap-v1.md`](docs/roadmap-v1.md) and the open issues under [`issues/`](issues/). Slice #1 is the foundation; slices #2..#5 add news ingest, LLM analysis, demo execution, and the scheduler container respectively.

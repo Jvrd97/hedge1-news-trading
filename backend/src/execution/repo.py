@@ -1,0 +1,149 @@
+"""Data access for the execution module — `trade_intents` and `trades`.
+
+Functions take `session` first and never commit — the caller owns transaction
+boundaries (ADR-0011: each external call gets its own short transaction).
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.execution.enums import TradeStatus
+from src.execution.models import Trade, TradeIntent
+from src.execution.schemas import TradeDTO, TradeIntentDTO
+
+# A trade is "active" while it occupies the partial-unique slot for its asset.
+_ACTIVE_STATUSES: tuple[str, ...] = (
+    TradeStatus.PENDING.value,
+    TradeStatus.SENT.value,
+    TradeStatus.CONFIRMED.value,
+)
+
+
+def to_intent_dto(row: TradeIntent) -> TradeIntentDTO:
+    return TradeIntentDTO(
+        id=row.id,
+        signal_id=row.signal_id,
+        asset=row.asset,
+        direction=row.direction,
+        size=row.size,
+        take_profit_price=row.take_profit_price,
+        stop_loss_price=row.stop_loss_price,
+        entry_price_estimate=row.entry_price_estimate,
+        created_at=row.created_at,
+    )
+
+
+def to_trade_dto(row: Trade) -> TradeDTO:
+    return TradeDTO(
+        id=row.id,
+        intent_id=row.intent_id,
+        asset=row.asset,
+        direction=row.direction,
+        size=row.size,
+        entry_price_estimate=row.entry_price_estimate,
+        take_profit_price=row.take_profit_price,
+        stop_loss_price=row.stop_loss_price,
+        status=TradeStatus(row.status),
+        broker_deal_reference=row.broker_deal_reference,
+        broker_order_id=row.broker_order_id,
+        failure_reason=row.failure_reason,
+        closed_at=row.closed_at,
+        closed_price=row.closed_price,
+        created_at=row.created_at,
+    )
+
+
+async def insert_trade_intent(
+    session: AsyncSession,
+    *,
+    signal_id: int,
+    asset: str,
+    direction: str,
+    size: Decimal,
+    take_profit_price: Decimal,
+    stop_loss_price: Decimal,
+    entry_price_estimate: Decimal,
+) -> TradeIntent:
+    intent = TradeIntent(
+        signal_id=signal_id,
+        asset=asset,
+        direction=direction,
+        size=size,
+        take_profit_price=take_profit_price,
+        stop_loss_price=stop_loss_price,
+        entry_price_estimate=entry_price_estimate,
+    )
+    session.add(intent)
+    await session.flush()
+    return intent
+
+
+async def insert_trade(
+    session: AsyncSession,
+    *,
+    intent: TradeIntentDTO,
+    status: TradeStatus,
+) -> Trade:
+    """INSERT a trade row in `status` (normally PENDING). The partial-unique index
+    `trades_active_per_asset` raises IntegrityError if the asset already has an
+    active trade."""
+    trade = Trade(
+        intent_id=intent.id,
+        asset=intent.asset,
+        direction=intent.direction,
+        size=intent.size,
+        entry_price_estimate=intent.entry_price_estimate,
+        take_profit_price=intent.take_profit_price,
+        stop_loss_price=intent.stop_loss_price,
+        status=status.value,
+    )
+    session.add(trade)
+    await session.flush()
+    return trade
+
+
+async def get_trade_by_intent(session: AsyncSession, intent_id: int) -> Trade | None:
+    stmt = select(Trade).where(Trade.intent_id == intent_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def get_intent(session: AsyncSession, intent_id: int) -> TradeIntent | None:
+    return await session.get(TradeIntent, intent_id)
+
+
+async def has_active_trade(session: AsyncSession, asset: str) -> bool:
+    """True if `asset` has a non-terminal, not-closed trade."""
+    stmt = (
+        select(Trade.id)
+        .where(
+            Trade.asset == asset,
+            Trade.status.in_(_ACTIVE_STATUSES),
+            Trade.closed_at.is_(None),
+        )
+        .limit(1)
+    )
+    result = await session.execute(stmt)
+    return result.scalar() is not None
+
+
+async def list_open_trades(session: AsyncSession) -> list[Trade]:
+    """All non-terminal, not-closed trades (PENDING/SENT/CONFIRMED)."""
+    stmt = (
+        select(Trade)
+        .where(Trade.status.in_(_ACTIVE_STATUSES), Trade.closed_at.is_(None))
+        .order_by(Trade.created_at.desc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars())
+
+
+async def list_recent_trades(session: AsyncSession, limit: int = 50) -> list[Trade]:
+    """Most recent trades regardless of status, newest first."""
+    stmt = select(Trade).order_by(Trade.created_at.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars())

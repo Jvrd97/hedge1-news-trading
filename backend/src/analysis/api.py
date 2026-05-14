@@ -22,7 +22,7 @@ from src.analysis.repo import (
     list_recent_signals_with_news,
     period_stats,
 )
-from src.analysis.schemas import Period, SignalDTO, TradeSignal
+from src.analysis.schemas import Direction, Period, SignalDTO, TradeSignal
 from src.analysis.services import AnalysisServiceImpl
 
 if TYPE_CHECKING:
@@ -87,6 +87,7 @@ async def list_recent_analysis(
 
 __all__ = [
     "AnalysisService",
+    "Direction",
     "LLMCallWithNews",
     "Period",
     "PeriodStats",

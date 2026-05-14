@@ -1,0 +1,11 @@
+{
+  "dealReference": "o_buy_ref_123",
+  "dealId": "00DEAL123",
+  "dealStatus": "ACCEPTED",
+  "status": "OPEN",
+  "reason": "SUCCESS",
+  "epic": "US500",
+  "direction": "BUY",
+  "size": 1.0,
+  "level": 5432.5
+}

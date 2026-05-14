@@ -1,0 +1,18 @@
+{
+  "id": "chatcmpl-us500-sell",
+  "object": "chat.completion",
+  "created": 1715680000,
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"asset\": \"US500\", \"direction\": \"SELL\", \"confidence\": 0.75, \"entry_offset_pct\": 0.2, \"take_profit_pct\": 1.5, \"stop_loss_pct\": 1.0, \"entry_price_estimate\": 5441.0, \"take_profit_price\": 5400.0, \"stop_loss_price\": 5500.0, \"reasoning\": \"Bearish macro shock for US equities; short with TP below and SL above the current quote\"}",
+        "refusal": null
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 180, "completion_tokens": 70, "total_tokens": 250 }
+}

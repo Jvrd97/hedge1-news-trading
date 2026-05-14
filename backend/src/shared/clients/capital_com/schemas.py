@@ -104,3 +104,44 @@ class MarketDetails:
 
     epic: str
     dealing_rules: DealingRules
+
+
+# ── Orders (POST /api/v1/positions, GET /api/v1/confirms/{ref}) ──────────────
+
+
+class PlaceOrderResponseRaw(_CapitalModel):
+    """POST /positions returns only a `dealReference`; the fill is read via confirms."""
+
+    deal_reference: str = Field(alias="dealReference")
+
+
+class ConfirmsResponseRaw(_CapitalModel):
+    deal_reference: str = Field(alias="dealReference")
+    deal_id: str | None = Field(default=None, alias="dealId")
+    deal_status: str = Field(alias="dealStatus")
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class PlaceOrderResponse:
+    """Structured output of `CapitalClient.place_order()`."""
+
+    deal_reference: str
+
+
+@dataclass(frozen=True)
+class ConfirmsResponse:
+    """Structured output of `CapitalClient.get_confirms()`.
+
+    `deal_status` is "ACCEPTED" or "REJECTED"; `deal_id` is the broker order id
+    (present on ACCEPTED); `reason` carries the rejection reason on REJECTED.
+    """
+
+    deal_reference: str
+    deal_id: str | None
+    deal_status: str
+    reason: str | None
+
+    @property
+    def is_accepted(self) -> bool:
+        return self.deal_status == "ACCEPTED"

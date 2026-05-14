@@ -122,3 +122,40 @@ This is direct fanout, not an event bus ([`../../adr/0004-direct-function-calls.
 - It does **not** own the Capital.com HTTP client — `shared/clients/capital_com/` does ([`../../adr/0019-shared-clients-for-multi-consumer-externals.md`](../../adr/0019-shared-clients-for-multi-consumer-externals.md)). `portfolio/` and `market/` share the same client through composition.
 - It does **not** call back into `portfolio/` after fills/closes. Account-state refresh is `portfolio/`'s own concern, refreshed by the orchestrator before risk evaluation ([`../../adr/0020-portfolio-money-only.md`](../../adr/0020-portfolio-money-only.md)).
 - It does **not** compute aggregate P&L or summaries — `performance/` does, reading our `trades` table via `list_closed_trades()`.
+
+## As built — slice 4c
+
+The design above is the target shape. Slice 4c shipped a deliberately thinner
+tracer; this section reconciles the diagram with the code.
+
+**Module files**: `enums.py` (`AssetCode`, `TradeStatus`, `TradeEvent`,
+`Direction`), `asset_mapping.py` (`AssetCode -> CapitalEpic`, `resolve_epic`,
+`TRACER_ASSET`, `UnsupportedAssetError` — slice #1 maps only SPI→`US500`),
+`models.py` (`TradeIntent`, `Trade` ORM), `repo.py`, `executor.py`
+(`ExecutionServiceImpl` + the pure `fsm_next` transition table), `schemas.py`
+(`TradeIntentDTO`, `TradeDTO`), `api.py` (Protocol + `create_trade_intent` +
+`list_recent_trades`, re-exporting the asset-mapping surface for `risk/`).
+
+**FSM**: `PENDING → SENT → CONFIRMED|FAILED`. There is no separate
+`IdempotencyGuard` / `OrderPlacer` component — the FSM and idempotency live in
+`executor.py`. Idempotency is purely structural: `trade_intents.signal_id`
+UNIQUE, `trades.intent_id` UNIQUE, and the `trades_active_per_asset` partial
+UNIQUE index. `execute()` resumes an existing trade by `intent_id` rather than
+re-sending; a stuck `PENDING` found on re-entry is failed defensively.
+
+**Order placement**: `POST /api/v1/positions` (market order, absolute
+`stopLevel`/`limitLevel`) then `GET /api/v1/confirms/{ref}` polled 3× with a
+200 ms backoff. There is **no** in-tick exponential-backoff retry — a transport
+failure fails the trade defensively (`PENDING → FAILED`); a `SENT` trade whose
+confirm never resolves is left for the slice #2 WS reconcile.
+
+**Not yet built (post-tracer)**: `CloseHandler` / WS close-event flow,
+`closed_at`/`closed_price` population, `notifier` fanout, `list_closed_trades`,
+and the `performance/` integration. `closed_at`/`closed_price` columns exist on
+`trades` but stay NULL in slice #1.
+
+**Collaborators in 4c**: `risk/` builds the `TradeIntent` (via
+`execution.api.create_trade_intent`) and `orchestrator/` calls
+`ExecutionService.execute`. `portfolio/` is synced once per tick by the
+orchestrator before risk evaluation. `dashboard/` reads `list_recent_trades`
+for `GET /api/trades`.

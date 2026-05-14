@@ -1,0 +1,10 @@
+{
+  "dealReference": "o_buy_ref_123",
+  "dealId": null,
+  "dealStatus": "REJECTED",
+  "status": "REJECTED",
+  "reason": "RISK_CHECK_FAILED",
+  "epic": "US500",
+  "direction": "BUY",
+  "size": 1.0
+}
