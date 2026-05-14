@@ -1,0 +1,28 @@
+{
+  "instrument": {
+    "epic": "US500",
+    "name": "US 500",
+    "type": "INDICES",
+    "currency": "USD"
+  },
+  "dealingRules": {
+    "minStepDistance": { "unit": "POINTS", "value": 1.0 },
+    "minDealSize": { "unit": "POINTS", "value": 0.1 },
+    "minControlledRiskStopDistance": { "unit": "POINTS", "value": 10.0 },
+    "minNormalStopOrLimitDistance": { "unit": "POINTS", "value": 0.6 },
+    "maxStopOrProfitDistance": { "unit": "PERCENTAGE", "value": 90.0 },
+    "marketOrderPreference": "AVAILABLE_DEFAULT_OFF",
+    "trailingStopsPreference": "NOT_AVAILABLE"
+  },
+  "snapshot": {
+    "marketStatus": "TRADEABLE",
+    "netChange": 12.3,
+    "percentageChange": 0.23,
+    "updateTime": "2026-05-14T10:30:00.000",
+    "delayTime": 0,
+    "bid": 5432.0,
+    "offer": 5433.0,
+    "decimalPlacesFactor": 1,
+    "scalingFactor": 1
+  }
+}

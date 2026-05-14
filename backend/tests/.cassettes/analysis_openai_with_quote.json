@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-test-with-quote",
+  "object": "chat.completion",
+  "created": 1715680000,
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"asset\": \"EURUSD\", \"direction\": \"BUY\", \"confidence\": 0.75, \"entry_offset_pct\": 0.2, \"take_profit_pct\": 1.5, \"stop_loss_pct\": 1.0, \"entry_price_estimate\": 1.0802, \"take_profit_price\": 1.0964, \"stop_loss_price\": 1.0694, \"reasoning\": \"Dovish Fed minutes lift EUR against USD; entry near current ask with TP above and SL below\"}",
+        "refusal": null
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 172,
+    "completion_tokens": 64,
+    "total_tokens": 236
+  }
+}

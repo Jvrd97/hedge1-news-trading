@@ -1,0 +1,21 @@
+{
+  "accountType": "CFD",
+  "accountInfo": {
+    "balance": 1000.0,
+    "deposit": 1000.0,
+    "profitLoss": 0.0,
+    "available": 1000.0
+  },
+  "currencyIsoCode": "EUR",
+  "currencySymbol": "€",
+  "currentAccountId": "12345678",
+  "streamingHost": "wss://api-streaming-capital.backend-capital.com/connect",
+  "accounts": [
+    {
+      "accountId": "12345678",
+      "accountName": "Demo USD",
+      "preferred": true,
+      "accountType": "CFD"
+    }
+  ]
+}

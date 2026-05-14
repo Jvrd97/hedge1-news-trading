@@ -1,0 +1,6 @@
+{
+  "hedgingMode": false,
+  "leverages": {
+    "SHARES": {"current": 5, "available": [1, 2, 5]}
+  }
+}

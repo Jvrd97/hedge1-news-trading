@@ -1,0 +1,106 @@
+"""Internal Pydantic v2 schemas for parsing Capital.com REST responses.
+
+These are NOT public API DTOs — they live behind `CapitalClient` and feed
+business modules (`portfolio`, future `execution`) via frozen dataclasses.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _CapitalModel(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+
+class AccountBalance(_CapitalModel):
+    """`balance` block inside one account."""
+
+    balance: Decimal
+    deposit: Decimal
+    profit_loss: Decimal = Field(alias="profitLoss")
+    available: Decimal
+
+
+class AccountRaw(_CapitalModel):
+    account_id: str = Field(alias="accountId")
+    account_name: str | None = Field(default=None, alias="accountName")
+    currency: str
+    balance: AccountBalance
+    preferred: bool = False
+
+
+class AccountsResponse(_CapitalModel):
+    accounts: list[AccountRaw]
+
+
+class AccountPreferencesRaw(_CapitalModel):
+    """Capital.com returns `hedgingMode` as a boolean (true=hedging on)."""
+
+    hedging_mode: bool = Field(alias="hedgingMode")
+
+
+# ── Public structured outputs of CapitalClient methods ──────────────────────
+
+
+class Account(_CapitalModel):
+    """Flattened account snapshot returned by `CapitalClient.get_account()`."""
+
+    account_id: str
+    currency: str
+    balance: Decimal
+    available: Decimal
+    profit_loss: Decimal
+
+
+class AccountPreferences(_CapitalModel):
+    hedging_mode: bool
+
+
+# ── Market details (GET /api/v1/markets/{epic}) ─────────────────────────────
+
+
+class _DealingRuleValue(_CapitalModel):
+    """Capital.com wraps every dealing-rule number as `{unit, value}`."""
+
+    value: Decimal
+
+
+class DealingRulesRaw(_CapitalModel):
+    min_step_distance: _DealingRuleValue = Field(alias="minStepDistance")
+    min_deal_size: _DealingRuleValue = Field(alias="minDealSize")
+    min_normal_stop_or_limit_distance: _DealingRuleValue = Field(
+        alias="minNormalStopOrLimitDistance"
+    )
+
+
+class MarketSnapshotRaw(_CapitalModel):
+    """Live price block. Capital names the ask `offer`."""
+
+    bid: Decimal
+    offer: Decimal
+
+
+class MarketDetailsRaw(_CapitalModel):
+    dealing_rules: DealingRulesRaw = Field(alias="dealingRules")
+    snapshot: MarketSnapshotRaw
+
+
+@dataclass(frozen=True)
+class DealingRules:
+    """Broker constraints on order size and stop/limit distances for one instrument."""
+
+    min_deal_size: Decimal
+    min_stop_distance: Decimal
+    deal_size_step: Decimal
+
+
+@dataclass(frozen=True)
+class MarketDetails:
+    """Structured output of `CapitalClient.get_market_details()` — cached per instance."""
+
+    epic: str
+    dealing_rules: DealingRules

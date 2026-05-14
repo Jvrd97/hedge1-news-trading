@@ -1,0 +1,22 @@
+{
+  "instrument": {
+    "epic": "US500",
+    "name": "US 500",
+    "type": "INDICES",
+    "currency": "USD"
+  },
+  "dealingRules": {
+    "minStepDistance": { "unit": "POINTS", "value": 1.0 },
+    "minDealSize": { "unit": "POINTS", "value": 0.1 },
+    "minNormalStopOrLimitDistance": { "unit": "POINTS", "value": 0.6 }
+  },
+  "snapshot": {
+    "marketStatus": "TRADEABLE",
+    "updateTime": "2026-05-14T11:00:00.000",
+    "delayTime": 0,
+    "bid": 5440.0,
+    "offer": 5441.0,
+    "decimalPlacesFactor": 1,
+    "scalingFactor": 1
+  }
+}

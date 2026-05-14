@@ -33,7 +33,3 @@ credentials.*
 # Build outputs
 backend/dist/
 backend/build/
-
-# Backend is its own git repo (see backend/.git/); parent monorepo only
-# tracks docs/issues/frontend/ops/compose/README.
-backend/

@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-test-signal",
+  "object": "chat.completion",
+  "created": 1704067200,
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"asset\": \"EURUSD\", \"direction\": \"BUY\", \"confidence\": 0.82, \"entry_offset_pct\": 0.5, \"take_profit_pct\": 2.0, \"stop_loss_pct\": 1.0, \"entry_price_estimate\": 1.0802, \"take_profit_price\": 1.1018, \"stop_loss_price\": 1.0694, \"reasoning\": \"Fed policy shift expected to weaken USD against EUR\"}",
+        "refusal": null
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 150,
+    "completion_tokens": 50,
+    "total_tokens": 200
+  }
+}

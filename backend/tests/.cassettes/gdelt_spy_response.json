@@ -1,0 +1,20 @@
+{
+  "articles": [
+    {
+      "url": "https://reuters.com/markets/us/spy-etf-gains-strong-economic-data-2024-01-15",
+      "title": "SPY ETF Gains on Strong Economic Data",
+      "seendate": "20240115T120000Z",
+      "domain": "reuters.com",
+      "language": "English",
+      "sourcecountry": "United States"
+    },
+    {
+      "url": "https://bloomberg.com/news/articles/2024-01-15/sp500-hits-new-high",
+      "title": "S&P 500 Hits New High Amid Rally",
+      "seendate": "20240115T110000Z",
+      "domain": "bloomberg.com",
+      "language": "English",
+      "sourcecountry": "United States"
+    }
+  ]
+}

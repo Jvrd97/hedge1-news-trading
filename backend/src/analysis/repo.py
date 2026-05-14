@@ -1,0 +1,335 @@
+"""Data access layer for the analysis module."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy import true as sa_true
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.analysis.models import LLMCall, Signal
+from src.analysis.schemas import Direction, Period, SignalDTO, TradeSignal
+
+# analysis joins with news — acceptable cross-module dependency (analysis is downstream of news)
+from src.news.models import News
+
+# AI stats tab constants — named so tests and DTOs can import them directly.
+DEFAULT_CALLS_LIMIT: int = 100
+# A Qwen call counts as "borderline" if its confidence is within this delta of
+# the relevance threshold — i.e. the filter decision was a near-miss either way.
+BORDERLINE_DELTA: float = 0.05
+
+# Rolling window per Period; None means unbounded ("all").
+_PERIOD_WINDOWS: dict[Period, timedelta | None] = {
+    Period.DAY: timedelta(hours=24),
+    Period.WEEK: timedelta(days=7),
+    Period.MONTH: timedelta(days=30),
+    Period.ALL: None,
+}
+
+
+@dataclass(frozen=True)
+class LLMCallWithNews:
+    """An `llm_calls` row joined with its `news` title/url, handed across the
+    module boundary (ADR-0003). Consumed by the dashboard AI tab."""
+
+    id: int
+    news_id: int
+    news_title: str
+    news_url: str
+    model: str
+    decision: str
+    qwen_confidence: Decimal | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    cost_usd: Decimal
+    raw_response: dict[str, Any] | None
+    run_id: uuid.UUID | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class PeriodStats:
+    """Aggregate stats over `llm_calls` within a rolling window."""
+
+    total_calls: int
+    decision_counts: dict[str, int]
+    qwen_confidence_min: float | None
+    qwen_confidence_avg: float | None
+    qwen_confidence_max: float | None
+    borderline_count: int
+
+
+@dataclass
+class SignalWithNews:
+    id: int
+    news_id: int
+    news_title: str
+    news_url: str
+    asset: str
+    direction: str
+    confidence: float
+    entry_offset_pct: float
+    take_profit_pct: float
+    stop_loss_pct: float
+    entry_price_estimate: Decimal | None
+    take_profit_price: Decimal | None
+    stop_loss_price: Decimal | None
+    reasoning: str
+    clamped: bool
+    quote_fetched_at: datetime | None
+    processed_at: datetime | None
+    created_at: datetime
+
+
+def _to_dto(sig: Signal) -> SignalDTO:
+    return SignalDTO(
+        id=sig.id,
+        news_id=sig.news_id,
+        asset=sig.asset,
+        direction=Direction(sig.direction),
+        confidence=sig.confidence,
+        entry_offset_pct=sig.entry_offset_pct,
+        take_profit_pct=sig.take_profit_pct,
+        stop_loss_pct=sig.stop_loss_pct,
+        entry_price_estimate=sig.entry_price_estimate,
+        take_profit_price=sig.take_profit_price,
+        stop_loss_price=sig.stop_loss_price,
+        reasoning=sig.reasoning,
+        clamped=sig.clamped,
+        quote_fetched_at=sig.quote_fetched_at,
+        processed_at=sig.processed_at,
+        created_at=sig.created_at,
+    )
+
+
+async def has_analysis(session: AsyncSession, news_id: int) -> bool:
+    """True if news_id already has any LLM call (idempotency guard)."""
+    stmt = select(LLMCall.id).where(LLMCall.news_id == news_id).limit(1)
+    result = await session.execute(stmt)
+    return result.scalar() is not None
+
+
+async def record_llm_call(
+    session: AsyncSession,
+    *,
+    news_id: int,
+    model: str,
+    decision: str,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    cost_usd: Decimal = Decimal("0"),
+    qwen_confidence: Decimal | None = None,
+    raw_response: dict[str, Any] | None = None,
+    run_id: uuid.UUID | None = None,
+) -> None:
+    session.add(
+        LLMCall(
+            news_id=news_id,
+            model=model,
+            decision=decision,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_usd=cost_usd,
+            qwen_confidence=qwen_confidence,
+            raw_response=raw_response,
+            run_id=run_id,
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+async def insert_signal(
+    session: AsyncSession,
+    *,
+    news_id: int,
+    signal: TradeSignal,
+) -> None:
+    session.add(
+        Signal(
+            news_id=news_id,
+            asset=signal.asset,
+            direction=signal.direction.value,
+            confidence=Decimal(str(signal.confidence)),
+            entry_offset_pct=Decimal(str(signal.entry_offset_pct)),
+            take_profit_pct=Decimal(str(signal.take_profit_pct)),
+            stop_loss_pct=Decimal(str(signal.stop_loss_pct)),
+            entry_price_estimate=Decimal(str(signal.entry_price_estimate)),
+            take_profit_price=Decimal(str(signal.take_profit_price)),
+            stop_loss_price=Decimal(str(signal.stop_loss_price)),
+            quote_fetched_at=signal.quote_fetched_at,
+            reasoning=signal.reasoning,
+            clamped=signal.clamped,
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+async def today_cost_usd(session: AsyncSession) -> Decimal:
+    """Sum of LLM cost_usd for all calls since midnight UTC today."""
+    now_utc = datetime.now(UTC)
+    start_of_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    stmt = select(func.sum(LLMCall.cost_usd)).where(LLMCall.created_at >= start_of_day)
+    result = await session.execute(stmt)
+    val = result.scalar()
+    return Decimal(str(val)) if val is not None else Decimal("0")
+
+
+async def list_unprocessed_signals(
+    session: AsyncSession, limit: int = 50
+) -> list[SignalDTO]:
+    """Signals not yet consumed by Phase 3 (processed_at IS NULL), oldest first."""
+    stmt = (
+        select(Signal)
+        .where(Signal.processed_at.is_(None))
+        .order_by(Signal.created_at)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return [_to_dto(sig) for sig in result.scalars()]
+
+
+async def mark_signal_processed(session: AsyncSession, signal_id: int) -> None:
+    """Stamp `processed_at` so the signal is excluded from future Phase 3 pulls."""
+    await session.execute(
+        update(Signal)
+        .where(Signal.id == signal_id)
+        .values(processed_at=datetime.now(UTC))
+    )
+
+
+async def list_calls_by_period(
+    session: AsyncSession,
+    period: Period,
+    *,
+    limit: int = DEFAULT_CALLS_LIMIT,
+    offset: int = 0,
+) -> list[LLMCallWithNews]:
+    """LLM calls in a rolling window, joined with news title/url, newest first."""
+    stmt = (
+        select(LLMCall, News.title, News.url)
+        .join(News, LLMCall.news_id == News.id)
+        .order_by(LLMCall.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    window = _PERIOD_WINDOWS[period]
+    if window is not None:
+        stmt = stmt.where(LLMCall.created_at >= datetime.now(UTC) - window)
+
+    result = await session.execute(stmt)
+    return [
+        LLMCallWithNews(
+            id=call.id,
+            news_id=call.news_id,
+            news_title=title,
+            news_url=url,
+            model=call.model,
+            decision=call.decision,
+            qwen_confidence=call.qwen_confidence,
+            prompt_tokens=call.prompt_tokens,
+            completion_tokens=call.completion_tokens,
+            cost_usd=call.cost_usd,
+            raw_response=call.raw_response,
+            run_id=call.run_id,
+            created_at=call.created_at,
+        )
+        for call, title, url in result.all()
+    ]
+
+
+async def period_stats(
+    session: AsyncSession, period: Period, *, threshold: float
+) -> PeriodStats:
+    """Decision counts + qwen-confidence min/avg/max + borderline count for a window.
+
+    `threshold` is the configured Qwen relevance threshold; a call is borderline
+    when its confidence is within `BORDERLINE_DELTA` of it.
+    """
+    window = _PERIOD_WINDOWS[period]
+    # An always-true predicate when unbounded keeps every statement uniform.
+    window_filter = (
+        LLMCall.created_at >= datetime.now(UTC) - window
+        if window is not None
+        else sa_true()
+    )
+
+    count_rows = await session.execute(
+        select(LLMCall.decision, func.count())
+        .where(window_filter)
+        .group_by(LLMCall.decision)
+    )
+    decision_counts: dict[str, int] = {row[0]: row[1] for row in count_rows.all()}
+
+    agg_min, agg_avg, agg_max = (
+        await session.execute(
+            select(
+                func.min(LLMCall.qwen_confidence),
+                func.avg(LLMCall.qwen_confidence),
+                func.max(LLMCall.qwen_confidence),
+            ).where(window_filter)
+        )
+    ).one()
+
+    delta = Decimal(str(BORDERLINE_DELTA))
+    threshold_dec = Decimal(str(threshold))
+    borderline = (
+        await session.execute(
+            select(func.count()).where(
+                window_filter,
+                LLMCall.qwen_confidence.is_not(None),
+                LLMCall.qwen_confidence >= threshold_dec - delta,
+                LLMCall.qwen_confidence <= threshold_dec + delta,
+            )
+        )
+    ).scalar_one()
+
+    return PeriodStats(
+        total_calls=sum(decision_counts.values()),
+        decision_counts=decision_counts,
+        qwen_confidence_min=float(agg_min) if agg_min is not None else None,
+        qwen_confidence_avg=float(agg_avg) if agg_avg is not None else None,
+        qwen_confidence_max=float(agg_max) if agg_max is not None else None,
+        borderline_count=int(borderline),
+    )
+
+
+async def list_recent_signals_with_news(
+    session: AsyncSession, limit: int = 50
+) -> list[SignalWithNews]:
+    """Return signals joined with news title/url, newest first."""
+    stmt = (
+        select(Signal, News.title, News.url)
+        .join(News, Signal.news_id == News.id)
+        .order_by(Signal.created_at.desc())
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return [
+        SignalWithNews(
+            id=sig.id,
+            news_id=sig.news_id,
+            news_title=title,
+            news_url=url,
+            asset=sig.asset,
+            direction=sig.direction,
+            confidence=float(sig.confidence),
+            entry_offset_pct=float(sig.entry_offset_pct),
+            take_profit_pct=float(sig.take_profit_pct),
+            stop_loss_pct=float(sig.stop_loss_pct),
+            entry_price_estimate=sig.entry_price_estimate,
+            take_profit_price=sig.take_profit_price,
+            stop_loss_price=sig.stop_loss_price,
+            reasoning=sig.reasoning,
+            clamped=sig.clamped,
+            quote_fetched_at=sig.quote_fetched_at,
+            processed_at=sig.processed_at,
+            created_at=sig.created_at,
+        )
+        for sig, title, url in result.all()
+    ]

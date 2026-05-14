@@ -35,8 +35,15 @@ export interface SignalItem {
   entry_offset_pct: number;
   take_profit_pct: number;
   stop_loss_pct: number;
+  // Absolute prices the LLM emits from the quote (ADR-0023). Decimals arrive as
+  // strings to avoid float drift; null for signals created before migration 0009.
+  entry_price_estimate: string | null;
+  take_profit_price: string | null;
+  stop_loss_price: string | null;
+  quote_fetched_at: string | null;
   reasoning: string;
   clamped: boolean;
+  processed_at: string | null;
   created_at: string;
 }
 

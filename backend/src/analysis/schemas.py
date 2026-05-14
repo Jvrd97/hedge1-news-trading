@@ -1,0 +1,186 @@
+"""Pydantic schemas, clamp ranges, and OpenAI JSON schema for trade signals."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+# Clamp ranges — named constants so tests can import them directly
+CONFIDENCE_MIN: float = 0.0
+CONFIDENCE_MAX: float = 1.0
+ENTRY_OFFSET_MIN: float = 0.0
+ENTRY_OFFSET_MAX: float = 5.0
+TAKE_PROFIT_MIN: float = 0.1
+TAKE_PROFIT_MAX: float = 10.0
+STOP_LOSS_MIN: float = 0.1
+STOP_LOSS_MAX: float = 10.0
+
+
+class Direction(StrEnum):
+    BUY = "BUY"
+    SELL = "SELL"
+    NONE = "NONE"
+
+
+class Period(StrEnum):
+    """Rolling time window for AI-tab stats and call listings."""
+
+    DAY = "24h"
+    WEEK = "7d"
+    MONTH = "30d"
+    ALL = "all"
+
+
+class TradeSignal(BaseModel):
+    """Structured LLM output.
+
+    Numeric *_pct fields are clamped by clamp_signal() after parsing and are kept
+    as informational metadata. The absolute *_price fields are what downstream
+    sizing/order placement actually uses (ADR-0023); they are validated for side
+    and min-distance by the risk module, not clamped here. `quote_fetched_at` is
+    set post-parse from the quote that was in the prompt — the LLM does not emit it.
+    """
+
+    asset: str
+    direction: Direction
+    confidence: float
+    entry_offset_pct: float
+    take_profit_pct: float
+    stop_loss_pct: float
+    entry_price_estimate: float
+    take_profit_price: float
+    stop_loss_price: float
+    reasoning: str
+    quote_fetched_at: datetime | None = None
+    clamped: bool = False  # set to True by clamp_signal() if any field was out of range
+
+
+@dataclass(frozen=True)
+class SignalDTO:
+    """A persisted `signals` row, handed across module boundaries (ADR-0003).
+
+    Returned by `analysis.list_unprocessed_signals`, consumed by `risk` in 4c.
+    """
+
+    id: int
+    news_id: int
+    asset: str
+    direction: Direction
+    confidence: Decimal
+    entry_offset_pct: Decimal
+    take_profit_pct: Decimal
+    stop_loss_pct: Decimal
+    entry_price_estimate: Decimal | None
+    take_profit_price: Decimal | None
+    stop_loss_price: Decimal | None
+    reasoning: str
+    clamped: bool
+    quote_fetched_at: datetime | None
+    processed_at: datetime | None
+    created_at: datetime
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, value))
+
+
+def clamp_signal(signal: TradeSignal) -> tuple[TradeSignal, bool]:
+    """Return (new_signal, was_clamped) with all *_pct fields within allowed ranges.
+
+    Absolute *_price fields are intentionally untouched — they depend on the asset
+    and are validated by the risk module, not clamped to a fixed range here.
+    """
+    confidence = _clamp(signal.confidence, CONFIDENCE_MIN, CONFIDENCE_MAX)
+    entry_offset_pct = _clamp(signal.entry_offset_pct, ENTRY_OFFSET_MIN, ENTRY_OFFSET_MAX)
+    take_profit_pct = _clamp(signal.take_profit_pct, TAKE_PROFIT_MIN, TAKE_PROFIT_MAX)
+    stop_loss_pct = _clamp(signal.stop_loss_pct, STOP_LOSS_MIN, STOP_LOSS_MAX)
+
+    was_clamped = (
+        confidence != signal.confidence
+        or entry_offset_pct != signal.entry_offset_pct
+        or take_profit_pct != signal.take_profit_pct
+        or stop_loss_pct != signal.stop_loss_pct
+    )
+    return (
+        signal.model_copy(
+            update={
+                "confidence": confidence,
+                "entry_offset_pct": entry_offset_pct,
+                "take_profit_pct": take_profit_pct,
+                "stop_loss_pct": stop_loss_pct,
+                "clamped": was_clamped,
+            }
+        ),
+        was_clamped,
+    )
+
+
+# Sent as response_format.json_schema to the OpenAI chat completions API.
+# `clamped` and `quote_fetched_at` are intentionally omitted — they are set
+# post-parse, not by the LLM.
+TRADE_SIGNAL_JSON_SCHEMA: dict[str, object] = {
+    "name": "trade_signal",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "asset": {
+                "type": "string",
+                "description": "Forex pair most affected, e.g. EURUSD",
+            },
+            "direction": {
+                "type": "string",
+                "enum": ["BUY", "SELL", "NONE"],
+            },
+            "confidence": {
+                "type": "number",
+                "description": "Signal confidence 0.0-1.0",
+            },
+            "entry_offset_pct": {
+                "type": "number",
+                "description": "Entry price offset from current price, 0.0-5.0 % (informational)",
+            },
+            "take_profit_pct": {
+                "type": "number",
+                "description": "Take-profit distance from entry, 0.1-10.0 % (informational)",
+            },
+            "stop_loss_pct": {
+                "type": "number",
+                "description": "Stop-loss distance from entry, 0.1-10.0 % (informational)",
+            },
+            "entry_price_estimate": {
+                "type": "number",
+                "description": "Absolute estimated entry price, derived from the current quote",
+            },
+            "take_profit_price": {
+                "type": "number",
+                "description": "Absolute take-profit price (must be on the profitable side)",
+            },
+            "stop_loss_price": {
+                "type": "number",
+                "description": "Absolute stop-loss price (must be on the loss side)",
+            },
+            "reasoning": {
+                "type": "string",
+                "description": "One-paragraph explanation",
+            },
+        },
+        "required": [
+            "asset",
+            "direction",
+            "confidence",
+            "entry_offset_pct",
+            "take_profit_pct",
+            "stop_loss_pct",
+            "entry_price_estimate",
+            "take_profit_price",
+            "stop_loss_price",
+            "reasoning",
+        ],
+        "additionalProperties": False,
+    },
+}

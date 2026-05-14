@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1.7
+# Single image, three runtime variants (CMD-override per compose service):
+#   1. hedge1-web        — uvicorn src.web.main:app (default)
+#   2. hedge1-cli        — python -m src.cli.main <command>
+#   3. hedge1-scheduler  — python -m src.scheduler.main (added in slice #5)
+#
+# Frontend dist is copied from the frontend Dockerfile so `hedge1-web` can
+# serve both /api/* and / from the same FastAPI process.
+
+# --- Stage 1: frontend bundle ------------------------------------------------
+FROM oven/bun:1.3-alpine AS frontend-build
+WORKDIR /app
+COPY frontend/package.json frontend/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY frontend/tsconfig.json frontend/bunfig.toml frontend/components.json frontend/build.ts ./
+COPY frontend/styles ./styles
+COPY frontend/src ./src
+RUN bun run build
+
+# --- Stage 2: python builder (uv) -------------------------------------------
+FROM python:3.14-slim AS python-build
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    PYTHONUNBUFFERED=1
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+WORKDIR /app
+COPY backend/pyproject.toml backend/uv.lock* backend/README.md ./
+RUN uv sync --frozen --no-install-project --no-dev || uv sync --no-install-project --no-dev
+COPY backend/src ./src
+COPY backend/alembic ./alembic
+COPY backend/alembic.ini ./alembic.ini
+RUN uv sync --no-dev
+
+# --- Stage 3: runtime --------------------------------------------------------
+FROM python:3.14-slim AS runtime
+ENV PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    FRONTEND_DIST_DIR=/app/frontend_dist
+WORKDIR /app
+COPY --from=python-build /app/.venv /app/.venv
+COPY --from=python-build /app/src /app/src
+COPY --from=python-build /app/alembic /app/alembic
+COPY --from=python-build /app/alembic.ini /app/alembic.ini
+COPY --from=frontend-build /app/dist /app/frontend_dist
+COPY backend/scripts/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+EXPOSE 8000
+ENTRYPOINT ["/app/entrypoint.sh"]
+CMD ["uvicorn", "src.web.main:app", "--host", "0.0.0.0", "--port", "8000"]

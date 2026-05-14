@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-test-clamped",
+  "object": "chat.completion",
+  "created": 1704067200,
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"asset\": \"EURUSD\", \"direction\": \"BUY\", \"confidence\": 1.5, \"entry_offset_pct\": 0.5, \"take_profit_pct\": 99.0, \"stop_loss_pct\": 0.05, \"entry_price_estimate\": 1.0802, \"take_profit_price\": 1.2, \"stop_loss_price\": 1.05, \"reasoning\": \"LLM returned out-of-range numeric values for testing\"}",
+        "refusal": null
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 150,
+    "completion_tokens": 52,
+    "total_tokens": 202
+  }
+}

@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-05-13
 - **Amended**: 2026-05-13 (made total — `errors` table removed; critical errors trigger `notifier.alert()` directly)
+- **Amended**: 2026-05-14 (issue-4 grilling — `notifier/` module deferred to slice #5; until then critical alerts are marked via `event_class: "critical_alert"` field in JSON log `extra=` dict for grepability; logs go to stdout, not file — Docker logging driver handles persistence/rotation)
 
 ## Context
 
@@ -10,7 +11,7 @@ Hedge1 runs hourly. There is one user. There are no SLOs, no on-call rotation, n
 
 ## Options considered
 
-1. **Logs only** — structured JSON with correlation IDs, written to a rotated file. Errors also go to a Telegram alert via `notifier/`.
+1. **Logs only** — structured JSON with correlation IDs, written to stdout (Docker logging driver handles persistence). Critical errors are marked with `event_class: "critical_alert"` in log extras; in v1 these are stdout-only, slice #5 will add `notifier/` to ship them as Telegram alerts.
 2. **Logs + Prometheus + Grafana** — counters per module, dashboard with time series.
 3. **Logs + Sentry** — Sentry for error reporting only.
 4. **Full observability** — logs + metrics + traces (OpenTelemetry).
@@ -19,11 +20,11 @@ Hedge1 runs hourly. There is one user. There are no SLOs, no on-call rotation, n
 
 **Option 1: structured JSON logs only.**
 
-- `loguru` (or `structlog`) produces one JSON line per log event with: `ts`, `level`, `module`, `correlation_id`, `event`, plus event-specific fields.
+- `python-json-logger` (the actual implementation, see `shared/logging.py`) produces one JSON line per log event with: `ts`, `level`, `module`, `correlation_id`, `event`, plus event-specific fields.
 - `correlation_id` is set at the top of each chain run and propagated via `contextvars` so every log line in the run is taggable.
-- Logs go to `logs/hedge1.jsonl`, rotated daily, retained 30 days.
+- **Logs go to stdout** as JSON lines. Docker's logging driver (`json-file`, `journald`, or whatever the host runs) handles persistence and rotation. The application does not write to files.
 - Errors are emitted as JSON log lines (`level=ERROR`, `error_class`, `error_message`, stack trace in a separate field). **There is no `errors` table.**
-- Critical errors trigger a direct, in-process call to `notifier.alert(...)` from the error site — no DB persistence, no queue. The signature is `notifier.alert(level, module, function, exc, context)`.
+- **Critical errors (v1)**: emitted via `logger.exception(...)` with `event_class: "critical_alert"` in `extra=` dict. Slice #5 will introduce `notifier/` and replace these with `notifier.alert(level, module, function, exc, context)` while keeping the same `event_class` marker for backward grepability. Until slice #5: critical alerts are visible via `docker compose logs | jq 'select(.event_class == "critical_alert")'`.
 - Operational metrics (signals/hour, fill rate, LLM spend, etc.) are reconstructed from the DB on the dashboard — we do not run a metrics backend.
 
 ## Consequences
@@ -40,6 +41,7 @@ Hedge1 runs hourly. There is one user. There are no SLOs, no on-call rotation, n
 
 ## When to add things
 
+- **`notifier/` module**: slice #5 — wraps the existing `event_class: "critical_alert"` log marker and ships to Telegram (or other channel). No code changes elsewhere required; just a new wrapper that mirrors the existing logger call.
 - **Sentry**: when log + Telegram alert noise becomes painful, or we want stack-trace dedup. One environment variable, one decorator on `notifier/` write paths.
 - **Prometheus + Grafana**: when we have actual operational pain that needs a time-series view, or when we extract `analysis/` to its own service ([`0001-modular-monolith.md`](0001-modular-monolith.md) migration path).
 - **OpenTelemetry**: when we have multiple services (post-extraction) and need to correlate calls across them.
@@ -57,7 +59,7 @@ These are explicit follow-ups, not "we'll get to it eventually". The decision is
 
 - An `errors` table in the schema.
 - Any module writing error records to the DB. Errors are logs, not data.
-- A reconciliation between the `errors` table and Telegram alerts (the table is gone; the alert is the call site's direct responsibility).
+- A reconciliation between the `errors` table and Telegram alerts (the table is gone; the marker on the log line is the call site's direct responsibility — the `notifier/` wrapper from slice #5 will read those markers).
 - A "Recent errors" dashboard panel in v1. If we want one in v2, we add a log shipper / search backend; that decision lives in a future ADR.
 
 ## Related

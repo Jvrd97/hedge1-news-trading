@@ -1,0 +1,16 @@
+{
+  "accounts": [
+    {
+      "accountId": "12345678",
+      "accountName": "Demo USD",
+      "currency": "EUR",
+      "preferred": true,
+      "balance": {
+        "balance": 1000.0,
+        "deposit": 1000.0,
+        "profitLoss": 12.5,
+        "available": 987.5
+      }
+    }
+  ]
+}

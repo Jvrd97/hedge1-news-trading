@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useLlmHealthQuery } from "@/api/llm";
 import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
+import { AiPage } from "@/pages/AiPage";
 import { DockerLogsPage } from "@/pages/DockerLogsPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
@@ -21,11 +22,19 @@ const queryClient = new QueryClient({
   },
 });
 
-type Route = "health" | "news" | "signals" | "account" | "logs" | "docker";
+type Route =
+  | "health"
+  | "news"
+  | "signals"
+  | "ai"
+  | "account"
+  | "logs"
+  | "docker";
 
 function getRoute(): Route {
   if (window.location.hash === "#/news") return "news";
   if (window.location.hash === "#/signals") return "signals";
+  if (window.location.hash === "#/ai") return "ai";
   if (window.location.hash === "#/account") return "account";
   if (window.location.hash === "#/logs") return "logs";
   if (window.location.hash === "#/docker") return "docker";
@@ -70,6 +79,7 @@ function Nav({ current }: { current: Route }) {
       <a href="#/" className={linkClass("health")}>Health</a>
       <a href="#/news" className={linkClass("news")}>News</a>
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
+      <a href="#/ai" className={linkClass("ai")}>AI</a>
       <a href="#/account" className={linkClass("account")}>Account</a>
       <a href="#/logs" className={linkClass("logs")}>Logs</a>
       <a href="#/docker" className={linkClass("docker")}>Docker</a>
@@ -99,6 +109,8 @@ export function App() {
           <NewsPage />
         ) : route === "signals" ? (
           <SignalsPage />
+        ) : route === "ai" ? (
+          <AiPage />
         ) : route === "account" ? (
           <AccountPage />
         ) : route === "logs" ? (

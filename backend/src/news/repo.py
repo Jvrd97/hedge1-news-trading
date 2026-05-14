@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.news.adapters.gdelt import GdeltArticle
+from src.news.models import News
+
+
+def _article_to_row(article: GdeltArticle) -> dict[str, object]:
+    return {
+        "url_hash": article.url_hash,
+        "url": article.url,
+        "title": article.title,
+        "snippet": article.snippet,
+        "source": article.source,
+        "published_at": article.published_at,
+        "fetched_at": datetime.now(UTC),
+    }
+
+
+async def upsert_news_batch(session: AsyncSession, articles: list[GdeltArticle]) -> int:
+    """Insert articles; skip duplicates by url_hash. Returns count of inserted rows."""
+    if not articles:
+        return 0
+    rows = [_article_to_row(a) for a in articles]
+    stmt = pg_insert(News).values(rows).on_conflict_do_nothing(index_elements=["url_hash"])
+    result = await session.execute(stmt)
+    rc: int = result.rowcount  # type: ignore[attr-defined]  # DML returns CursorResult at runtime
+    return rc
+
+
+async def list_recent(session: AsyncSession, limit: int = 50) -> list[News]:
+    """Return the most recent news rows ordered by published_at DESC."""
+    stmt = select(News).order_by(News.published_at.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())

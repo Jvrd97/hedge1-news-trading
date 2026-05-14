@@ -1,7 +1,7 @@
 # Scheduler container + ops polish — automatic hourly tick + E2E smoke + coverage gate
 
 **Type**: AFK
-**Blocked by**: [#slice-1-issue-4-execution-vertical]
+**Blocked by**: [#slice-1-issue-4c-execution-and-trade-vertical]
 **Estimated**: S (<2h)
 
 Финальный vertical: третий entrypoint `hedge1-scheduler` запускает `run_hourly_chain` каждый час автоматически через `croniter + asyncio`. После этого `docker compose up -d` — single command для запуска всего production-ready stack'а. Плюс CI quality gates (coverage 70%, mypy strict, ruff) и E2E smoke script. Доказывает: ADR-0021 (in-process Python scheduler), `restart: unless-stopped`, replicas=1, что Postgres advisory lock защищает от concurrent ticks.

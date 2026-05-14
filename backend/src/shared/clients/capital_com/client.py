@@ -1,0 +1,237 @@
+"""CapitalClient — async context manager wrapping Capital.com REST.
+
+Lifecycle:
+    async with CapitalClient.create(settings) as client:
+        account = await client.get_account()
+
+`create()` performs login + reads preferences + refuses hedging accounts unless
+`ALLOW_HEDGING_MODE=true`. Subsequent calls auto-renew the session on a single
+401, then escalate to `CapitalAuthError`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from types import TracebackType
+from typing import Self
+
+import httpx
+
+from src.shared.clients.capital_com.auth import (
+    HEADER_CST,
+    HEADER_SECURITY_TOKEN,
+    establish_session,
+)
+from src.shared.clients.capital_com.errors import (
+    CapitalAuthError,
+    CapitalTransportError,
+    IncompatibleAccountConfig,
+)
+from src.shared.clients.capital_com.schemas import (
+    Account,
+    AccountPreferences,
+    AccountPreferencesRaw,
+    AccountsResponse,
+    DealingRules,
+    MarketDetails,
+    MarketDetailsRaw,
+)
+from src.shared.config import Settings
+from src.shared.dto.quote import Quote
+
+logger = logging.getLogger(__name__)
+
+_PREFERENCES_PATH = "/api/v1/accounts/preferences"
+_ACCOUNTS_PATH = "/api/v1/accounts"
+_MARKETS_PATH = "/api/v1/markets"
+
+
+class CapitalClient:
+    """Capital.com REST client. Use via `async with CapitalClient.create(settings) as c`."""
+
+    def __init__(
+        self,
+        *,
+        http: httpx.AsyncClient,
+        api_key: str,
+        identifier: str,
+        password: str,
+        allow_hedging_mode: bool,
+        owns_http: bool,
+    ) -> None:
+        self._http = http
+        self._api_key = api_key
+        self._identifier = identifier
+        self._password = password
+        self._allow_hedging_mode = allow_hedging_mode
+        self._owns_http = owns_http
+        self._cst: str | None = None
+        self._security_token: str | None = None
+        # Market details (dealing rules) are static for the life of a session —
+        # cache them per instance, lazily, and drop the cache on re-login.
+        self._market_details_cache: dict[str, MarketDetails] = {}
+
+    # ── lifecycle ───────────────────────────────────────────────────────────
+
+    @classmethod
+    @asynccontextmanager
+    async def create(
+        cls,
+        settings: Settings,
+        *,
+        http: httpx.AsyncClient | None = None,
+    ) -> AsyncIterator[Self]:
+        """Build, login, verify preferences, yield. Closes owned http client on exit."""
+        if (
+            settings.capital_com_api_key is None
+            or settings.capital_com_identifier is None
+            or settings.capital_com_password is None
+        ):
+            raise CapitalAuthError(
+                "Capital.com credentials not configured "
+                "(CAPITAL_COM_API_KEY / IDENTIFIER / PASSWORD)."
+            )
+
+        owns_http = http is None
+        if http is None:
+            http = httpx.AsyncClient(base_url=settings.capital_com_base_url, timeout=10.0)
+
+        client = cls(
+            http=http,
+            api_key=settings.capital_com_api_key,
+            identifier=settings.capital_com_identifier,
+            password=settings.capital_com_password.get_secret_value(),
+            allow_hedging_mode=settings.allow_hedging_mode,
+            owns_http=owns_http,
+        )
+        try:
+            await client._login()
+            await client._enforce_preferences()
+            yield client
+        finally:
+            if owns_http:
+                await http.aclose()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if self._owns_http:
+            await self._http.aclose()
+
+    # ── public methods ──────────────────────────────────────────────────────
+
+    async def get_account_preferences(self) -> AccountPreferences:
+        response = await self._authed_get(_PREFERENCES_PATH)
+        raw = AccountPreferencesRaw.model_validate(response.json())
+        return AccountPreferences(hedging_mode=raw.hedging_mode)
+
+    async def get_account(self) -> Account:
+        """Return the preferred account flattened to a single Account DTO."""
+        response = await self._authed_get(_ACCOUNTS_PATH)
+        parsed = AccountsResponse.model_validate(response.json())
+        if not parsed.accounts:
+            raise CapitalTransportError("Capital.com /accounts returned empty list.")
+        primary = next((a for a in parsed.accounts if a.preferred), parsed.accounts[0])
+        return Account(
+            account_id=primary.account_id,
+            currency=primary.currency,
+            balance=primary.balance.balance,
+            available=primary.balance.available,
+            profit_loss=primary.balance.profit_loss,
+        )
+
+    async def get_quote(self, epic: str) -> Quote:
+        """Fetch the current bid/ask for one instrument. Never cached — prices move."""
+        raw = await self._fetch_market(epic)
+        return Quote(
+            bid=raw.snapshot.bid,
+            ask=raw.snapshot.offer,
+            fetched_at=datetime.now(UTC),
+        )
+
+    async def get_market_details(self, epic: str) -> MarketDetails:
+        """Fetch dealing rules for one instrument, cached per instance after first use."""
+        cached = self._market_details_cache.get(epic)
+        if cached is not None:
+            return cached
+        raw = await self._fetch_market(epic)
+        rules = raw.dealing_rules
+        details = MarketDetails(
+            epic=epic,
+            dealing_rules=DealingRules(
+                min_deal_size=rules.min_deal_size.value,
+                min_stop_distance=rules.min_normal_stop_or_limit_distance.value,
+                deal_size_step=rules.min_step_distance.value,
+            ),
+        )
+        self._market_details_cache[epic] = details
+        return details
+
+    # ── internals ───────────────────────────────────────────────────────────
+
+    async def _fetch_market(self, epic: str) -> MarketDetailsRaw:
+        response = await self._authed_get(f"{_MARKETS_PATH}/{epic}")
+        return MarketDetailsRaw.model_validate(response.json())
+
+    async def _login(self) -> None:
+        cst, token = await establish_session(
+            self._http,
+            api_key=self._api_key,
+            identifier=self._identifier,
+            password=self._password,
+        )
+        self._cst = cst
+        self._security_token = token
+        # A fresh session may see different dealing rules — invalidate the cache.
+        self._market_details_cache.clear()
+
+    async def _enforce_preferences(self) -> None:
+        prefs = await self.get_account_preferences()
+        if prefs.hedging_mode and not self._allow_hedging_mode:
+            raise IncompatibleAccountConfig(
+                "Capital.com account has hedgingMode=ON. Disable it in the Capital.com UI "
+                "or set ALLOW_HEDGING_MODE=true."
+            )
+
+    async def _authed_get(self, path: str) -> httpx.Response:
+        if self._cst is None or self._security_token is None:
+            raise CapitalAuthError("CapitalClient used before successful login.")
+        response = await self._send_get(path)
+        if response.status_code != 401:
+            return response
+        logger.info("capital_com_session_expired -- attempting re-login")
+        await self._login()
+        response = await self._send_get(path)
+        if response.status_code == 401:
+            raise CapitalAuthError(f"Capital.com {path} returned 401 after re-login.")
+        return response
+
+    async def _send_get(self, path: str) -> httpx.Response:
+        try:
+            response = await self._http.get(
+                path,
+                headers={
+                    HEADER_CST: self._cst or "",
+                    HEADER_SECURITY_TOKEN: self._security_token or "",
+                },
+            )
+        except httpx.RequestError as exc:
+            raise CapitalTransportError(f"Capital.com {path} network error: {exc}") from exc
+        if response.status_code >= 500:
+            raise CapitalTransportError(
+                f"Capital.com {path} HTTP {response.status_code}: {response.text}"
+            )
+        if response.status_code >= 400 and response.status_code != 401:
+            raise CapitalTransportError(
+                f"Capital.com {path} HTTP {response.status_code}: {response.text}"
+            )
+        return response

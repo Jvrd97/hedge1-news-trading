@@ -1,0 +1,36 @@
+"""hedge1-cli — Typer app, second of three entrypoints (ADR-0010 / ADR-0021).
+
+Slice #1 ships only `--help`; business commands (`hourly-chain`, etc.)
+land alongside their orchestrator in later issues.
+"""
+
+from __future__ import annotations
+
+import typer
+
+from src.cli.commands.hourly_chain import app as hourly_chain_app
+from src.cli.commands.sync_account import app as sync_account_app
+from src.shared.logging import configure_logging
+
+app = typer.Typer(
+    name="hedge1-cli",
+    help="hedge1 command-line entrypoint.",
+    no_args_is_help=True,
+)
+
+
+app.add_typer(hourly_chain_app, name="hourly-chain")
+app.add_typer(sync_account_app, name="sync-account")
+
+
+@app.callback()
+def _bootstrap() -> None:
+    configure_logging()
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()
