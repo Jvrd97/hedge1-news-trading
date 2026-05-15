@@ -19,6 +19,22 @@ export class ApiError extends Error {
   }
 }
 
+async function buildApiError(response: Response, path: string): Promise<ApiError> {
+  const fallbackMessage = `HTTP ${response.status} for ${path}`;
+  const contentType = response.headers.get("content-type") ?? "";
+
+  if (contentType.includes("application/json")) {
+    const payload = (await response.json()) as { detail?: unknown };
+    if (typeof payload.detail === "string" && payload.detail.length > 0) {
+      return new ApiError(payload.detail, response.status);
+    }
+  }
+
+  const text = await response.text();
+  const message = text.trim() || fallbackMessage;
+  return new ApiError(message, response.status);
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
@@ -28,7 +44,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     },
   });
   if (!response.ok) {
-    throw new ApiError(`HTTP ${response.status} for ${path}`, response.status);
+    throw await buildApiError(response, path);
   }
   return (await response.json()) as T;
 }

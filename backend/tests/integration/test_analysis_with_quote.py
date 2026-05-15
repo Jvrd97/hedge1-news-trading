@@ -61,8 +61,9 @@ async def _insert_news(engine: AsyncEngine) -> int:  # type: ignore[type-arg]
         result = await conn.execute(
             text(
                 "INSERT INTO news"
-                " (url_hash, url, title, snippet, source, published_at, fetched_at)"
-                " VALUES (:h, :url, :title, '', 'reuters', now(), now()) RETURNING id"
+                " (uuid_from_elements, url_hash, url, title, snippet,"
+                " source, published_at, fetched_at)"
+                " VALUES (:h, :h, :url, :title, '', 'reuters', now(), now()) RETURNING id"
             ),
             {
                 "h": "c" * 64,

@@ -13,6 +13,15 @@ export type PipelinePhase =
   | "done"
   | "failed";
 
+export interface PipelineFeedItem {
+  news_id: number;
+  title: string;
+  snippet: string;
+  // null while the item is in flight, then a signal verdict ("BUY 0.80") or a
+  // rejection label ("irrelevant" / "error").
+  result: string | null;
+}
+
 export interface PipelineProgress {
   running: boolean;
   phase: PipelinePhase;
@@ -22,6 +31,9 @@ export interface PipelineProgress {
   finished_at: string | null;
   error: string | null;
   signals_created: number;
+  // Optional: present only once the live-feed backend DTO is deployed.
+  current?: PipelineFeedItem | null;
+  feed?: PipelineFeedItem[];
 }
 
 export interface SignalItem {

@@ -115,6 +115,26 @@ async def has_analysis(session: AsyncSession, news_id: int) -> bool:
     return result.scalar() is not None
 
 
+async def list_analyzed_news_ids(
+    session: AsyncSession, news_ids: list[int]
+) -> set[int]:
+    """Subset of `news_ids` that already have >=1 `llm_calls` row.
+
+    "Analyzed" is keyed on news_id (not news_id+epic): one LLM call marks the
+    news done. The orchestrator subtracts this from its candidate list to find
+    what Phase 2 still has to process.
+    """
+    if not news_ids:
+        return set()
+    stmt = (
+        select(LLMCall.news_id)
+        .where(LLMCall.news_id.in_(news_ids))
+        .distinct()
+    )
+    result = await session.execute(stmt)
+    return {row[0] for row in result.all()}
+
+
 async def record_llm_call(
     session: AsyncSession,
     *,

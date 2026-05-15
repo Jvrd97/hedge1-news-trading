@@ -29,8 +29,7 @@ export function useNewsQuery(limit = 50) {
 export function useFetchNewsMutation() {
   const queryClient = useQueryClient();
   return useMutation<FetchNewsResult, Error>({
-    mutationFn: () =>
-      apiFetch<FetchNewsResult>("/api/news/fetch", { method: "POST" }),
+    mutationFn: () => apiFetch<FetchNewsResult>("/api/news/fetch", { method: "POST" }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["news"] });
     },

@@ -14,11 +14,14 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.analysis.api import AnalysisService, analysis_service_cm, save_signal
+from src.analysis.api import (
+    AnalysisService,
+    analysis_service_cm,
+    filter_unanalyzed_news_ids,
+    save_signal,
+)
 from src.execution.api import execution_service_cm
-from src.news.adapters.gdelt import GdeltClient
-from src.news.api import list_recent_news
-from src.news.services import NewsServiceImpl
+from src.news.api import News, fetch_and_store_capi, list_recent_news
 from src.orchestrator import progress
 from src.portfolio.api import portfolio_service_cm
 from src.risk.api import risk_service_cm
@@ -29,15 +32,19 @@ from src.shared.db.session import get_engine
 logger = logging.getLogger(__name__)
 
 _ADVISORY_LOCK_KEY = 1001
-_ANALYSIS_LIMIT = 50
+# Phase 3 pulls unprocessed signals in batches; Phase 2 is unbounded (below).
+_SIGNAL_BATCH_LIMIT = 50
+# Phase 2 processes every unanalyzed news item — no cap. This ceiling only bounds
+# how far back into the `news` table a single tick looks for candidates.
+_RECENT_NEWS_CEILING = 1000
 # Slice #1 trades a single asset (S&P 500). 4c moves this into execution.asset_mapping.
-_SPY_EPIC = "US500"
+_SPY_EPIC = ["US500", "GOLD", "OIL_CRUDE"]
 
 
 async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
     """Fetch news, then run LLM analysis on unprocessed articles.
 
-    Safe to call concurrently — only one process proceeds past the advisory lock.
+    Safe to call concurrently — only1 one process proceeds past the advisory lock.
     Updates `orchestrator.progress` so the dashboard can render a live bar.
     """
     _engine = engine or get_engine()
@@ -62,18 +69,26 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                 # we still want to analyse whatever's already in the news table.
                 progress.set_phase("fetching_news")
                 try:
-                    gdelt = GdeltClient(http, settings.gdelt_query)
-                    news_svc = NewsServiceImpl(gdelt, session)
-                    await news_svc.fetch_recent()
+                    await fetch_and_store_capi(session)
                 except Exception:
                     logger.exception("phase1_news_fetch_failed -- continuing to analysis")
 
                 # Phases 2 & 3 both need a Capital.com session — Phase 2 for the
                 # quote in the LLM prompt (ADR-0023), Phase 3 to place orders.
                 # Without broker creds, both are skipped.
-                news_list = await list_recent_news(session, limit=_ANALYSIS_LIMIT)
+                # Phase 2 processes every news item still lacking an LLM call —
+                # `news` lists candidates, `analysis` filters out the analyzed
+                # ones (cross-module join composed here, not in SQL — ADR-0003).
+                news_list = await list_recent_news(
+                    session, limit=_RECENT_NEWS_CEILING
+                )
+                unanalyzed_ids = await filter_unanalyzed_news_ids(
+                    session, [n.id for n in news_list]
+                )
+                unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
                 progress.set_phase("analyzing")
-                progress.set_total(len(news_list))
+                # Per-epic loop is retained — `total` counts every iteration.
+                progress.set_total(len(_SPY_EPIC) * len(unanalyzed))
 
                 if settings.capital_com_api_key is None:
                     logger.info("phase2_skipped_no_capital_creds")
@@ -91,31 +106,9 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                             openai_api_key=settings.openai_api_key,
                         ) as analysis_svc,
                     ):
-                        # Phase 2: analysis fan-out — the LLM gets a fresh quote so
-                        # it can emit absolute TP/SL prices (ADR-0023).
-                        if news_list:
-                            quote = await capital_client.get_quote(_SPY_EPIC)
-                            for news_item in news_list:
-                                signal_created = False
-                                try:
-                                    signal = await analysis_svc.score_and_analyze(
-                                        news_item, quote
-                                    )
-                                    if signal is not None:
-                                        await save_signal(
-                                            session, news_item.id, signal
-                                        )
-                                        signal_created = True
-                                except Exception:
-                                    logger.exception(
-                                        "analysis failed for news_id=%d - skipping",
-                                        news_item.id,
-                                    )
-                                finally:
-                                    progress.increment(
-                                        signal_created=signal_created
-                                    )
-
+                        await _run_phase2(
+                            session, capital_client, analysis_svc, unanalyzed
+                        )
                         # Phase 3: risk -> execution over every unprocessed signal.
                         await _run_phase3(
                             session, capital_client, analysis_svc, settings
@@ -128,6 +121,48 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
             await lock_conn.execute(
                 text("SELECT pg_advisory_unlock(:key)"), {"key": _ADVISORY_LOCK_KEY}
             )
+
+
+async def _run_phase2(
+    session: AsyncSession,
+    capital_client: CapitalClient,
+    analysis_svc: AnalysisService,
+    unanalyzed: list[News],
+) -> None:
+    """Phase 2: analysis fan-out — the LLM gets a fresh quote so it can emit
+    absolute TP/SL prices (ADR-0023).
+
+    Each news item is analysed once, on the first epic that reaches it; later
+    epics only advance the progress bar (`total` counts every iteration). `seen`
+    keeps the live feed to one entry per genuinely-processed item.
+    """
+    seen: set[int] = set()
+    for epic in _SPY_EPIC:
+        quote = await capital_client.get_quote(epic)
+        for news_item in unanalyzed:
+            if news_item.id in seen:
+                progress.increment()
+                continue
+            seen.add(news_item.id)
+            progress.set_current(news_item.id, news_item.title, news_item.snippet)
+            signal_created = False
+            item_result = "irrelevant"
+            try:
+                signal = await analysis_svc.score_and_analyze(news_item, quote)
+                if signal is not None:
+                    await save_signal(session, news_item.id, signal)
+                    signal_created = True
+                    item_result = (
+                        f"{signal.direction.value} {signal.confidence:.2f}"
+                    )
+            except Exception:
+                logger.exception(
+                    "analysis failed for news_id=%d - skipping", news_item.id
+                )
+                item_result = "error"
+            finally:
+                progress.finish_item(item_result)
+                progress.increment(signal_created=signal_created)
 
 
 async def _run_phase3(
@@ -158,7 +193,7 @@ async def _run_phase3(
     ):
         await portfolio_svc.sync_from_broker()
         signals = await analysis_svc.list_unprocessed_signals(
-            session, limit=_ANALYSIS_LIMIT
+            session, limit=_SIGNAL_BATCH_LIMIT
         )
         for signal in signals:
             try:
@@ -171,7 +206,8 @@ async def _run_phase3(
                     "phase3_signal_failed",
                     extra={
                         "event_class": "critical_alert",
-                        "module": "orchestrator",
+                        # NOT "module": reserved LogRecord attribute -> KeyError.
+                        "component": "orchestrator",
                         "signal_id": signal.id,
                     },
                 )

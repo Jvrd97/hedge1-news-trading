@@ -28,8 +28,6 @@ from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
 
-_PCT_DIVISOR = Decimal("100")
-
 
 @dataclass(frozen=True)
 class RiskInputs:
@@ -80,14 +78,15 @@ def _compute_size(
 ) -> Decimal:
     """Position size in instrument units, rounded DOWN to the broker's deal step.
 
-    ``notional = equity * (max_position_pct / 100) * confidence``;
+    ``max_position_pct`` is a fraction of equity (e.g. ``0.02`` = 2%), so
+    ``notional = equity * max_position_pct * confidence`` and
     ``size = notional / mid_price``. Leverage is treated as 1x in slice #1 — the
     Capital client does not yet expose per-instrument leverage. Returns
     ``Decimal("0")`` for a non-positive price or step (caller then rejects).
     """
     if mid_price <= 0 or deal_size_step <= 0:
         return Decimal("0")
-    notional = equity * (max_position_pct / _PCT_DIVISOR) * confidence
+    notional = equity * max_position_pct * confidence
     raw_size = notional / mid_price
     steps = (raw_size / deal_size_step).to_integral_value(rounding=ROUND_DOWN)
     return steps * deal_size_step

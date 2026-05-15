@@ -9,7 +9,7 @@ from src.risk.services import _compute_size
 
 def _size(
     equity: str = "1000",
-    pct: str = "10",
+    pct: str = "0.10",
     confidence: str = "1.0",
     mid: str = "100",
     step: str = "1",
@@ -40,7 +40,7 @@ def test_rounds_down_to_deal_step() -> None:
 
 def test_max_position_pct_caps_notional() -> None:
     # 25% of 2000 at confidence 1.0, mid 50 -> notional 500, size 10
-    assert _size(equity="2000", pct="25", mid="50") == Decimal("10")
+    assert _size(equity="2000", pct="0.25", mid="50") == Decimal("10")
 
 
 def test_tiny_notional_rounds_to_zero() -> None:

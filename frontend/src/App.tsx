@@ -10,6 +10,7 @@ import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { NewsPage } from "@/pages/NewsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
+import { TickersPage } from "@/pages/TickersPage";
 import { TradesPage } from "@/pages/TradesPage";
 
 import "./index.css";
@@ -28,6 +29,7 @@ type Route =
   | "news"
   | "signals"
   | "trades"
+  | "tickers"
   | "ai"
   | "account"
   | "logs"
@@ -37,6 +39,7 @@ function getRoute(): Route {
   if (window.location.hash === "#/news") return "news";
   if (window.location.hash === "#/signals") return "signals";
   if (window.location.hash === "#/trades") return "trades";
+  if (window.location.hash === "#/tickers") return "tickers";
   if (window.location.hash === "#/ai") return "ai";
   if (window.location.hash === "#/account") return "account";
   if (window.location.hash === "#/logs") return "logs";
@@ -83,6 +86,7 @@ function Nav({ current }: { current: Route }) {
       <a href="#/news" className={linkClass("news")}>News</a>
       <a href="#/signals" className={linkClass("signals")}>Signals</a>
       <a href="#/trades" className={linkClass("trades")}>Trades</a>
+      <a href="#/tickers" className={linkClass("tickers")}>Tickers</a>
       <a href="#/ai" className={linkClass("ai")}>AI</a>
       <a href="#/account" className={linkClass("account")}>Account</a>
       <a href="#/logs" className={linkClass("logs")}>Logs</a>
@@ -115,6 +119,8 @@ export function App() {
           <SignalsPage />
         ) : route === "trades" ? (
           <TradesPage />
+        ) : route === "tickers" ? (
+          <TickersPage />
         ) : route === "ai" ? (
           <AiPage />
         ) : route === "account" ? (

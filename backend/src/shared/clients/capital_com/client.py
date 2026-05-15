@@ -12,7 +12,7 @@ Lifecycle:
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -42,8 +42,11 @@ from src.shared.clients.capital_com.schemas import (
     DealingRules,
     MarketDetails,
     MarketDetailsRaw,
+    MarketSnapshotResponseRaw,
     PlaceOrderResponse,
     PlaceOrderResponseRaw,
+    PriceBarRaw,
+    PricesResponseRaw,
 )
 from src.shared.config import Settings
 from src.shared.dto.quote import Quote
@@ -55,6 +58,7 @@ _ACCOUNTS_PATH = "/api/v1/accounts"
 _MARKETS_PATH = "/api/v1/markets"
 _POSITIONS_PATH = "/api/v1/positions"
 _CONFIRMS_PATH = "/api/v1/confirms"
+_PRICES_PATH = "/api/v1/prices"
 
 
 class CapitalClient:
@@ -91,7 +95,7 @@ class CapitalClient:
         settings: Settings,
         *,
         http: httpx.AsyncClient | None = None,
-    ) -> AsyncIterator[Self]:
+    ) -> AsyncGenerator[Self]:
         """Build, login, verify preferences, yield. Closes owned http client on exit."""
         if (
             settings.capital_com_api_key is None
@@ -158,11 +162,16 @@ class CapitalClient:
         )
 
     async def get_quote(self, epic: str) -> Quote:
-        """Fetch the current bid/ask for one instrument. Never cached — prices move."""
+        """Fetch the current bid/ask for one instrument. Never cached — prices move.
+
+        Validates only the `snapshot` block: a price read must not fail when the
+        broker returns incomplete `dealingRules` (it does so for some instruments).
+        """
         raw = await self._fetch_market(epic)
+        snapshot = MarketSnapshotResponseRaw.model_validate(raw).snapshot
         return Quote(
-            bid=raw.snapshot.bid,
-            ask=raw.snapshot.offer,
+            bid=snapshot.bid,
+            ask=snapshot.offer,
             fetched_at=datetime.now(UTC),
         )
 
@@ -171,13 +180,20 @@ class CapitalClient:
         cached = self._market_details_cache.get(epic)
         if cached is not None:
             return cached
-        raw = await self._fetch_market(epic)
+        raw = MarketDetailsRaw.model_validate(await self._fetch_market(epic))
         rules = raw.dealing_rules
+        # The broker omits minNormalStopOrLimitDistance for some demo instruments.
+        # Fall back to controlled-risk distance, then to the price step.
+        min_stop = (
+            rules.min_normal_stop_or_limit_distance
+            or rules.min_controlled_risk_stop_distance
+            or rules.min_step_distance
+        )
         details = MarketDetails(
             epic=epic,
             dealing_rules=DealingRules(
                 min_deal_size=rules.min_deal_size.value,
-                min_stop_distance=rules.min_normal_stop_or_limit_distance.value,
+                min_stop_distance=min_stop.value,
                 deal_size_step=rules.min_step_distance.value,
             ),
         )
@@ -226,11 +242,31 @@ class CapitalClient:
             reason=raw.reason,
         )
 
+    async def get_price_history(
+        self,
+        epic: str,
+        *,
+        resolution: str = "DAY",
+        max_bars: int,
+    ) -> list[PriceBarRaw]:
+        """Fetch up to `max_bars` historical OHLC bars for one instrument.
+
+        Returns the raw bid/ask bars unchanged — mid-price conversion is the
+        consuming module's concern (`prices.adapters`). Single request, no
+        pagination: the caller picks `max_bars` to cover the desired window.
+        """
+        path = f"{_PRICES_PATH}/{epic}?resolution={resolution}&max={max_bars}"
+        response = await self._authed_get(path)
+        return PricesResponseRaw.model_validate(response.json()).prices
+
     # ── internals ───────────────────────────────────────────────────────────
 
-    async def _fetch_market(self, epic: str) -> MarketDetailsRaw:
+    async def _fetch_market(self, epic: str) -> dict[str, object]:
+        """Raw `/markets/{epic}` JSON. Callers validate only the slice they need —
+        `get_quote` the snapshot, `get_market_details` the dealing rules."""
         response = await self._authed_get(f"{_MARKETS_PATH}/{epic}")
-        return MarketDetailsRaw.model_validate(response.json())
+        data: dict[str, object] = response.json()
+        return data
 
     async def _login(self) -> None:
         cst, token = await establish_session(

@@ -54,6 +54,7 @@ services:
       CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+      CURRENT_API_KEY: ${CURRENT_API_KEY:-}
     # DEV ONLY: read-only docker socket so the dashboard can tail sibling
     # container logs (GET /api/docker/*). Grants the container visibility into
     # the host's docker daemon — do NOT ship this mount to a real deployment.
@@ -91,6 +92,7 @@ services:
       CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+      CURRENT_API_KEY: ${CURRENT_API_KEY:-}
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
@@ -125,6 +127,7 @@ services:
       CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+      CURRENT_API_KEY: ${CURRENT_API_KEY:-}
     entrypoint: []
     command: ["python", "-m", "src.scheduler.main"]
     # Liveness only — PID 1 is the scheduler loop, so `kill -0 1` succeeds

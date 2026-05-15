@@ -18,6 +18,7 @@ from src.analysis.repo import (
     PeriodStats,
     SignalWithNews,
     insert_signal,
+    list_analyzed_news_ids,
     list_calls_by_period,
     list_recent_signals_with_news,
     period_stats,
@@ -55,7 +56,7 @@ async def analysis_service_cm(
     qwen_model: str,
     qwen_threshold: float,
     daily_budget_usd: Decimal,
-    openai_api_key: str,
+    openai_api_key: str | None,
 ) -> AsyncGenerator[AnalysisService]:
     yield AnalysisServiceImpl(
         session=session,
@@ -85,6 +86,19 @@ async def list_recent_analysis(
     return await list_recent_signals_with_news(session, limit)
 
 
+async def filter_unanalyzed_news_ids(
+    session: AsyncSession, news_ids: list[int]
+) -> set[int]:
+    """Subset of `news_ids` with no LLM call yet — the news Phase 2 must process.
+
+    Cross-module composition entry point (ADR-0003): the orchestrator owns the
+    `news` ↔ `analysis` join in Python rather than crossing table boundaries —
+    `news` lists candidates, `analysis` (which owns `llm_calls`) filters them.
+    """
+    analyzed = await list_analyzed_news_ids(session, news_ids)
+    return set(news_ids) - analyzed
+
+
 __all__ = [
     "AnalysisService",
     "Direction",
@@ -95,6 +109,7 @@ __all__ = [
     "SignalWithNews",
     "TradeSignal",
     "analysis_service_cm",
+    "filter_unanalyzed_news_ids",
     "list_calls_by_period",
     "list_recent_analysis",
     "period_stats",

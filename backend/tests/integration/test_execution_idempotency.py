@@ -90,8 +90,9 @@ async def _seed_signal(engine: AsyncEngine, *, url_hash: str = "e" * 64) -> int:
             await conn.execute(
                 text(
                     "INSERT INTO news"
-                    " (url_hash, url, title, snippet, source, published_at, fetched_at)"
-                    " VALUES (:h, 'https://e.com/n', 't', '', 'reuters', now(), now())"
+                    " (uuid_from_elements, url_hash, url, title, snippet,"
+                    " source, published_at, fetched_at)"
+                    " VALUES (:h, :h, 'https://e.com/n', 't', '', 'reuters', now(), now())"
                     " RETURNING id"
                 ),
                 {"h": url_hash},

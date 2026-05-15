@@ -1,0 +1,32 @@
+{
+  "prices": [
+    {
+      "snapshotTime": "2026-05-12T00:00:00",
+      "snapshotTimeUTC": "2026-05-12T00:00:00",
+      "openPrice": { "bid": 5400.0, "ask": 5402.0 },
+      "highPrice": { "bid": 5460.0, "ask": 5462.0 },
+      "lowPrice": { "bid": 5390.0, "ask": 5392.0 },
+      "closePrice": { "bid": 5450.0, "ask": 5452.0 },
+      "lastTradedVolume": 10000
+    },
+    {
+      "snapshotTime": "2026-05-13T00:00:00",
+      "snapshotTimeUTC": "2026-05-13T00:00:00",
+      "openPrice": { "bid": 5450.0, "ask": 5452.0 },
+      "highPrice": { "bid": 5480.0, "ask": 5482.0 },
+      "lowPrice": { "bid": 5440.0, "ask": 5442.0 },
+      "closePrice": { "bid": 5470.0, "ask": 5472.0 },
+      "lastTradedVolume": 11000
+    },
+    {
+      "snapshotTime": "2026-05-14T00:00:00",
+      "snapshotTimeUTC": "2026-05-14T00:00:00",
+      "openPrice": { "bid": 5470.0, "ask": 5472.0 },
+      "highPrice": { "bid": 5500.0, "ask": 5502.0 },
+      "lowPrice": { "bid": 5460.0, "ask": 5462.0 },
+      "closePrice": { "bid": 5490.0, "ask": 5492.0 },
+      "lastTradedVolume": 12000
+    }
+  ],
+  "instrumentType": "INDICES"
+}

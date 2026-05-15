@@ -55,6 +55,47 @@ bun run build                                 # writes dist/
 
 The production image (`backend/Dockerfile`) builds the frontend with Bun in a multi-stage build, then `COPY --from=frontend-build` brings `dist/` into the runtime image. FastAPI mounts that directory as `StaticFiles` at `/`, so a single container serves both `/api/*` and the SPA.
 
+## Docker Env Vars
+
+`docker compose --env-file backend/.env ...` and `environment:` in
+`docker-compose.yml` solve two different problems.
+
+`--env-file` is for **Compose-time substitution on the host**. It lets Compose
+expand values like `${CURRENT_API_KEY}` while parsing `docker-compose.yml`.
+That alone does **not** mean every variable from `backend/.env` is available
+inside the container process.
+
+The container only receives variables that are explicitly passed through one of
+these mechanisms:
+
+- `service.environment:` in `docker-compose.yml`
+- `service.env_file:` in `docker-compose.yml`
+- variables baked into the image itself
+
+That is why a key can exist in `backend/.env` but still be missing at runtime in
+Python. If the app reads `os.environ`, Pydantic `BaseSettings`, or similar
+inside a container, the variable must be injected into that service's container
+environment.
+
+Example:
+
+```yaml
+hedge1-web:
+  environment:
+    CURRENT_API_KEY: ${CURRENT_API_KEY:-}
+```
+
+Use this rule of thumb:
+
+- If a value is needed only while Compose is parsing YAML, `--env-file` is enough.
+- If application code inside a container needs the value at runtime, add it to
+  that service's `environment:` or `env_file:`.
+- If multiple services use the same key, pass it to each of them explicitly.
+
+In this project, `CURRENT_API_KEY` is needed by backend code running inside the
+`hedge1-web` container, so it must be listed in that service's environment, not
+only stored in `backend/.env`.
+
 ## Layout
 
 ```

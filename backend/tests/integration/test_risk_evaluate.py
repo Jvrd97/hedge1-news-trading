@@ -112,7 +112,7 @@ def _risk(
         portfolio=portfolio or _FakePortfolio(Decimal("100000")),  # type: ignore[arg-type]
         execution=execution or _FakeExecution(),  # type: ignore[arg-type]
         capital_client=capital or _FakeCapital(),  # type: ignore[arg-type]
-        max_position_pct=Decimal("10"),
+        max_position_pct=Decimal("0.10"),
     )
 
 
@@ -149,11 +149,12 @@ async def _seed_signal(engine: AsyncEngine) -> int:  # type: ignore[type-arg]
             await conn.execute(
                 text(
                     "INSERT INTO news"
-                    " (url_hash, url, title, snippet, source, published_at, fetched_at)"
-                    " VALUES (:h, 'https://e.com/n', 't', '', 'reuters', now(), now())"
+                    " (uuid_from_elements, url_hash, url, title, snippet, source,"
+                    "  published_at, fetched_at)"
+                    " VALUES (:u, :h, 'https://e.com/n', 't', '', 'reuters', now(), now())"
                     " RETURNING id"
                 ),
-                {"h": "r" * 64},
+                {"u": "u" * 64, "h": "r" * 64},
             )
         ).scalar_one()
         signal_id = (

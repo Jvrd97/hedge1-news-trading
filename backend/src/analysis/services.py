@@ -29,7 +29,7 @@ class AnalysisServiceImpl:
         qwen_model: str,
         qwen_threshold: float,
         daily_budget_usd: Decimal,
-        openai_api_key: str,
+        openai_api_key: str | None,
     ) -> None:
         self._session = session
         self._qwen = QwenClient(http, ollama_url, qwen_model)
@@ -54,8 +54,9 @@ class AnalysisServiceImpl:
 
         news_title: str = news.title
         news_snippet: str = news.snippet
+        news_text: str = news.full_text or ""
 
-        passed = await self._run_qwen(news_id, news_title, news_snippet)
+        passed = await self._run_qwen(news_id, news_title, news_snippet, news_text)
         if not passed:
             return None
 
@@ -74,9 +75,9 @@ class AnalysisServiceImpl:
         await repo.mark_signal_processed(session, signal_id)
         await session.commit()
 
-    async def _run_qwen(self, news_id: int, title: str, snippet: str) -> bool:
+    async def _run_qwen(self, news_id: int, title: str, snippet: str, text: str) -> bool:
         """Call Qwen filter. Commits the llm_calls row. Returns True if news is relevant."""
-        qwen_result = await self._qwen.filter(title, snippet)
+        qwen_result = await self._qwen.filter(title, snippet, text=text)
         if qwen_result is None:
             await repo.record_llm_call(
                 self._session,

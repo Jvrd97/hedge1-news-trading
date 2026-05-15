@@ -6,30 +6,33 @@ news.services, or news.adapters directly.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
-import httpx
-
-from src.news.adapters.gdelt import GdeltClient
+from src.news.adapters.current_api import CurrentApiClient, CurrentApiNotConfiguredError
 from src.news.models import News
 from src.news.repo import list_recent
-from src.news.services import NewsServiceImpl
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+__all__ = [
+    "CurrentApiNotConfiguredError",
+    "News",
+    "fetch_and_store_capi",
+    "list_recent_news",
+]
 
-class NewsService(Protocol):
-    async def fetch_recent(self) -> list[News]: ...
 
+async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
+    """Pull oil + gold news from the Currents API, persist them, and return the
+    recent rows. This is the `/news/fetch` entrypoint (ADR-0003 boundary)."""
+    capi_client = CurrentApiClient(limit=50)
+    news_items = await capi_client.get_news_oil()
+    news_items2 = await capi_client.get_news_gold()
+    await capi_client.save_to_db(news_items)
+    await capi_client.save_to_db(news_items2)
 
-@asynccontextmanager
-async def news_service_cm(session: AsyncSession, query: str) -> AsyncIterator[NewsService]:
-    """Context manager that wires up and tears down a NewsService."""
-    async with httpx.AsyncClient() as http:
-        yield NewsServiceImpl(GdeltClient(http, query), session)
+    return await list_recent(session, limit=50)
 
 
 async def list_recent_news(session: AsyncSession, limit: int = 50) -> list[News]:

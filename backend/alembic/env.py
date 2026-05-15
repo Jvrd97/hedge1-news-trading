@@ -15,9 +15,12 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from src.shared.db.base import Base
+import alembic_postgresql_enum
 import src.news.models  # noqa: F401 — register News with Base.metadata
 import src.portfolio.models  # noqa: F401 — register AccountSnapshot with Base.metadata
+import src.analysis.models  # noqa: F401 — register LLMCall / Signal with Base.metadata
 import src.execution.models  # noqa: F401 — register TradeIntent / Trade with Base.metadata
+import src.prices.models  # noqa: F401 — register Price with Base.metadata
 
 config = context.config
 

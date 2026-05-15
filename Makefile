@@ -17,8 +17,8 @@ COMPOSE  := docker compose --env-file $(ENV_FILE)
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-up:  ## Start postgres + hedge1-web + frontend (detached). Migrations run automatically.
-	$(COMPOSE) up -d postgres hedge1-web frontend
+up:  ## Start postgres + ollama + hedge1-web + frontend (detached). Migrations run automatically.
+	$(COMPOSE) up -d postgres ollama hedge1-web frontend
 
 dev:  ## Run src.web.main:app locally with --reload (needs postgres on localhost:5432 + $(ENV_FILE)).
 	@test -f $(ENV_FILE) || { echo "ENV_FILE=$(ENV_FILE) not found — pass ENV_FILE=path/to/.env"; exit 1; }
@@ -37,8 +37,17 @@ logs:  ## Tail hedge1-web logs.
 ps:  ## Show running services.
 	$(COMPOSE) ps
 
-migrate:  ## Run alembic upgrade head against the live postgres container.
-	$(COMPOSE) --profile cli run --rm hedge1-cli alembic upgrade head
+upgrade:  ## Apply pending alembic migrations (runs locally, targets localhost:5432).
+	set -a && . $(abspath $(ENV_FILE)) && set +a && \
+		cd backend && \
+		DATABASE_URL="postgresql+asyncpg://$${POSTGRES_USER:-hedge1}:$${POSTGRES_PASSWORD:-hedge1}@localhost:5432/$${POSTGRES_DB:-hedge1}" \
+		uv run alembic upgrade head
+
+migration:  ## Generate alembic revision; file written to backend/alembic/versions/ on disk.
+	set -a && . $(abspath $(ENV_FILE)) && set +a && \
+		cd backend && \
+		DATABASE_URL="postgresql+asyncpg://$${POSTGRES_USER:-hedge1}:$${POSTGRES_PASSWORD:-hedge1}@localhost:5432/$${POSTGRES_DB:-hedge1}" \
+		uv run alembic revision --autogenerate -m "$(msg)"
 
 sync:  ## Trigger Capital.com account sync (slice 4a verification).
 	$(COMPOSE) --profile cli run --rm hedge1-cli python -m src.cli.main sync-account

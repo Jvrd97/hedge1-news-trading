@@ -64,6 +64,32 @@ async def test_get_quote_parses_bid_ask_and_fetched_at() -> None:
 
 
 @respx.mock
+async def test_get_quote_succeeds_when_dealing_rules_incomplete() -> None:
+    """A quote read must not fail when the broker omits a dealing-rules field.
+
+    Regression: US500 on the demo account returns `dealingRules` without
+    `minNormalStopOrLimitDistance`, which crashed the hourly chain — `get_quote`
+    needs only the `snapshot` block and must not validate dealing rules.
+    """
+    _mock_session()
+    incomplete = {
+        "instrument": {"epic": "US500"},
+        "dealingRules": {
+            "minStepDistance": {"unit": "POINTS", "value": 1.0},
+            "marketOrderPreference": "NOT_AVAILABLE",
+        },
+        "snapshot": {"bid": 5440.0, "offer": 5441.0},
+    }
+    respx.get(MARKET_URL).mock(return_value=httpx.Response(200, json=incomplete))
+
+    async with CapitalClient.create(_settings()) as client:
+        quote = await client.get_quote("US500")
+
+    assert quote.bid == Decimal("5440.0")
+    assert quote.ask == Decimal("5441.0")
+
+
+@respx.mock
 async def test_get_market_details_parses_dealing_rules() -> None:
     _mock_session()
     respx.get(MARKET_URL).mock(return_value=httpx.Response(200, json=MARKET_US500))

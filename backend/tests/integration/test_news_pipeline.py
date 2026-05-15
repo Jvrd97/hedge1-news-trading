@@ -1,30 +1,35 @@
 """Integration: news ingestion pipeline + GET /api/news.
 
-Boundary: testcontainers Postgres + respx-mocked GDELT + ASGITransport FastAPI.
+Boundary: testcontainers Postgres + respx-mocked Currents API + ASGITransport
+FastAPI. The article full-text scraper (`NewsParser.fetch`) is stubbed so the
+test never reaches out to the article URLs.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
+import pytest
 import pytest_asyncio
 import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from src.news.adapters.current_api import NewsParser
 from src.news.models import News
 from src.orchestrator.services import run_hourly_chain
-from src.shared.config import get_settings
+from src.shared.config import Settings, get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
 
 CASSETTE = json.loads(
-    (Path(__file__).parents[1] / ".cassettes" / "gdelt_spy_response.json").read_text()
+    (Path(__file__).parents[1] / ".cassettes" / "currents_api_response.json").read_text()
 )
-GDELT_BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
-CASSETTE_ARTICLE_COUNT = len(CASSETTE["articles"])
+CURRENTS_SEARCH_URL = "https://api.currentsapi.services/v1/search"
+CASSETTE_ARTICLE_COUNT = len(CASSETTE["news"])
 
 
 @pytest_asyncio.fixture
@@ -32,6 +37,40 @@ async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-ar
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def configured_currents_api(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Pin Settings for this module: Currents API needs a key (CurrentApiClient
+    refuses to init without one), and Capital.com creds must be absent so the
+    pipeline skips phases 2 & 3 — this test exercises news ingestion only.
+
+    `.env` is disabled so only the env vars set here feed Settings, and the
+    module-level settings/engine caches are rebuilt against the testcontainer
+    DSN (`save_to_db` opens its own session via get_sessionmaker).
+    """
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("CURRENT_API_KEY", "test-currents-key")
+    monkeypatch.delenv("CAPITAL_COM_API_KEY", raising=False)
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def stub_article_scraper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the full-text scraper so the pipeline never fetches article URLs."""
+
+    async def _fake_fetch(self: NewsParser, url: str | None) -> str | None:
+        return f"stub full text for {url}"
+
+    monkeypatch.setattr(NewsParser, "fetch", _fake_fetch)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -50,57 +89,48 @@ async def truncate_news(test_engine: AsyncEngine) -> None:  # type: ignore[type-
 
 @respx.mock
 async def test_run_hourly_chain_inserts_news(test_engine: AsyncEngine) -> None:
-    respx.get(GDELT_BASE_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
+    respx.get(CURRENTS_SEARCH_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
 
     await run_hourly_chain(engine=test_engine)
 
     async with AsyncSession(test_engine) as session:
-        result = await session.execute(select(News))
-        rows = result.scalars().all()
+        rows = (await session.execute(select(News))).scalars().all()
 
     assert len(rows) == CASSETTE_ARTICLE_COUNT
     assert all(len(r.url_hash) == 64 for r in rows)
+    assert all(len(r.uuid_from_elements) == 64 for r in rows)
+    assert all(r.full_text and r.full_text.startswith("stub full text") for r in rows)
 
 
 @respx.mock
 async def test_run_hourly_chain_idempotent_no_duplicates(test_engine: AsyncEngine) -> None:
-    respx.get(GDELT_BASE_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
+    respx.get(CURRENTS_SEARCH_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
 
     await run_hourly_chain(engine=test_engine)
     await run_hourly_chain(engine=test_engine)
 
     async with AsyncSession(test_engine) as session:
-        result = await session.execute(select(News))
-        rows = result.scalars().all()
+        rows = (await session.execute(select(News))).scalars().all()
 
     assert len(rows) == CASSETTE_ARTICLE_COUNT
 
 
 async def test_get_news_endpoint_returns_dto_list(database_url: str) -> None:
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_sessionmaker.cache_clear()
-
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/api/news?limit=10")
 
     assert response.status_code == 200
-    data = response.json()
-    assert isinstance(data, list)
+    assert isinstance(response.json(), list)
 
 
 @respx.mock
 async def test_get_news_endpoint_returns_inserted_rows(
     database_url: str, test_engine: AsyncEngine
 ) -> None:
-    respx.get(GDELT_BASE_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
+    respx.get(CURRENTS_SEARCH_URL).mock(return_value=httpx.Response(200, json=CASSETTE))
     await run_hourly_chain(engine=test_engine)
-
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_sessionmaker.cache_clear()
 
     app = create_app()
     transport = ASGITransport(app=app)

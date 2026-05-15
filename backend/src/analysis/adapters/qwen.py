@@ -10,6 +10,9 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+_PROMPT_TEXT_LIMIT = 9000
+_TRUNCATION_MARKER = "...(truncated)"
+
 _PROMPT_TEMPLATE = (
     "You are a trading relevance filter for a US-equities trading system.\n"
     "The system trades S&P 500 ETF (SPY), QQQ, IWM, DIA, GLD, TLT.\n"
@@ -18,6 +21,7 @@ _PROMPT_TEMPLATE = (
     "headlines = relevant; celebrity / sports / crime / non-US-local = irrelevant.\n\n"
     "Title: {title}\n"
     "Snippet: {snippet}\n\n"
+    "Text: {text}\n\n"
     'Respond with JSON only: {{"relevant": <true|false>, "confidence": <0.0-1.0>}}'
 )
 
@@ -40,9 +44,13 @@ class QwenClient:
     def model(self) -> str:
         return self._model
 
-    async def filter(self, title: str, snippet: str) -> QwenResult | None:
+    async def filter(self, title: str, snippet: str, text: str) -> QwenResult | None:
         """Call Ollama /api/generate. Returns None when Qwen is unavailable."""
-        prompt = _PROMPT_TEMPLATE.format(title=title, snippet=snippet or "(no snippet)")
+        prompt = _PROMPT_TEMPLATE.format(
+            title=title,
+            snippet=snippet,
+            text=_truncate_text_for_prompt(text) or "(no text)",
+        )
         try:
             resp = await self._http.post(
                 f"{self._base}/api/generate",
@@ -66,3 +74,9 @@ class QwenClient:
         except Exception as exc:
             logger.warning("qwen unavailable — fail-closed: %s", exc)
             return None
+
+
+def _truncate_text_for_prompt(text: str) -> str:
+    if len(text) <= _PROMPT_TEXT_LIMIT:
+        return text
+    return text[:_PROMPT_TEXT_LIMIT] + _TRUNCATION_MARKER

@@ -17,6 +17,7 @@ from src.shared.clients.capital_com.schemas import (
     DealingRules,
     MarketDetails,
     PlaceOrderResponse,
+    PriceBarRaw,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "IncompatibleAccountConfig",
     "MarketDetails",
     "PlaceOrderResponse",
+    "PriceBarRaw",
 ]

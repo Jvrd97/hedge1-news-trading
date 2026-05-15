@@ -47,7 +47,7 @@ class OpenAIResult:
 
 
 class OpenAIClient:
-    def __init__(self, http: httpx.AsyncClient, api_key: str) -> None:
+    def __init__(self, http: httpx.AsyncClient, api_key: str | None) -> None:
         self._http = http
         self._api_key = api_key
 
@@ -60,6 +60,8 @@ class OpenAIClient:
         absolute TP/SL/entry prices (ADR-0023). `quote.fetched_at` is stamped onto
         the parsed signal — the LLM does not produce it.
         """
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",

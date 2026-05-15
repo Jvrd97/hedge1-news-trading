@@ -5,7 +5,7 @@ import { NewsTable } from "@/components/NewsTable";
 import { useFetchNewsMutation, useNewsQuery } from "@/api/news";
 
 export function NewsPage() {
-  const { data, isLoading, isError, dataUpdatedAt } = useNewsQuery(50);
+  const { data, isLoading, isError, dataUpdatedAt } = useNewsQuery(500);
   const fetchMutation = useFetchNewsMutation();
 
   const statusBadge = () => {
@@ -41,7 +41,7 @@ export function NewsPage() {
             </div>
           </div>
           <CardDescription>
-            GDELT feed · auto-refreshes every 30s
+            Currents API feed · auto-refreshes every 30s
             {lastUpdated ? ` · last updated ${lastUpdated}` : ""}
             {lastFetch ? ` · last fetch: ${lastFetch.fetched} new` : ""}
           </CardDescription>

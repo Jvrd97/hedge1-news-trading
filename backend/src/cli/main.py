@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import typer
 
+from src.cli.commands.backfill_prices import app as backfill_prices_app
 from src.cli.commands.hourly_chain import app as hourly_chain_app
 from src.cli.commands.sync_account import app as sync_account_app
 from src.shared.logging import configure_logging
@@ -21,6 +22,7 @@ app = typer.Typer(
 
 app.add_typer(hourly_chain_app, name="hourly-chain")
 app.add_typer(sync_account_app, name="sync-account")
+app.add_typer(backfill_prices_app, name="backfill-prices")
 
 
 @app.callback()

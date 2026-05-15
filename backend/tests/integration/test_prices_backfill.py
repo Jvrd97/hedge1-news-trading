@@ -1,0 +1,238 @@
+"""Integration: prices.backfill + repo upsert + GET /api/prices/{epic}/history.
+
+Boundary: testcontainers Postgres + respx-mocked Capital.com + ASGITransport FastAPI.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+import pytest_asyncio
+import respx
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from src.prices.api import prices_service_cm
+from src.prices.models import Price
+from src.prices.repo import upsert_candles
+from src.prices.schemas import Candle
+from src.shared.clients.capital_com import CapitalClient
+from src.shared.config import Settings, get_settings
+from src.shared.db.session import get_engine, get_sessionmaker
+from src.web.main import create_app
+
+CASSETTES = Path(__file__).parents[1] / ".cassettes"
+PREFS_OFF = json.loads((CASSETTES / "capital_com_account_prefs_hedging_off.json").read_text())
+SESSION_BODY = json.loads((CASSETTES / "capital_com_session.json").read_text())
+PRICES = json.loads((CASSETTES / "capital_com_prices_daily.json").read_text())
+
+BASE_URL = "https://demo-api-capital.backend-capital.com"
+SESSION_URL = f"{BASE_URL}/api/v1/session"
+PREFS_URL = f"{BASE_URL}/api/v1/accounts/preferences"
+PRICES_URL = f"{BASE_URL}/api/v1/prices"
+LOGIN_HEADERS = {"CST": "test-cst", "X-SECURITY-TOKEN": "test-token"}
+
+_TRACKED_EPICS = ("US500", "GOLD", "OIL_CRUDE")
+_BARS_PER_EPIC = len(PRICES["prices"])
+
+
+def _settings() -> Settings:
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        capital_com_api_key="test-api-key",
+        capital_com_identifier="user@example.com",
+        capital_com_password=SecretStr("hunter2"),
+        capital_com_base_url=BASE_URL,
+    )
+
+
+@pytest_asyncio.fixture
+async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-arg]
+    engine = create_async_engine(database_url)
+    yield engine
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
+    async with test_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM prices"))
+    yield
+    async with test_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM prices"))
+
+
+def _mock_capital() -> None:
+    respx.post(SESSION_URL).mock(
+        return_value=httpx.Response(200, json=SESSION_BODY, headers=LOGIN_HEADERS)
+    )
+    respx.get(PREFS_URL).mock(return_value=httpx.Response(200, json=PREFS_OFF))
+    for epic in _TRACKED_EPICS:
+        respx.get(url__startswith=f"{PRICES_URL}/{epic}").mock(
+            return_value=httpx.Response(200, json=PRICES)
+        )
+
+
+async def _row_count(engine: AsyncEngine) -> int:  # type: ignore[type-arg]
+    async with AsyncSession(engine) as session:
+        return int((await session.execute(select(func.count()).select_from(Price))).scalar_one())
+
+
+# ── backfill ─────────────────────────────────────────────────────────────────
+
+
+@respx.mock
+async def test_backfill_inserts_candles_for_every_tracked_epic(test_engine: AsyncEngine) -> None:
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        written = await svc.backfill()
+
+    assert set(written) == set(_TRACKED_EPICS)
+    assert all(count == _BARS_PER_EPIC for count in written.values())
+    assert await _row_count(test_engine) == _BARS_PER_EPIC * len(_TRACKED_EPICS)
+
+
+@respx.mock
+async def test_backfill_is_idempotent_no_duplicate_rows(test_engine: AsyncEngine) -> None:
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        await svc.backfill()
+        await svc.backfill()
+
+    assert await _row_count(test_engine) == _BARS_PER_EPIC * len(_TRACKED_EPICS)
+
+
+# ── repo upsert ──────────────────────────────────────────────────────────────
+
+
+async def test_upsert_same_epic_ts_twice_keeps_one_row_with_refreshed_values(
+    test_engine: AsyncEngine,
+) -> None:
+    first = Candle(
+        epic="US500",
+        ts=date(2026, 5, 14),
+        open=Decimal("100"),
+        high=Decimal("110"),
+        low=Decimal("90"),
+        close=Decimal("105"),
+        volume=Decimal("1000"),
+    )
+    refreshed = Candle(
+        epic="US500",
+        ts=date(2026, 5, 14),
+        open=Decimal("200"),
+        high=Decimal("210"),
+        low=Decimal("190"),
+        close=Decimal("205"),
+        volume=Decimal("2000"),
+    )
+
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        await upsert_candles(session, [first])
+        await session.commit()
+        await upsert_candles(session, [refreshed])
+        await session.commit()
+
+    async with AsyncSession(test_engine) as session:
+        rows = list((await session.execute(select(Price))).scalars())
+
+    assert len(rows) == 1
+    assert rows[0].close == Decimal("205.0000")
+    assert rows[0].volume == Decimal("2000.0000")
+
+
+# ── GET /api/prices/{epic}/history ───────────────────────────────────────────
+
+
+@respx.mock
+async def test_history_endpoint_returns_candle_dtos(
+    test_engine: AsyncEngine, database_url: str
+) -> None:
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        await svc.backfill()
+
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/prices/US500/history")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == _BARS_PER_EPIC
+    # oldest first
+    assert [c["ts"] for c in body] == ["2026-05-12", "2026-05-13", "2026-05-14"]
+    first = body[0]
+    assert first["epic"] == "US500"
+    # mid of bid 5400 / ask 5402
+    assert first["open"] == "5401.0000"
+    assert first["close"] == "5451.0000"
+    assert first["volume"] == "10000.0000"
+
+
+async def test_history_endpoint_empty_array_for_unknown_epic(database_url: str) -> None:
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/prices/NOPE/history")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+# ── POST /api/prices/backfill ────────────────────────────────────────────────
+
+
+@respx.mock
+async def test_backfill_endpoint_persists_and_reports_per_epic_counts(
+    test_engine: AsyncEngine, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_capital()
+
+    monkeypatch.setenv("CAPITAL_COM_API_KEY", "test-api-key")
+    monkeypatch.setenv("CAPITAL_COM_IDENTIFIER", "user@example.com")
+    monkeypatch.setenv("CAPITAL_COM_PASSWORD", "hunter2")
+    monkeypatch.setenv("CAPITAL_COM_BASE_URL", BASE_URL)
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/prices/backfill")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "written": {epic: _BARS_PER_EPIC for epic in _TRACKED_EPICS}
+    }
+    assert await _row_count(test_engine) == _BARS_PER_EPIC * len(_TRACKED_EPICS)

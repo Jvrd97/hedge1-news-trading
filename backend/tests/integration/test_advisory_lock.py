@@ -5,14 +5,15 @@ ADR-0021 caps `hedge1-scheduler` at replicas=1, but the advisory lock inside
 must collapse to exactly one real run — the loser acquires nothing, logs an
 INFO line, and bails before phase 1.
 
-Boundary: testcontainers Postgres + respx-mocked GDELT. No Capital.com creds
-in the test env, so phases 2 and 3 are skipped.
+Boundary: testcontainers Postgres + respx-mocked Currents API. No Capital.com
+creds in the test env, so phases 2 and 3 are skipped.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -21,9 +22,11 @@ import respx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from src.orchestrator.services import run_hourly_chain
+from src.shared.config import Settings, get_settings
+from src.shared.db.session import get_engine, get_sessionmaker
 
-GDELT_BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
-_EMPTY_GDELT = {"articles": []}
+CURRENTS_SEARCH_URL = "https://api.currentsapi.services/v1/search"
+_EMPTY_CURRENTS = {"news": []}
 
 
 @pytest_asyncio.fixture
@@ -31,6 +34,20 @@ async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-ar
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def configured_env(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Pin Settings: disable `.env`, give the Currents API a key, rebuild caches."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("CURRENT_API_KEY", "test-currents-key")
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -46,8 +63,8 @@ async def _clean(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
 async def test_concurrent_chains_serialised_by_advisory_lock(
     test_engine: AsyncEngine, caplog: pytest.LogCaptureFixture
 ) -> None:
-    route = respx.get(GDELT_BASE_URL).mock(
-        return_value=httpx.Response(200, json=_EMPTY_GDELT)
+    route = respx.get(CURRENTS_SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=_EMPTY_CURRENTS)
     )
 
     with caplog.at_level(logging.INFO, logger="src.orchestrator.services"):
@@ -56,8 +73,9 @@ async def test_concurrent_chains_serialised_by_advisory_lock(
             run_hourly_chain(engine=test_engine),
         )
 
-    # Only the lock winner reaches phase 1 (the GDELT fetch).
-    assert route.call_count == 1
+    # Only the lock winner reaches phase 1 — which fetches oil + gold news,
+    # two Currents API calls. The loser issues none.
+    assert route.call_count == 2
 
     # The loser bails with a single skip log.
     skipped = [r for r in caplog.records if "advisory lock held" in r.getMessage()]

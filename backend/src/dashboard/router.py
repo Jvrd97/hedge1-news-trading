@@ -23,7 +23,11 @@ from src.dashboard.dtos import (
     TradeDTO,
 )
 from src.execution.api import list_recent_trades
-from src.news.api import list_recent_news, news_service_cm
+from src.news.api import (
+    CurrentApiNotConfiguredError,
+    fetch_and_store_capi,
+    list_recent_news,
+)
 from src.news.models import News
 from src.orchestrator import progress
 from src.orchestrator.services import run_hourly_chain
@@ -57,6 +61,16 @@ class RunPipelineResult(BaseModel):
     status: str
 
 
+class FeedItemResult(BaseModel):
+    """One news item in the Phase 2 live feed. `result` is null while in flight,
+    then a signal verdict (e.g. "BUY 0.80") or a rejection label."""
+
+    news_id: int
+    title: str
+    snippet: str
+    result: str | None
+
+
 class ProgressResult(BaseModel):
     running: bool
     phase: str
@@ -66,6 +80,8 @@ class ProgressResult(BaseModel):
     finished_at: str | None
     error: str | None
     signals_created: int
+    current: FeedItemResult | None
+    feed: list[FeedItemResult]
 
 
 # Holds references to background pipeline tasks so they aren't garbage-collected
@@ -217,14 +233,19 @@ async def sync_account(
 @router.post("/news/fetch", response_model=FetchNewsResult)
 async def fetch_news(
     session: AsyncSession = Depends(get_session),
-    settings: Settings = Depends(get_settings),
 ) -> FetchNewsResult:
-    """Trigger one GDELT pull + INSERT new articles. Skips LLM analysis.
+    """Trigger one Currents API pull (oil + gold) + INSERT new articles. Skips
+    LLM analysis.
 
     Cron-driven equivalent: `hedge1-cli hourly-chain` (which also runs analysis).
     """
-    async with news_service_cm(session, settings.gdelt_query) as svc:
-        recent = await svc.fetch_recent()
+    try:
+        recent = await fetch_and_store_capi(session)
+    except CurrentApiNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     return FetchNewsResult(fetched=len(recent), total_recent=len(recent))
 
 

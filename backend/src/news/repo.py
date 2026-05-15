@@ -1,16 +1,25 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Protocol
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.news.adapters.gdelt import GdeltArticle
 from src.news.models import News
 
 
-def _article_to_row(article: GdeltArticle) -> dict[str, object]:
+class NewsArticle(Protocol):
+    url_hash: str
+    url: str
+    title: str
+    snippet: str
+    source: str
+    published_at: datetime
+
+
+def _article_to_row(article: NewsArticle) -> dict[str, object]:
     return {
         "url_hash": article.url_hash,
         "url": article.url,
@@ -22,7 +31,7 @@ def _article_to_row(article: GdeltArticle) -> dict[str, object]:
     }
 
 
-async def upsert_news_batch(session: AsyncSession, articles: list[GdeltArticle]) -> int:
+async def upsert_news_batch(session: AsyncSession, articles: list[NewsArticle]) -> int:
     """Insert articles; skip duplicates by url_hash. Returns count of inserted rows."""
     if not articles:
         return 0

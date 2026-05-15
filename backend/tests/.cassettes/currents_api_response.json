@@ -1,0 +1,28 @@
+{
+  "status": "ok",
+  "news": [
+    {
+      "id": "f8f18e4b-c66e-47ca-9f7d-54f03e431a77",
+      "title": "Oil prices climb on supply concerns",
+      "description": "Crude futures rose as traders weighed geopolitical risk...",
+      "url": "https://example.com/markets/oil-prices-climb",
+      "author": "Editorial Desk",
+      "image": "https://example.com/images/oil.jpg",
+      "language": "en",
+      "category": ["economy_business_finance"],
+      "published": "2026-03-24 11:10:00 +0000"
+    },
+    {
+      "id": "a1b2c3d4-e5f6-47ca-9f7d-54f03e431b88",
+      "title": "Gold holds near record as rate-cut bets firm",
+      "description": "Bullion steadied near all-time highs amid a softer dollar...",
+      "url": "https://example.com/markets/gold-holds-record",
+      "author": "Markets Team",
+      "image": "https://example.com/images/gold.jpg",
+      "language": "en",
+      "category": ["economy_business_finance"],
+      "published": "2026-03-24 09:45:00 +0000"
+    }
+  ],
+  "page": 1
+}

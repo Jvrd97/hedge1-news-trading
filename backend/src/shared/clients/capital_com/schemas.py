@@ -7,6 +7,7 @@ business modules (`portfolio`, future `execution`) via frozen dataclasses.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -72,8 +73,13 @@ class _DealingRuleValue(_CapitalModel):
 class DealingRulesRaw(_CapitalModel):
     min_step_distance: _DealingRuleValue = Field(alias="minStepDistance")
     min_deal_size: _DealingRuleValue = Field(alias="minDealSize")
-    min_normal_stop_or_limit_distance: _DealingRuleValue = Field(
-        alias="minNormalStopOrLimitDistance"
+    # The broker omits these for some instruments on demo (e.g. GOLD, OIL_CRUDE).
+    # `get_market_details` falls back: normal -> controlled-risk -> step distance.
+    min_normal_stop_or_limit_distance: _DealingRuleValue | None = Field(
+        default=None, alias="minNormalStopOrLimitDistance"
+    )
+    min_controlled_risk_stop_distance: _DealingRuleValue | None = Field(
+        default=None, alias="minControlledRiskStopDistance"
     )
 
 
@@ -86,6 +92,14 @@ class MarketSnapshotRaw(_CapitalModel):
 
 class MarketDetailsRaw(_CapitalModel):
     dealing_rules: DealingRulesRaw = Field(alias="dealingRules")
+    snapshot: MarketSnapshotRaw
+
+
+class MarketSnapshotResponseRaw(_CapitalModel):
+    """`/markets/{epic}` narrowed to the live price block — used by `get_quote`,
+    which must not depend on dealing-rules completeness (the broker omits
+    `minNormalStopOrLimitDistance` for some instruments, e.g. US500 on demo)."""
+
     snapshot: MarketSnapshotRaw
 
 
@@ -145,3 +159,31 @@ class ConfirmsResponse:
     @property
     def is_accepted(self) -> bool:
         return self.deal_status == "ACCEPTED"
+
+
+# ── Historical prices (GET /api/v1/prices/{epic}) ────────────────────────────
+
+
+class _OhlcPair(_CapitalModel):
+    """Capital.com reports every OHLC point as a separate `{bid, ask}` pair."""
+
+    bid: Decimal
+    ask: Decimal
+
+
+class PriceBarRaw(_CapitalModel):
+    """One historical OHLC bar. `snapshotTimeUTC` is the bar's UTC timestamp;
+    `lastTradedVolume` is omitted by the broker for some instruments."""
+
+    snapshot_time_utc: datetime = Field(alias="snapshotTimeUTC")
+    open_price: _OhlcPair = Field(alias="openPrice")
+    high_price: _OhlcPair = Field(alias="highPrice")
+    low_price: _OhlcPair = Field(alias="lowPrice")
+    close_price: _OhlcPair = Field(alias="closePrice")
+    last_traded_volume: Decimal | None = Field(default=None, alias="lastTradedVolume")
+
+
+class PricesResponseRaw(_CapitalModel):
+    """`/prices/{epic}` narrowed to the bar list — used by `get_price_history`."""
+
+    prices: list[PriceBarRaw]
