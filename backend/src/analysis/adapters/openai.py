@@ -115,7 +115,8 @@ _CLASSIFIER_JSON_SCHEMA: dict[str, object] = {
 
 _SYNTHESIZER_SYSTEM_PROMPT = (
     "You are a trading synthesizer. You receive a pack of news classified as"
-    " relevant to a single asset, the current bid/ask, recent hourly OHLC, and"
+    " relevant to a single asset, a pre-computed weighted-vote summary of the"
+    " classifier verdicts, the current bid/ask, recent hourly OHLC, and"
     " technical indicators (RSI, SMA). Decide whether to open a position and"
     " at what absolute price levels (ADR-0023).\n"
     "  direction: BUY | SELL | NONE. NONE means do not open.\n"
@@ -125,8 +126,12 @@ _SYNTHESIZER_SYSTEM_PROMPT = (
     " profitable side, stop-loss on the loss side, both beyond a sensible"
     " spread from the current mid.\n"
     "  rationale: one short paragraph explaining the call.\n"
-    "When the news pack is mixed/noisy or the indicators contradict the news,"
-    " prefer NONE over a low-confidence trade."
+    "How to read the weighted vote: it is the sum of classifier confidences"
+    " per side. When one side dominates (e.g. ratio >= 2:1 or absolute weight"
+    " spread >= 1.0), prefer that side unless the indicators or recent price"
+    " action strongly contradict it. Reserve NONE for genuinely balanced packs"
+    " (roughly even BUY vs SELL weight) or when the news pack itself is weak"
+    " (every item below ~0.3 confidence)."
 )
 
 
@@ -173,6 +178,33 @@ def _format_news_pack(
             f"    snippet: {snippet or '(no snippet)'}"
         )
     return "\n".join(lines)
+
+
+def _format_weighted_vote(items: list[tuple[str, str, str, Decimal]]) -> str:
+    """Pre-compute the weighted vote summary so the synthesizer doesn't have
+    to tally confidences across 10+ items by hand.
+
+    `weight` is the sum of classifier confidences per side; `count` is the
+    raw item count per side. The ratio line surfaces the dominance signal
+    explicitly — the system prompt teaches the model how to read it.
+    """
+    buy_weight = sum(
+        (conf for _t, _s, d, conf in items if d == "BUY"), start=Decimal("0")
+    )
+    sell_weight = sum(
+        (conf for _t, _s, d, conf in items if d == "SELL"), start=Decimal("0")
+    )
+    buy_count = sum(1 for _t, _s, d, _c in items if d == "BUY")
+    sell_count = sum(1 for _t, _s, d, _c in items if d == "SELL")
+    total = buy_weight + sell_weight
+    if total == 0:
+        return "BUY: 0.00 (0 items), SELL: 0.00 (0 items) -- no directional vote"
+    buy_share = float(buy_weight / total) * 100
+    sell_share = float(sell_weight / total) * 100
+    return (
+        f"BUY: {float(buy_weight):.2f} ({buy_count} items, {buy_share:.0f}%), "
+        f"SELL: {float(sell_weight):.2f} ({sell_count} items, {sell_share:.0f}%)"
+    )
 
 
 def _format_ohlc(bars: list[Candle]) -> str:
@@ -317,6 +349,8 @@ class OpenAIClient:
             f" fetched_at={quote.fetched_at.isoformat()}\n"
             f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
             f"SMA(20): {sma if sma is not None else 'n/a'}\n"
+            f"Weighted vote (sum of classifier confidences per side):\n"
+            f"  {_format_weighted_vote(news_items)}\n"
             "Recent HOUR bars (oldest first):\n"
             f"{_format_ohlc(bars)}\n\n"
             "Classified news pack:\n"
