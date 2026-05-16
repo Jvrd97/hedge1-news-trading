@@ -6,7 +6,7 @@ analysis.services, or analysis.adapters directly.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
@@ -39,6 +39,7 @@ from src.analysis.schemas import (
     Period,
     SignalDTO,
     Synthesis,
+    SynthInputs,
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl
@@ -96,6 +97,18 @@ class AnalysisService(Protocol):
         rsi: Decimal | None,
         sma: Decimal | None,
     ) -> Outcome: ...
+
+    async def run_synth_wave(
+        self,
+        *,
+        tick_id: int,
+        classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
+        prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
+        on_start: Callable[[str], None] | None = None,
+        on_complete: (
+            Callable[[str, Outcome, SynthInputs | None], None] | None
+        ) = None,
+    ) -> dict[str, Outcome]: ...
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
@@ -197,6 +210,7 @@ __all__ = [
     "PeriodStats",
     "SignalDTO",
     "SignalWithNews",
+    "SynthInputs",
     "Synthesis",
     "TradeSignal",
     "analysis_service_cm",

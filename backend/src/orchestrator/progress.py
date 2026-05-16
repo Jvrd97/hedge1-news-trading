@@ -158,11 +158,20 @@ class ProgressState:
     # `finish_item` flow with these. UI renders e.g.
     # "Stage 1: 34/50 ok, 2 failed, 14 in flight".
     wave1: ProgressCounters = field(default_factory=ProgressCounters)
+    # Wave-2 (synthesizer) in-flight asset names — slice 3 of
+    # analysis-async-parallelization. Coroutines add their asset on entry and
+    # remove on exit; the dashboard renders the set as sorted chips
+    # ("Synthesizing: GOLD, US500"). Tracked as a set so duplicate adds are
+    # idempotent and the rendered list is stable.
+    wave2_in_flight: set[str] = field(default_factory=set)
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
         # asdict() can't see derived properties; inject in_flight explicitly.
         d["wave1"] = self.wave1.as_dict()
+        # Stable, JSON-friendly rendering for the UI: sorted list instead of
+        # an order-dependent set serialization.
+        d["wave2_in_flight"] = sorted(self.wave2_in_flight)
         return d
 
 
@@ -330,6 +339,20 @@ def wave1_record_item(
         ),
     )
     del _STATE.feed[_FEED_MAX:]
+
+
+def wave2_start(asset: str) -> None:
+    """Mark `asset` as in-flight in the stage-2 synth wave.
+
+    Multiple coroutines call this concurrently — safe under asyncio since
+    `set.add` completes without an await.
+    """
+    _STATE.wave2_in_flight.add(asset)
+
+
+def wave2_finish(asset: str) -> None:
+    """Remove `asset` from the wave-2 in-flight set."""
+    _STATE.wave2_in_flight.discard(asset)
 
 
 def finish() -> None:

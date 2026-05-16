@@ -479,6 +479,7 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
   const feed = progress.feed ?? [];
   const synthSignals = progress.synth_signals ?? [];
   const wave1 = progress.wave1;
+  const wave2InFlight = progress.wave2_in_flight ?? [];
 
   // Default to "synth" once the synth phase has produced anything, else
   // "filter" so the user lands on the most informative view.
@@ -544,7 +545,9 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
             ? `${wave1.completed}/${total} ok${wave1.failed > 0 ? `, ${wave1.failed} failed` : ""}${wave1.in_flight > 0 ? `, ${wave1.in_flight} in flight` : ""}`
             : phase === "analyzing"
               ? `${done}/${total}`
-              : ""}
+              : phase === "synthesizing" && wave2InFlight.length > 0
+                ? `Synthesizing: ${wave2InFlight.join(", ")}`
+                : ""}
           {signals_created > 0 ? `  ·  ${signals_created} signals` : ""}
         </span>
       </div>

@@ -6,9 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from src.prices.schemas import Candle
+    from src.shared.dto.quote import Quote
 
 # Legacy seed for tests/bootstrapping. The runtime classifier asset set is
 # read dynamically from `capital_com_epics.tradeable=true` by the orchestrator
@@ -103,6 +107,11 @@ class ClassifiedNewsItem:
     The orchestrator builds this from the in-memory results of the classifier
     fan-out (news object + Classification verdict) and groups by asset before
     calling the synthesizer.
+
+    `published_at` is required so the synthesizer can sort the pack
+    deterministically before rendering the prompt (slice 3 of
+    analysis-async-parallelization) — the sort key is
+    `(published_at ASC, news_id ASC)`.
     """
 
     news_id: int
@@ -110,6 +119,23 @@ class ClassifiedNewsItem:
     snippet: str
     direction: str
     confidence: Decimal
+    published_at: datetime
+
+
+@dataclass(frozen=True)
+class SynthInputs:
+    """Per-asset inputs the synthesizer needs in addition to the classified
+    news pack: live quote + recent OHLC + indicator values.
+
+    Returned by an orchestrator-supplied `prepare_inputs(asset)` callable in
+    `run_synth_wave` so the analysis module stays oblivious to the
+    Capital.com client and the prices repo (ADR-0003).
+    """
+
+    quote: Quote
+    bars: list[Candle]
+    rsi: Decimal | None
+    sma: Decimal | None
 
 
 @dataclass(frozen=True)

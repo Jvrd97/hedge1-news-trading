@@ -172,6 +172,7 @@ def _items(news_ids: list[int]) -> list[ClassifiedNewsItem]:
             snippet=f"snippet {nid}",
             direction="BUY",
             confidence=Decimal("0.7"),
+            published_at=datetime(2026, 5, 16, 10, 0, tzinfo=UTC),
         )
         for nid in news_ids
     ]

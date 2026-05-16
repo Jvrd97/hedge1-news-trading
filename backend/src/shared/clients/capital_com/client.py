@@ -11,6 +11,7 @@ Lifecycle:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -59,6 +60,9 @@ _MARKETS_PATH = "/api/v1/markets"
 _POSITIONS_PATH = "/api/v1/positions"
 _CONFIRMS_PATH = "/api/v1/confirms"
 _PRICES_PATH = "/api/v1/prices"
+_MARKET_NAV_PATH = "/api/v1/marketnavigation"
+# Capital.com nests instruments deep; hard cap prevents pathological loops.
+_MAX_NAV_DEPTH = 12
 
 
 class CapitalClient:
@@ -85,6 +89,14 @@ class CapitalClient:
         # Market details (dealing rules) are static for the life of a session —
         # cache them per instance, lazily, and drop the cache on re-login.
         self._market_details_cache: dict[str, MarketDetails] = {}
+        # Serializes the auth-refresh path: under concurrent GETs (analysis
+        # synth wave 2 fans out 3+ get_quote calls) a simultaneous 401 on
+        # multiple coroutines could trigger 3 parallel `_login()` calls and
+        # leave (`_cst`, `_security_token`) inconsistent between the two
+        # assignments. The lock serializes the refresh; the double-check on
+        # `_cst` after acquiring the lock lets followers reuse the leader's
+        # fresh token instead of re-logging in.
+        self._login_lock = asyncio.Lock()
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 
@@ -258,8 +270,41 @@ class CapitalClient:
         path = f"{_PRICES_PATH}/{epic}?resolution={resolution}&max={max_bars}"
         response = await self._authed_get(path)
         return PricesResponseRaw.model_validate(response.json()).prices
-
     # ── internals ───────────────────────────────────────────────────────────
+
+    async def get_all_epics(self) -> list[tuple[str, bool]]:
+        """Walk the marketnavigation tree and return every leaf market.
+
+        Returns ``(epic, tradeable)`` tuples deduplicated by epic. ``tradeable``
+        mirrors the broker's ``streamingPricesAvailable`` flag (capability of
+        the instrument, independent of current session/marketStatus).
+
+        Traversal is depth-first with a depth cap (`_MAX_NAV_DEPTH`) and a
+        visited-set on node IDs to guard against cycles in the broker's tree.
+        """
+        seen_nodes: set[str] = set()
+        epics: dict[str, bool] = {}
+
+        async def walk(node_id: str | None, depth: int) -> None:
+            if depth > _MAX_NAV_DEPTH:
+                return
+            path = _MARKET_NAV_PATH if node_id is None else f"{_MARKET_NAV_PATH}/{node_id}"
+            response = await self._authed_get(path)
+            payload = response.json()
+            for market in payload.get("markets") or []:
+                epic = market.get("epic")
+                if not isinstance(epic, str):
+                    continue
+                epics[epic] = bool(market.get("streamingPricesAvailable", False))
+            for child in payload.get("nodes") or []:
+                child_id = child.get("id")
+                if not isinstance(child_id, str) or child_id in seen_nodes:
+                    continue
+                seen_nodes.add(child_id)
+                await walk(child_id, depth + 1)
+
+        await walk(None, 0)
+        return list(epics.items())
 
     async def _fetch_market(self, epic: str) -> dict[str, object]:
         """Raw `/markets/{epic}` JSON. Callers validate only the slice they need —
@@ -294,8 +339,7 @@ class CapitalClient:
         response = await self._send_get(path)
         if response.status_code != 401:
             return response
-        logger.info("capital_com_session_expired -- attempting re-login")
-        await self._login()
+        await self._refresh_session_locked()
         response = await self._send_get(path)
         if response.status_code == 401:
             raise CapitalAuthError(f"Capital.com {path} returned 401 after re-login.")
@@ -322,6 +366,19 @@ class CapitalClient:
             )
         return response
 
+    async def _refresh_session_locked(self) -> None:
+        """Serialize concurrent re-logins. After acquiring the lock, the
+        token snapshot taken before waiting is compared against the live
+        token — if a peer already refreshed, this coroutine skips the login.
+        """
+        token_before = self._security_token
+        async with self._login_lock:
+            if self._security_token is not None and self._security_token != token_before:
+                # Peer refreshed the session while we waited — reuse its token.
+                return
+            logger.info("capital_com_session_expired -- attempting re-login")
+            await self._login()
+
     async def _authed_post(self, path: str, json_body: dict[str, object]) -> httpx.Response:
         """POST with one transparent re-login on 401. 4xx responses are returned
         as-is so the caller can map them to `CapitalRejectedError`."""
@@ -330,8 +387,7 @@ class CapitalClient:
         response = await self._send_post(path, json_body)
         if response.status_code != 401:
             return response
-        logger.info("capital_com_session_expired -- attempting re-login")
-        await self._login()
+        await self._refresh_session_locked()
         response = await self._send_post(path, json_body)
         if response.status_code == 401:
             raise CapitalAuthError(f"Capital.com {path} returned 401 after re-login.")

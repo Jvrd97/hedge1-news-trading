@@ -93,6 +93,9 @@ export interface PipelineProgress {
   // Parallel-wave-1 (filter+classify) counters — populated while
   // `phase === "analyzing"`. Replaces per-item `current` slot.
   wave1?: PipelineCounters;
+  // Parallel-wave-2 (synthesizer) in-flight asset names — populated while
+  // `phase === "synthesizing"`. Sorted by the backend for stable rendering.
+  wave2_in_flight?: string[];
 }
 
 export interface SignalItem {

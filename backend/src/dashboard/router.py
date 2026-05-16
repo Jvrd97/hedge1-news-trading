@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
+from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis.api import (
     Period,
+    list_analyzed_news_ids,
     list_calls_by_period,
     list_recent_analysis,
     period_stats,
@@ -28,10 +31,10 @@ from src.news.api import (
     fetch_and_store_capi,
     list_recent_news,
 )
-from src.news.models import News
 from src.orchestrator import progress
 from src.orchestrator.services import run_hourly_chain
 from src.portfolio.api import NoSnapshotError, latest_account_snapshot, portfolio_service_cm
+from src.scheduler.main import CRON_EXPR
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -63,15 +66,38 @@ class RunPipelineResult(BaseModel):
 
 class FeedItemResult(BaseModel):
     """One news item in the Phase 2 live feed. `result` is null while in flight,
-    then a signal verdict (e.g. "BUY 0.80") or a rejection label."""
+    then a signal verdict (e.g. "BUY 0.80") or a rejection label. `asset` is the
+    stage-1 classifier's pick (dynamic tradeable epic) or null.
+
+    `extra="allow"` so per-stage drill-down fields populated by
+    `orchestrator.progress.FeedItem` (filter_decision, filter_model,
+    filter_confidence, classifier_direction, classifier_confidence) pass
+    through to the UI without us re-declaring them here — they were getting
+    silently stripped before.
+    """
+
+    model_config = ConfigDict(extra="allow")
 
     news_id: int
     title: str
     snippet: str
     result: str | None
+    asset: str | None = None
 
 
 class ProgressResult(BaseModel):
+    """Snapshot of the in-process orchestrator run.
+
+    `extra="allow"` so additions to `orchestrator.progress.ProgressState`
+    (classifier_assets, phase_started_at, phase_durations, synth_signals, …)
+    reach the UI without a manual mirror here. The previous declared-only
+    shape was silently dropping classifier_assets, which forced the Signals
+    page onto a hardcoded US500/GOLD/OIL_CRUDE fallback even when the
+    tradeable-epics config said otherwise.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
     running: bool
     phase: str
     done: int
@@ -82,6 +108,9 @@ class ProgressResult(BaseModel):
     signals_created: int
     current: FeedItemResult | None
     feed: list[FeedItemResult]
+    # Slice 3 of analysis-async-parallelization: assets currently inside a
+    # stage-2 synth coroutine. Sorted by the backend for stable rendering.
+    wave2_in_flight: list[str] = []
 
 
 # Holds references to background pipeline tasks so they aren't garbage-collected
@@ -115,8 +144,30 @@ _LEVEL_NAMES: tuple[str, ...] = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"
 async def get_news(
     limit: int = Query(default=50, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
-) -> list[News]:
-    return await list_recent_news(session, limit)
+) -> list[NewsDTO]:
+    """Recent news, newest first.
+
+    Each row is enriched with `full_text` (scraped article body, may be null)
+    and `processed` (True iff the analysis pipeline already recorded an LLM
+    call for this news_id). The processed lookup is a single in-list query
+    instead of N-per-row.
+    """
+    rows = await list_recent_news(session, limit)
+    analyzed = await list_analyzed_news_ids(session, [n.id for n in rows])
+    return [
+        NewsDTO(
+            id=n.id,
+            url=n.url,
+            title=n.title,
+            snippet=n.snippet,
+            source=n.source,
+            published_at=n.published_at,
+            fetched_at=n.fetched_at,
+            full_text=n.full_text,
+            processed=n.id in analyzed,
+        )
+        for n in rows
+    ]
 
 
 @router.get("/signals", response_model=list[SignalDTO])
@@ -305,6 +356,36 @@ async def run_pipeline() -> RunPipelineResult:
 async def get_progress() -> ProgressResult:
     """Live progress of the most recent / in-flight pipeline run."""
     return ProgressResult(**progress.snapshot())
+
+
+class ScheduleResult(BaseModel):
+    """Hourly-chain schedule view for the dashboard: where we are in the cron."""
+
+    cron_expr: str
+    next_run: str  # ISO-8601 UTC of the next firing
+    last_run_started_at: str | None
+    last_run_finished_at: str | None
+    seconds_until_next: float
+
+
+@router.get("/orchestrator/schedule", response_model=ScheduleResult)
+async def get_schedule() -> ScheduleResult:
+    """Compute next-firing time of the hourly chain on demand.
+
+    The cron expression is the single source of truth (ADR-0021) — we re-derive
+    next_run from it rather than caching, so wall-clock drift can't desync the
+    dashboard countdown from the scheduler.
+    """
+    now = datetime.now(UTC)
+    next_run: datetime = croniter(CRON_EXPR, now).get_next(datetime)
+    snap = progress.snapshot()
+    return ScheduleResult(
+        cron_expr=CRON_EXPR,
+        next_run=next_run.isoformat(),
+        last_run_started_at=snap.get("started_at"),
+        last_run_finished_at=snap.get("finished_at"),
+        seconds_until_next=(next_run - now).total_seconds(),
+    )
 
 
 @router.get("/docker/services", response_model=list[DockerServiceInfo])

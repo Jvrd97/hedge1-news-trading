@@ -18,6 +18,7 @@ from src.analysis.api import (
     AnalysisService,
     ClassifiedNewsItem,
     Outcome,
+    SynthInputs,
     analysis_service_cm,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
@@ -277,100 +278,29 @@ async def _run_phase2_synth(
     tick_id: int,
     classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
 ) -> None:
-    """Stage-2 fan-out: one synthesizer call per asset with classified news.
+    """Stage-2 fan-out: one synth coroutine per asset, gathered.
 
-    Per-asset try/except — one asset's failure (quote fetch, history, LLM) must
-    not block the others (ADR-0024). A failure rolls back the shared session so
-    subsequent assets aren't poisoned by a pending transaction.
+    Slice 3 of analysis-async-parallelization: replaces the sequential per-
+    asset loop with a single `analysis_svc.run_synth_wave(...)` that owns the
+    `asyncio.gather`. Each coroutine internally runs
+    quote -> bars -> synth -> persist sequentially so the quote stays fresh
+    against its synth. Per-asset failures surface in-band via
+    `Outcome.fail(...)` (or as a None `prepare_inputs` result on broker
+    failure) so one asset's failure does not poison the others (ADR-0024).
     """
     progress.set_phase("synthesizing")
-    for asset, items in classifications_by_asset.items():
-        if not items:
-            continue
+    if not any(items for items in classifications_by_asset.values()):
+        return
+
+    async def _prepare_inputs(asset: str) -> SynthInputs | None:
+        # Asset codes equal Capital.com epics for the tradeable instruments
+        # (see execution.asset_mapping).
+        epic = asset
         try:
-            # Asset codes equal Capital.com epics for the three tradeable
-            # instruments (see execution.asset_mapping).
-            epic = asset
-            try:
-                quote = await capital_client.get_quote(epic)
-            except (CapitalAuthError, CapitalTransportError):
-                logger.exception(
-                    "phase2_synth_quote_failed",
-                    extra={
-                        "event_class": "critical_alert",
-                        "component": "orchestrator",
-                        "asset": asset,
-                        "tick_id": tick_id,
-                    },
-                )
-                continue
-            bars = await prices_get_history(
-                session,
-                epic,
-                resolution=_SYNTH_BAR_RESOLUTION,
-                limit=_SYNTH_BAR_LIMIT,
-            )
-            closes = [bar.close for bar in bars]
-            rsi_val = (
-                prices_rsi(closes, _SYNTH_RSI_PERIOD)
-                if len(closes) > _SYNTH_RSI_PERIOD
-                else None
-            )
-            sma_val = (
-                prices_sma(closes, _SYNTH_SMA_PERIOD)
-                if len(closes) >= _SYNTH_SMA_PERIOD
-                else None
-            )
-            synth_outcome = await analysis_svc.synthesize_for_asset(
-                tick_id=tick_id,
-                asset=asset,
-                classified_items=items,
-                quote=quote,
-                bars=bars,
-                rsi=rsi_val,
-                sma=sma_val,
-            )
-            synthesis = synth_outcome.synthesis
-            if synthesis is not None and synthesis.direction in ("BUY", "SELL"):
-                conf = float(synthesis.confidence or 0)
-                news_pack = [
-                    SynthNewsRef(
-                        news_id=item.news_id,
-                        title=item.title,
-                        direction=item.direction,
-                        confidence=float(item.confidence),
-                    )
-                    for item in items
-                ]
-                progress.record_synth_signal(
-                    asset,
-                    synthesis.direction,
-                    conf,
-                    signal_id=synthesis.signal_id,
-                    rationale=synthesis.rationale,
-                    entry_price=(
-                        float(synthesis.entry_price_estimate)
-                        if synthesis.entry_price_estimate is not None
-                        else None
-                    ),
-                    take_profit_price=(
-                        float(synthesis.take_profit_price)
-                        if synthesis.take_profit_price is not None
-                        else None
-                    ),
-                    stop_loss_price=(
-                        float(synthesis.stop_loss_price)
-                        if synthesis.stop_loss_price is not None
-                        else None
-                    ),
-                    news_pack=news_pack,
-                    weighted_vote=_build_weighted_vote(items),
-                    rsi=float(rsi_val) if rsi_val is not None else None,
-                    sma=float(sma_val) if sma_val is not None else None,
-                )
-        except Exception:
+            quote = await capital_client.get_quote(epic)
+        except (CapitalAuthError, CapitalTransportError):
             logger.exception(
-                "phase2_synth_failed",
+                "phase2_synth_quote_failed",
                 extra={
                     "event_class": "critical_alert",
                     "component": "orchestrator",
@@ -378,7 +308,91 @@ async def _run_phase2_synth(
                     "tick_id": tick_id,
                 },
             )
-            await session.rollback()
+            return None
+        bars = await prices_get_history(
+            session,
+            epic,
+            resolution=_SYNTH_BAR_RESOLUTION,
+            limit=_SYNTH_BAR_LIMIT,
+        )
+        closes = [bar.close for bar in bars]
+        rsi_val = (
+            prices_rsi(closes, _SYNTH_RSI_PERIOD)
+            if len(closes) > _SYNTH_RSI_PERIOD
+            else None
+        )
+        sma_val = (
+            prices_sma(closes, _SYNTH_SMA_PERIOD)
+            if len(closes) >= _SYNTH_SMA_PERIOD
+            else None
+        )
+        return SynthInputs(quote=quote, bars=bars, rsi=rsi_val, sma=sma_val)
+
+    def _on_start(asset: str) -> None:
+        progress.wave2_start(asset)
+
+    def _on_complete(
+        asset: str, outcome: Outcome, inputs: SynthInputs | None
+    ) -> None:
+        progress.wave2_finish(asset)
+        if outcome.error is not None:
+            logger.warning(
+                "phase2_synth_outcome_error asset=%s tick_id=%d error=%s",
+                asset,
+                tick_id,
+                outcome.error,
+            )
+            return
+        synthesis = outcome.synthesis
+        if synthesis is None or synthesis.direction not in ("BUY", "SELL"):
+            return
+        items = classifications_by_asset[asset]
+        rsi_val = inputs.rsi if inputs is not None else None
+        sma_val = inputs.sma if inputs is not None else None
+        conf = float(synthesis.confidence or 0)
+        news_pack = [
+            SynthNewsRef(
+                news_id=item.news_id,
+                title=item.title,
+                direction=item.direction,
+                confidence=float(item.confidence),
+            )
+            for item in items
+        ]
+        progress.record_synth_signal(
+            asset,
+            synthesis.direction,
+            conf,
+            signal_id=synthesis.signal_id,
+            rationale=synthesis.rationale,
+            entry_price=(
+                float(synthesis.entry_price_estimate)
+                if synthesis.entry_price_estimate is not None
+                else None
+            ),
+            take_profit_price=(
+                float(synthesis.take_profit_price)
+                if synthesis.take_profit_price is not None
+                else None
+            ),
+            stop_loss_price=(
+                float(synthesis.stop_loss_price)
+                if synthesis.stop_loss_price is not None
+                else None
+            ),
+            news_pack=news_pack,
+            weighted_vote=_build_weighted_vote(items),
+            rsi=float(rsi_val) if rsi_val is not None else None,
+            sma=float(sma_val) if sma_val is not None else None,
+        )
+
+    await analysis_svc.run_synth_wave(
+        tick_id=tick_id,
+        classifications_by_asset=classifications_by_asset,
+        prepare_inputs=_prepare_inputs,
+        on_start=_on_start,
+        on_complete=_on_complete,
+    )
 
 
 async def _run_phase3(

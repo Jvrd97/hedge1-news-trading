@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from decimal import Decimal
 
@@ -45,6 +45,7 @@ from src.analysis.schemas import (
     Outcome,
     SignalDTO,
     Synthesis,
+    SynthInputs,
 )
 from src.news.models import News
 from src.prices.schemas import Candle
@@ -198,6 +199,7 @@ class AnalysisServiceImpl:
                         snippet=news.snippet,
                         direction=c.direction,
                         confidence=c.confidence,
+                        published_at=news.published_at,
                     )
                 )
         return by_asset
@@ -223,9 +225,15 @@ class AnalysisServiceImpl:
         if not classified_items:
             return Outcome.ok()
 
+        # Deterministic order in -> deterministic prompt out (slice 3 of
+        # analysis-async-parallelization). Sort by published_at ASC with
+        # news_id ASC as tiebreak; any caller-side shuffle becomes a no-op.
+        ordered_items = sorted(
+            classified_items, key=lambda i: (i.published_at, i.news_id)
+        )
         news_items: list[tuple[str, str, str, Decimal]] = [
             (item.title, item.snippet, item.direction, item.confidence)
-            for item in classified_items
+            for item in ordered_items
         ]
         try:
             synthesis = await self._openai.synthesize(
@@ -263,6 +271,77 @@ class AnalysisServiceImpl:
             asset=asset,
             attempt=1,
         )
+
+    async def run_synth_wave(
+        self,
+        *,
+        tick_id: int,
+        classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
+        prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
+        on_start: Callable[[str], None] | None = None,
+        on_complete: (
+            Callable[[str, Outcome, SynthInputs | None], None] | None
+        ) = None,
+    ) -> dict[str, Outcome]:
+        """Stage-2 parallel wave: one synth coroutine per asset, gathered.
+
+        Each coroutine runs `quote -> bars -> synth -> persist` sequentially
+        internally (the `prepare_inputs(asset)` callable returned by the
+        orchestrator owns the broker+SQL reads so the quote stays fresh
+        against its synth). Coroutines start only after this method is
+        awaited — the caller is responsible for awaiting wave 1 first.
+
+        `prepare_inputs(asset)` may return `None` to signal "skip this asset"
+        (e.g. broker quote fetch failed); the outcome then surfaces as
+        `Outcome.fail("synth_inputs_unavailable")` so the per-asset failure
+        does not poison the rest of the wave.
+
+        Observer hooks (slice 3): `on_start(asset)` fires as the per-asset
+        coroutine enters the wave, `on_complete(asset, outcome, inputs)`
+        fires once it has fully resolved. The service stays oblivious to UI
+        state (ADR-0003) — the orchestrator wires these into
+        `progress.wave2_*`.
+        """
+        items_iter = [
+            (asset, items)
+            for asset, items in classifications_by_asset.items()
+            if items
+        ]
+        if not items_iter:
+            return {}
+
+        async def _one(asset: str, items: list[ClassifiedNewsItem]) -> tuple[
+            str, Outcome, SynthInputs | None
+        ]:
+            if on_start is not None:
+                on_start(asset)
+            inputs: SynthInputs | None
+            try:
+                inputs = await prepare_inputs(asset)
+            except Exception as exc:  # caller-supplied callable; isolate
+                self._alert("synth_prepare_inputs_failed", asset=asset, exc=exc)
+                inputs = None
+
+            if inputs is None:
+                outcome = Outcome.fail("synth_inputs_unavailable")
+            else:
+                outcome = await self.synthesize_for_asset(
+                    tick_id=tick_id,
+                    asset=asset,
+                    classified_items=items,
+                    quote=inputs.quote,
+                    bars=inputs.bars,
+                    rsi=inputs.rsi,
+                    sma=inputs.sma,
+                )
+            if on_complete is not None:
+                on_complete(asset, outcome, inputs)
+            return asset, outcome, inputs
+
+        results = await asyncio.gather(
+            *[_one(asset, items) for asset, items in items_iter]
+        )
+        return {asset: outcome for asset, outcome, _ in results}
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50

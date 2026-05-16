@@ -189,9 +189,12 @@ async def test_wave_aggregates_regardless_of_completion_order(
 
     class _N:
         def __init__(self, nid: int) -> None:
+            from datetime import UTC, datetime
+
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"
+            self.published_at = datetime(2026, 5, 16, 10, 0, tzinfo=UTC)
 
     news_list = [_N(i) for i in range(10)]
     result = await svc.run_filter_and_classify_wave(news_list, tick_id=1)  # type: ignore[arg-type]
@@ -240,9 +243,12 @@ async def test_wave_partial_failure_yields_fail_for_one(
 
     class _N:
         def __init__(self, nid: int) -> None:
+            from datetime import UTC, datetime
+
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"
+            self.published_at = datetime(2026, 5, 16, 10, 0, tzinfo=UTC)
 
     news_list = [_N(i) for i in range(10)]
     result = await svc.run_filter_and_classify_wave(
