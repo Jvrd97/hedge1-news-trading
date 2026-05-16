@@ -123,6 +123,10 @@ class ProgressState:
     # `phase_durations` once the next phase is set (or the run finishes/fails).
     phase_started_at: dict[str, str] = field(default_factory=dict)
     phase_durations: dict[str, float] = field(default_factory=dict)
+    # Tradeable-epics set the orchestrator captured at the start of this tick
+    # (capital_com_epics.tradeable=true). UI renders one column per entry plus
+    # an "Other" bucket for irrelevant / unclassified news.
+    classifier_assets: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -165,6 +169,13 @@ def set_phase(phase: Phase) -> None:
     _seal_current_phase()
     _STATE.phase = phase
     _STATE.phase_started_at[phase] = _now()
+
+
+def set_classifier_assets(assets: list[str]) -> None:
+    """Stamp the per-tick tradeable-epics set so the UI can render columns
+    dynamically (one per asset + "Other"). Safe to call multiple times in
+    the same tick — just overwrites."""
+    _STATE.classifier_assets = list(assets)
 
 
 def set_total(total: int) -> None:

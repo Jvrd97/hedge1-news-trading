@@ -137,6 +137,7 @@ def _make_svc(
         "qwen_threshold": 0.6,
         "daily_budget_usd": Decimal("10.0"),
         "openai_api_key": "test-key",
+        "classifier_assets": ("US500", "GOLD", "OIL_CRUDE"),
     }
     return AnalysisServiceImpl(**(defaults | overrides))  # type: ignore[arg-type]
 

@@ -10,8 +10,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
-# The fixed asset universe the stage-1 classifier picks from. Risk further
-# validates against the live `capital_com_epics.tradeable` whitelist.
+# Legacy seed for tests/bootstrapping. The runtime classifier asset set is
+# read dynamically from `capital_com_epics.tradeable=true` by the orchestrator
+# and threaded through `analysis_service_cm(classifier_assets=...)`. Keep this
+# in sync with whatever the bootstrap inserts so a fresh DB still works.
 CLASSIFIER_ASSETS: tuple[str, ...] = ("US500", "GOLD", "OIL_CRUDE")
 
 

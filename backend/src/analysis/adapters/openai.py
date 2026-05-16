@@ -16,7 +16,7 @@ from decimal import Decimal
 
 import httpx
 
-from src.analysis.schemas import CLASSIFIER_ASSETS, Classification, Synthesis
+from src.analysis.schemas import Classification, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
@@ -83,34 +83,44 @@ _FILTER_JSON_SCHEMA: dict[str, object] = {
 }
 
 
-_CLASSIFIER_SYSTEM_PROMPT = (
-    "You are a trading-asset classifier. The system trades exactly three CFDs:"
-    " US500 (S&P 500 index), GOLD (spot XAU/USD), OIL_CRUDE (WTI crude).\n"
-    "For each news item, pick the SINGLE asset the news is most likely to move"
-    " in the next 1-24 hours, plus a direction and a confidence.\n"
-    "  asset: one of US500, GOLD, OIL_CRUDE, or NONE if no listed asset is"
-    " meaningfully affected.\n"
-    "  direction: BUY or SELL (use NONE when asset=NONE).\n"
-    "  confidence: 0.0-1.0.\n"
-    "Pick STRICTLY from the four asset values — never invent another."
-)
+def _build_classifier_system_prompt(assets: tuple[str, ...]) -> str:
+    """System prompt is generated per-call from the live tradeable-epics set
+    (capital_com_epics.tradeable=true) so adding/removing instruments doesn't
+    require a code change. The LLM is told to pick strictly from `assets`."""
+    asset_list = ", ".join(assets)
+    return (
+        "You are a trading-asset classifier. The system trades these CFDs:"
+        f" {asset_list}.\n"
+        "For each news item, pick the SINGLE asset the news is most likely to"
+        " move in the next 1-24 hours, plus a direction and a confidence.\n"
+        f"  asset: one of {asset_list}, or NONE if no listed asset is"
+        " meaningfully affected.\n"
+        "  direction: BUY or SELL (use NONE when asset=NONE).\n"
+        "  confidence: 0.0-1.0.\n"
+        "Pick STRICTLY from the listed assets — never invent another."
+    )
+
 
 _CLASSIFIER_USER_TEMPLATE = "Title: {title}\n\nSnippet: {snippet}"
 
-_CLASSIFIER_JSON_SCHEMA: dict[str, object] = {
-    "name": "asset_classification",
-    "strict": True,
-    "schema": {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "asset": {"type": "string", "enum": ["US500", "GOLD", "OIL_CRUDE", "NONE"]},
-            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
-            "confidence": {"type": "number"},
+
+def _build_classifier_json_schema(assets: tuple[str, ...]) -> dict[str, object]:
+    """OpenAI strict-mode schema with the asset enum scoped to the live
+    tradeable set. NONE is always allowed for the no-impact case."""
+    return {
+        "name": "asset_classification",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "asset": {"type": "string", "enum": [*assets, "NONE"]},
+                "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
+                "confidence": {"type": "number"},
+            },
+            "required": ["asset", "direction", "confidence"],
         },
-        "required": ["asset", "direction", "confidence"],
-    },
-}
+    }
 
 
 _SYNTHESIZER_SYSTEM_PROMPT = (
@@ -234,16 +244,24 @@ class OpenAIClient:
         self._api_key = api_key
 
     async def classify_news(
-        self, title: str, snippet: str
+        self,
+        title: str,
+        snippet: str,
+        *,
+        assets: tuple[str, ...],
     ) -> Classification | None:
         """Stage-1 classification. Returns None on any API error (fail-closed).
 
-        The model is constrained to {US500, GOLD, OIL_CRUDE, NONE} by the
-        response JSON schema; an out-of-set value is rejected here as a
-        hallucination guard.
+        The model is constrained to `{*assets, "NONE"}` by the response JSON
+        schema; an out-of-set value is rejected here as a hallucination guard.
+        `assets` is the live tradeable-epics set read by the orchestrator from
+        `capital_com_epics` before each tick.
         """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
+        if not assets:
+            logger.warning("classify_news called with empty assets tuple — skipping")
+            return None
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -251,7 +269,10 @@ class OpenAIClient:
         payload: dict[str, object] = {
             "model": _CLASSIFIER_MODEL,
             "messages": [
-                {"role": "system", "content": _CLASSIFIER_SYSTEM_PROMPT},
+                {
+                    "role": "system",
+                    "content": _build_classifier_system_prompt(assets),
+                },
                 {
                     "role": "user",
                     "content": _CLASSIFIER_USER_TEMPLATE.format(
@@ -261,7 +282,7 @@ class OpenAIClient:
             ],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": _CLASSIFIER_JSON_SCHEMA,
+                "json_schema": _build_classifier_json_schema(assets),
             },
         }
         started = time.perf_counter()
@@ -288,8 +309,8 @@ class OpenAIClient:
         raw_direction = parsed.get("direction")
         raw_confidence = parsed.get("confidence")
 
-        # Hallucination guard: only accept asset values from the known set.
-        if raw_asset == "NONE" or raw_asset not in CLASSIFIER_ASSETS:
+        # Hallucination guard: only accept asset values from the live set.
+        if raw_asset == "NONE" or raw_asset not in assets:
             asset: str | None = None
             direction: str | None = None
             confidence: Decimal | None = None

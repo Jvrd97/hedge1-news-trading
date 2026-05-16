@@ -50,6 +50,7 @@ class AnalysisServiceImpl:
         qwen_threshold: float,
         daily_budget_usd: Decimal,
         openai_api_key: str | None,
+        classifier_assets: tuple[str, ...],
     ) -> None:
         self._session = session
         self._qwen = QwenClient(http, ollama_url, qwen_model)
@@ -59,6 +60,11 @@ class AnalysisServiceImpl:
         # (synthesizer stage in split 3/3). Stage-1 classifier is cheap enough
         # to run unconditionally.
         self._budget = daily_budget_usd
+        # Live tradeable-epics set (capital_com_epics.tradeable=true) snapshot
+        # taken by the orchestrator at the start of the tick. Threaded into
+        # every classify_news call so the LLM schema and prompt stay in sync
+        # with the broker whitelist.
+        self._classifier_assets = classifier_assets
         # UI side channel — overwritten by each call to `classify_and_persist`
         # so the orchestrator can stamp filter-stage telemetry on the feed
         # without changing the public Protocol return type.
@@ -98,7 +104,9 @@ class AnalysisServiceImpl:
         if not passed:
             return None
 
-        result = await self._openai.classify_news(news_title, news_snippet)
+        result = await self._openai.classify_news(
+            news_title, news_snippet, assets=self._classifier_assets
+        )
         if result is None:
             logger.warning("classify_news failed for news_id=%d", news_id)
             return None

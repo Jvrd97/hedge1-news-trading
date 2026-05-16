@@ -112,6 +112,12 @@ async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[typ
     async with test_engine.begin() as conn:
         for stmt in statements:
             await conn.execute(text(stmt))
+        await conn.execute(
+            text(
+                "INSERT INTO capital_com_epics (epic, tradeable) VALUES ('US500', true)"
+                " ON CONFLICT (epic) DO UPDATE SET tradeable = EXCLUDED.tradeable"
+            )
+        )
     yield
     async with test_engine.begin() as conn:
         for stmt in statements:
@@ -169,6 +175,7 @@ async def test_sell_signal_opens_a_short_trade(
             qwen_threshold=0.6,
             daily_budget_usd=Decimal("10.0"),
             openai_api_key="test-key",
+            classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
         ) as analysis_svc,
     ):
         await _run_phase3(session, capital, analysis_svc, settings)

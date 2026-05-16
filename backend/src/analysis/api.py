@@ -87,6 +87,7 @@ async def analysis_service_cm(
     qwen_threshold: float,
     daily_budget_usd: Decimal,
     openai_api_key: str | None,
+    classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
     yield AnalysisServiceImpl(
         session=session,
@@ -96,7 +97,22 @@ async def analysis_service_cm(
         qwen_threshold=qwen_threshold,
         daily_budget_usd=daily_budget_usd,
         openai_api_key=openai_api_key,
+        classifier_assets=classifier_assets,
     )
+
+
+async def get_classifier_assets(session: AsyncSession) -> tuple[str, ...]:
+    """Live tradeable-epics whitelist (`capital_com_epics.tradeable=true`).
+
+    The orchestrator calls this once per tick and threads the result into
+    `analysis_service_cm`. The classifier prompt + JSON schema are built from
+    this set, so toggling `tradeable` flags on the dashboard takes effect on
+    the next tick with no code change.
+    """
+    from src.shared.clients.capital_com.repo import get_tradeable_epics
+
+    rows = await get_tradeable_epics(session)
+    return tuple(row.epic for row in rows)
 
 
 async def save_signal(
@@ -148,6 +164,7 @@ __all__ = [
     "TradeSignal",
     "analysis_service_cm",
     "filter_unanalyzed_news_ids",
+    "get_classifier_assets",
     "list_analyzed_news_ids",
     "list_calls_by_period",
     "list_recent_analysis",

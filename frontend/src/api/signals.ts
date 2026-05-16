@@ -78,6 +78,9 @@ export interface PipelineProgress {
   // Stepper UI: per-phase ISO start timestamp and final duration in seconds.
   phase_started_at?: Partial<Record<PipelinePhase, string>>;
   phase_durations?: Partial<Record<PipelinePhase, number>>;
+  // Live tradeable-epics set for the current tick (source of truth: backend
+  // `capital_com_epics.tradeable=true`). UI renders one column per entry.
+  classifier_assets?: string[];
 }
 
 export interface SignalItem {

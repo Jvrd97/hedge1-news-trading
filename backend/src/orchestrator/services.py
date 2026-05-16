@@ -19,6 +19,7 @@ from src.analysis.api import (
     ClassifiedNewsItem,
     analysis_service_cm,
     filter_unanalyzed_news_ids,
+    get_classifier_assets,
 )
 from src.execution.api import execution_service_cm
 from src.news.api import News, fetch_and_store_capi, list_recent_news
@@ -99,6 +100,11 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                     session, [n.id for n in news_list]
                 )
                 unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
+                # Snapshot the live tradeable-epics set once per tick. Used
+                # both by the classifier prompt and by the UI to render
+                # asset columns dynamically.
+                classifier_assets = await get_classifier_assets(session)
+                progress.set_classifier_assets(list(classifier_assets))
                 progress.set_phase("analyzing")
                 progress.set_total(len(unanalyzed))
 
@@ -110,6 +116,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                     qwen_threshold=settings.qwen_relevance_threshold,
                     daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
                     openai_api_key=settings.openai_api_key,
+                    classifier_assets=classifier_assets,
                 ) as analysis_svc:
                     classifications_by_asset = await _run_phase2(
                         analysis_svc, unanalyzed, tick_id

@@ -23,14 +23,20 @@ const STEPS: { id: PipelinePhase; label: string }[] = [
   { id: "done", label: "Done" },
 ];
 
-// Asset columns shown in the stage views. "Other" catches news that didn't
-// land on any tradeable asset (irrelevant / filter-down / classifier NONE).
-const ASSET_COLUMNS: { id: string; label: string }[] = [
-  { id: "US500", label: "US500" },
-  { id: "GOLD", label: "GOLD" },
-  { id: "OIL_CRUDE", label: "OIL_CRUDE" },
-  { id: "OTHER", label: "Other" },
-];
+const OTHER_COLUMN = { id: "OTHER", label: "Other" };
+
+// Asset columns are derived from the live tradeable-epics set sent by the
+// backend (progress.classifier_assets) plus an "Other" bucket for irrelevant
+// / unclassified news. Falls back to a static seed if the backend hasn't sent
+// the field yet (older version or never-run pipeline).
+function buildAssetColumns(
+  classifierAssets: string[] | undefined,
+): { id: string; label: string }[] {
+  const seed = classifierAssets && classifierAssets.length > 0
+    ? classifierAssets
+    : ["US500", "GOLD", "OIL_CRUDE"];
+  return [...seed.map((id) => ({ id, label: id })), OTHER_COLUMN];
+}
 
 type StageId = "filter" | "synth";
 type StepStatus = "pending" | "active" | "completed" | "failed";
@@ -316,18 +322,19 @@ function FilterDetail({ item }: { item: PipelineFeedItem }) {
 
 function bucketFilterItems(
   items: PipelineFeedItem[],
+  assetIds: string[],
 ): Record<string, PipelineFeedItem[]> {
-  const us500: PipelineFeedItem[] = [];
-  const gold: PipelineFeedItem[] = [];
-  const oil: PipelineFeedItem[] = [];
-  const other: PipelineFeedItem[] = [];
+  const buckets: Record<string, PipelineFeedItem[]> = {};
+  for (const id of assetIds) buckets[id] = [];
+  buckets.OTHER = [];
   for (const item of items) {
-    if (item.asset === "US500") us500.push(item);
-    else if (item.asset === "GOLD") gold.push(item);
-    else if (item.asset === "OIL_CRUDE") oil.push(item);
-    else other.push(item);
+    const bucket =
+      item.asset && Object.prototype.hasOwnProperty.call(buckets, item.asset)
+        ? buckets[item.asset]
+        : buckets.OTHER;
+    bucket?.push(item);
   }
-  return { US500: us500, GOLD: gold, OIL_CRUDE: oil, OTHER: other };
+  return buckets;
 }
 
 // ── synth view ───────────────────────────────────────────────────────────────
@@ -493,7 +500,11 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
   // Filter view: include the in-flight `current` item too so the active news
   // is visible while it's being processed.
   const allItems = current ? [current, ...feed] : feed;
-  const filterBuckets = bucketFilterItems(allItems);
+  const assetColumns = buildAssetColumns(progress.classifier_assets);
+  const filterBuckets = bucketFilterItems(
+    allItems,
+    assetColumns.filter((c) => c.id !== "OTHER").map((c) => c.id),
+  );
   const synthByAsset: Record<string, PipelineSynthSignal | undefined> = {};
   for (const s of synthSignals) synthByAsset[s.asset] = s;
 
@@ -545,9 +556,14 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
         })}
       </div>
 
-      {/* per-asset columns */}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
-        {ASSET_COLUMNS.map((col) => (
+      {/* per-asset columns — count grows/shrinks with classifier_assets */}
+      <div
+        className="grid grid-cols-1 gap-3 md:grid-cols-2"
+        style={{
+          gridTemplateColumns: `repeat(auto-fit, minmax(180px, 1fr))`,
+        }}
+      >
+        {assetColumns.map((col) => (
           <div key={col.id} className="space-y-2">
             <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-muted-foreground">
               <span>{col.label}</span>
