@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.qwen import QwenClient
+from src.analysis.concurrency import db_semaphore
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
 from src.analysis.schemas import (
@@ -104,7 +105,7 @@ class AnalysisServiceImpl:
         snippet: str = news.snippet
         text: str = news.full_text or ""
 
-        async with self._sessionmaker() as session:
+        async with db_semaphore(), self._sessionmaker() as session:
             if await repo.has_classification(session, news_id):
                 # Idempotent skip — filter telemetry is unknown here.
                 return Outcome.ok()
@@ -382,7 +383,7 @@ class AnalysisServiceImpl:
         filter_outcome: FilterOutcome | None,
         attempt: int,
     ) -> Outcome:
-        async with self._sessionmaker() as session:
+        async with db_semaphore(), self._sessionmaker() as session:
             try:
                 await repo.insert_classification(
                     session,
@@ -449,7 +450,7 @@ class AnalysisServiceImpl:
         asset: str,
         attempt: int,
     ) -> Outcome:
-        async with self._sessionmaker() as session:
+        async with db_semaphore(), self._sessionmaker() as session:
             try:
                 signal_id = await repo.persist_synthesis(
                     session,

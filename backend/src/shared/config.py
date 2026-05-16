@@ -88,6 +88,31 @@ class Settings(BaseSettings):
             "Ollama is typically a single local process, so this defaults lower."
         ),
     )
+    # Engine pool sizing. SQLAlchemy defaults are 5 + 10 overflow which the
+    # parallel analysis wave exhausts the moment a tick has more unanalyzed
+    # news than the pool can hold (each per-news coroutine opens its own
+    # session). Bumped to comfortably exceed
+    # analysis_openai_concurrency + analysis_qwen_concurrency + dashboard
+    # request load with headroom.
+    db_pool_size: int = Field(
+        default=20,
+        description="Engine pool_size — base connections kept open.",
+    )
+    db_max_overflow: int = Field(
+        default=30,
+        description="Engine max_overflow — extra connections on demand.",
+    )
+    # Belt-and-suspenders bound on how many wave-1 coroutines may hold a
+    # DB session simultaneously. Even if the pool is enormous, this prevents
+    # the analysis wave from starving dashboard requests sharing the engine.
+    analysis_db_concurrency: int = Field(
+        default=15,
+        description=(
+            "Max in-flight DB sessions inside the analysis wave. Must be"
+            " <= db_pool_size + db_max_overflow with headroom for the"
+            " dashboard."
+        ),
+    )
 
     @model_validator(mode="after")
     def _enforce_dual_flag_for_live(self) -> Settings:
