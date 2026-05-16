@@ -268,7 +268,12 @@ async def _run_phase2_synth(
             )
             if synthesis is not None and synthesis.direction in ("BUY", "SELL"):
                 conf = float(synthesis.confidence or 0)
-                progress.record_synth_signal(asset, synthesis.direction, conf)
+                progress.record_synth_signal(
+                    asset,
+                    synthesis.direction,
+                    conf,
+                    signal_id=synthesis.signal_id,
+                )
         except Exception:
             logger.exception(
                 "phase2_synth_failed",
@@ -314,10 +319,21 @@ async def _run_phase3(
         )
         for signal in signals:
             try:
+                # Check active-trade BEFORE risk: after a successful execute the
+                # asset will have an active trade either way, so we can't infer
+                # the skip reason from a post-call check.
+                had_active = await execution_svc.has_active_trade_for_asset(
+                    signal.asset
+                )
                 intent = await risk_svc.evaluate_and_persist(signal)
                 await analysis_svc.mark_signal_processed(session, signal.id)
                 if intent is not None:
                     await execution_svc.execute(intent)
+                    progress.update_synth_status(signal.id, "executed")
+                elif had_active:
+                    progress.update_synth_status(signal.id, "skipped_active")
+                else:
+                    progress.update_synth_status(signal.id, "skipped_other")
             except Exception:
                 logger.exception(
                     "phase3_signal_failed",
@@ -328,6 +344,7 @@ async def _run_phase3(
                         "signal_id": signal.id,
                     },
                 )
+                progress.update_synth_status(signal.id, "skipped_other")
                 # Reset the shared session so the next signal isn't poisoned by
                 # a PendingRollbackError from this signal's failed flush.
                 await session.rollback()

@@ -193,6 +193,20 @@ function synthDirClass(direction: PipelineSynthSignal["direction"]): string {
   return direction === "BUY" ? "text-emerald-500" : "text-destructive";
 }
 
+const SYNTH_STATUS_LABEL: Record<PipelineSynthSignal["status"], string> = {
+  pending: "pending",
+  executed: "executed",
+  skipped_active: "skipped (active)",
+  skipped_other: "skipped",
+};
+
+function synthStatusClass(status: PipelineSynthSignal["status"]): string {
+  if (status === "executed") return "text-emerald-500";
+  if (status === "skipped_active") return "text-amber-500";
+  if (status === "skipped_other") return "text-muted-foreground";
+  return "text-muted-foreground";
+}
+
 export function PipelineProgress({ progress }: PipelineProgressProps) {
   const { phase, done, total, running, error, signals_created } = progress;
   // `current` / `feed` / `synth_signals` are absent until the backend carrying
@@ -251,6 +265,10 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
               <span className="uppercase text-muted-foreground">{s.asset}</span>
               <span className={synthDirClass(s.direction)}>
                 {s.direction} {s.confidence.toFixed(2)}
+              </span>
+              <span className="text-muted-foreground">·</span>
+              <span className={synthStatusClass(s.status)}>
+                {SYNTH_STATUS_LABEL[s.status]}
               </span>
             </span>
           ))}

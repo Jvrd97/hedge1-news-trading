@@ -39,17 +39,28 @@ class FeedItem:
     asset: str | None = None
 
 
+SynthStatus = Literal["pending", "executed", "skipped_active", "skipped_other"]
+
+
 @dataclass
 class SynthSignal:
     """One stage-2 synthesizer verdict displayed in the per-tick footer.
 
     Only BUY/SELL entries land here — NONE verdicts are silently dropped so the
     footer is a glanceable summary of what the tick actually trades on.
+
+    `status` starts as "pending" when the synthesizer creates the signal and is
+    flipped by the orchestrator after Phase 3 runs risk/execution on it:
+    `executed` (intent + order placed), `skipped_active` (an open trade already
+    exists for the asset — ADR-0020 guard), or `skipped_other` (any other
+    risk-side rejection: size, min-distance, missing prices, untradeable epic).
     """
 
     asset: str
     direction: str
     confidence: float
+    signal_id: int | None = None
+    status: SynthStatus = "pending"
 
 
 @dataclass
@@ -125,16 +136,43 @@ def increment(*, signal_created: bool = False) -> None:
         _STATE.signals_created += 1
 
 
-def record_synth_signal(asset: str, direction: str, confidence: float) -> None:
+def record_synth_signal(
+    asset: str,
+    direction: str,
+    confidence: float,
+    *,
+    signal_id: int | None = None,
+) -> None:
     """Append one stage-2 verdict and bump the signals_created counter.
 
     The synthesizer is the true source of signals (ADR-0024) — Phase 2's
     classifier no longer increments this. NONE verdicts should not be recorded.
+
+    `signal_id` is the DB id of the persisted `signals` row, used by
+    `update_synth_status` to retroactively stamp the Phase 3 outcome.
     """
     _STATE.synth_signals.append(
-        SynthSignal(asset=asset, direction=direction, confidence=confidence)
+        SynthSignal(
+            asset=asset,
+            direction=direction,
+            confidence=confidence,
+            signal_id=signal_id,
+        )
     )
     _STATE.signals_created += 1
+
+
+def update_synth_status(signal_id: int, status: SynthStatus) -> None:
+    """Stamp the Phase 3 outcome on the matching SynthSignal.
+
+    No-op when the signal is not in the current tick's footer (e.g. a leftover
+    signal from a previous tick being processed now). Matches the first entry
+    by `signal_id`.
+    """
+    for entry in _STATE.synth_signals:
+        if entry.signal_id == signal_id:
+            entry.status = status
+            return
 
 
 def set_current(news_id: int, title: str, snippet: str) -> None:

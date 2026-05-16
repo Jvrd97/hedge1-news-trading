@@ -54,6 +54,9 @@ class Synthesis:
     `direction == "NONE"` means the synthesizer declined to open a position;
     in that case prices are None and no signal row is written. Otherwise the
     absolute prices populate the linked `signals` row (ADR-0023).
+
+    `signal_id` is set by `persist_synthesis` after the `signals` row is
+    inserted — None when direction is NONE or before persistence.
     """
 
     asset: str
@@ -68,6 +71,7 @@ class Synthesis:
     raw_response: dict[str, Any]
     latency_ms: int
     cost_usd: Decimal
+    signal_id: int | None = None
 
 
 # Clamp ranges — named constants so tests can import them directly

@@ -14,10 +14,18 @@ export type PipelinePhase =
   | "done"
   | "failed";
 
+export type SynthStatus =
+  | "pending"
+  | "executed"
+  | "skipped_active"
+  | "skipped_other";
+
 export interface PipelineSynthSignal {
   asset: string;
   direction: "BUY" | "SELL";
   confidence: number;
+  signal_id: number | null;
+  status: SynthStatus;
 }
 
 export interface PipelineFeedItem {

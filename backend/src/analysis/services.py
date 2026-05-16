@@ -14,6 +14,7 @@ Two-stage flow:
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from decimal import Decimal
 
 import httpx
@@ -178,7 +179,7 @@ class AnalysisServiceImpl:
         )
 
         try:
-            await repo.persist_synthesis(
+            signal_id = await repo.persist_synthesis(
                 self._session,
                 tick_id=tick_id,
                 synthesis=synthesis,
@@ -201,7 +202,10 @@ class AnalysisServiceImpl:
             synthesis.direction,
             synthesis.confidence,
         )
-        return synthesis
+        # Stamp the freshly-inserted signal_id on the returned Synthesis so
+        # the orchestrator can later flip its progress-footer status once
+        # Phase 3 evaluates it.
+        return replace(synthesis, signal_id=signal_id)
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
