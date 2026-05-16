@@ -65,6 +65,11 @@ class ProgressState:
     current: FeedItem | None = None
     feed: list[FeedItem] = field(default_factory=list)
     synth_signals: list[SynthSignal] = field(default_factory=list)
+    # Stepper UI: per-phase ISO start timestamp and finished duration in
+    # seconds. A phase appears in `phase_started_at` once entered, and in
+    # `phase_durations` once the next phase is set (or the run finishes/fails).
+    phase_started_at: dict[str, str] = field(default_factory=dict)
+    phase_durations: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,6 +82,20 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _seal_current_phase() -> None:
+    """Stamp the duration of the currently-running phase, if any.
+
+    Called whenever the phase transitions (set_phase / finish / fail) so the
+    UI can render "1.2s" under each completed step.
+    """
+    current = _STATE.phase
+    started = _STATE.phase_started_at.get(current)
+    if started is None:
+        return
+    elapsed = (datetime.now(UTC) - datetime.fromisoformat(started)).total_seconds()
+    _STATE.phase_durations[current] = elapsed
+
+
 def start() -> None:
     global _STATE
     _STATE = ProgressState(
@@ -84,10 +103,15 @@ def start() -> None:
         phase="fetching_news",
         started_at=_now(),
     )
+    _STATE.phase_started_at["fetching_news"] = _STATE.started_at or _now()
 
 
 def set_phase(phase: Phase) -> None:
+    if phase == _STATE.phase:
+        return
+    _seal_current_phase()
     _STATE.phase = phase
+    _STATE.phase_started_at[phase] = _now()
 
 
 def set_total(total: int) -> None:
@@ -138,6 +162,7 @@ def finish_item(result: str, *, asset: str | None = None) -> None:
 
 
 def finish() -> None:
+    _seal_current_phase()
     _STATE.running = False
     _STATE.phase = "done"
     _STATE.finished_at = _now()
@@ -145,6 +170,7 @@ def finish() -> None:
 
 
 def fail(error: str) -> None:
+    _seal_current_phase()
     _STATE.running = False
     _STATE.phase = "failed"
     _STATE.finished_at = _now()

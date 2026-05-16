@@ -45,6 +45,9 @@ export interface PipelineProgress {
   feed?: PipelineFeedItem[];
   // Stage-2 synthesizer verdicts for the current tick (BUY/SELL only).
   synth_signals?: PipelineSynthSignal[];
+  // Stepper UI: per-phase ISO start timestamp and final duration in seconds.
+  phase_started_at?: Partial<Record<PipelinePhase, string>>;
+  phase_durations?: Partial<Record<PipelinePhase, number>>;
 }
 
 export interface SignalItem {

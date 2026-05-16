@@ -1,5 +1,8 @@
+import { Fragment, useEffect, useState } from "react";
+
 import type {
   PipelineFeedItem,
+  PipelinePhase,
   PipelineProgress as Progress,
   PipelineSynthSignal,
 } from "@/api/signals";
@@ -12,6 +15,141 @@ const PHASE_LABEL: Record<Progress["phase"], string> = {
   done: "Completed",
   failed: "Failed",
 };
+
+// Ordered list of pipeline phases for the stepper. `idle` and `failed` are
+// rendered states, not steps — they don't appear here.
+const STEPS: { id: PipelinePhase; label: string }[] = [
+  { id: "fetching_news", label: "Fetch" },
+  { id: "analyzing", label: "Analyze" },
+  { id: "synthesizing", label: "Synth" },
+  { id: "done", label: "Done" },
+];
+
+type StepStatus = "pending" | "active" | "completed" | "failed";
+
+function stepStatus(
+  step: PipelinePhase,
+  current: PipelinePhase,
+): StepStatus {
+  if (current === "failed") {
+    // Everything up to the failed phase counts as completed; the failed phase
+    // itself is rendered as failed on the stepper. We can't know which step
+    // failed precisely from the snapshot, so we mark the last non-done step
+    // (synth) as failed if the run ended in failure.
+    if (step === "done") return "pending";
+    return "failed";
+  }
+  const order = STEPS.map((s) => s.id);
+  const stepIdx = order.indexOf(step);
+  const currentIdx = order.indexOf(current);
+  if (currentIdx < 0) return "pending";
+  if (stepIdx < currentIdx) return "completed";
+  if (stepIdx === currentIdx) return "active";
+  return "pending";
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds < 1) return `${Math.round(seconds * 1000)}ms`;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds - m * 60);
+  return `${m}m${s.toString().padStart(2, "0")}s`;
+}
+
+function useLiveSeconds(startedAt: string | undefined, active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [active]);
+  if (!startedAt) return 0;
+  return Math.max(0, (now - new Date(startedAt).getTime()) / 1000);
+}
+
+function StepNode({
+  status,
+  label,
+  duration,
+}: {
+  status: StepStatus;
+  label: string;
+  duration: string | null;
+}) {
+  const circleBase =
+    "flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-semibold";
+  const circleClass =
+    status === "completed"
+      ? `${circleBase} border-emerald-500 bg-emerald-500/10 text-emerald-500`
+      : status === "active"
+        ? `${circleBase} border-primary bg-primary/10 text-primary animate-pulse`
+        : status === "failed"
+          ? `${circleBase} border-destructive bg-destructive/10 text-destructive`
+          : `${circleBase} border-border bg-card text-muted-foreground`;
+  const labelClass =
+    status === "active"
+      ? "text-foreground"
+      : status === "completed"
+        ? "text-emerald-500"
+        : status === "failed"
+          ? "text-destructive"
+          : "text-muted-foreground";
+  return (
+    <div className="flex shrink-0 flex-col items-center gap-1">
+      <div className={circleClass}>
+        {status === "completed" ? "✓" : status === "failed" ? "✕" : ""}
+      </div>
+      <div className={`text-[11px] font-medium ${labelClass}`}>{label}</div>
+      <div className="h-3 font-mono text-[10px] text-muted-foreground">
+        {duration ?? ""}
+      </div>
+    </div>
+  );
+}
+
+function StepConnector({ filled }: { filled: boolean }) {
+  return (
+    <div className="mt-3 h-[2px] min-w-[24px] flex-1 rounded-full bg-border">
+      {filled ? <div className="h-full rounded-full bg-emerald-500" /> : null}
+    </div>
+  );
+}
+
+function Stepper({ progress }: { progress: Progress }) {
+  const phaseDurations = progress.phase_durations ?? {};
+  const phaseStarts = progress.phase_started_at ?? {};
+  const activePhase = progress.phase;
+  const activeStartedAt = phaseStarts[activePhase];
+  const livePhaseActive = progress.running && activePhase !== "idle";
+  const liveSeconds = useLiveSeconds(activeStartedAt, livePhaseActive);
+
+  return (
+    <div className="flex items-start">
+      {STEPS.map((step, idx) => {
+        const status = stepStatus(step.id, activePhase);
+        const completedSeconds = phaseDurations[step.id];
+        let duration: string | null = null;
+        if (status === "completed" && completedSeconds !== undefined) {
+          duration = formatDuration(completedSeconds);
+        } else if (status === "active" && livePhaseActive) {
+          duration = formatDuration(liveSeconds);
+        }
+        return (
+          <Fragment key={step.id}>
+            <StepNode
+              status={status}
+              label={step.label}
+              duration={duration}
+            />
+            {idx < STEPS.length - 1 ? (
+              <StepConnector filled={status === "completed"} />
+            ) : null}
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
 
 function resultClass(result: string | null): string {
   if (result === null) return "text-muted-foreground";
@@ -76,7 +214,8 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
         : "bg-primary";
 
   return (
-    <div className="rounded-md border border-border bg-card/50 p-4 space-y-2">
+    <div className="rounded-md border border-border bg-card/50 p-4 space-y-3">
+      <Stepper progress={progress} />
       <div className="flex items-center justify-between text-sm">
         <span className="font-medium">{PHASE_LABEL[phase]}</span>
         <span className="font-mono text-muted-foreground">
