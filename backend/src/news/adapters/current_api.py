@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.news.models import News
 from src.news.parser import NewsParser
@@ -65,45 +66,75 @@ class CurrentApiClient:
         return news_items
 
     async def save_to_db(self, news_items: list[dict[str, Any]]) -> None:
+        """Idempotent bulk insert via INSERT ... ON CONFLICT DO NOTHING.
+
+        Dedup happens at three layers:
+        1. In-Python: skip items with missing required fields, dedup the batch by url_hash.
+        2. DB pre-query: filter out url_hashes already persisted, so we skip the
+           expensive `parser.fetch(url)` call for known duplicates.
+        3. ON CONFLICT DO NOTHING on commit: covers the race with a concurrent
+           writer (e.g. another fetch endpoint running in parallel).
+        """
+        prepared: dict[str, dict[str, Any]] = {}
+        for item in news_items:
+            title = item.get("title") or ""
+            published = item.get("published")
+            url = item.get("url") or ""
+            if not published or not url:
+                logger.info("Skipping item with missing required fields: %s", title)
+                continue
+
+            url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+            if url_hash in prepared:
+                continue
+            prepared[url_hash] = {
+                "title": title,
+                "description": item.get("description") or "",
+                "published": published,
+                "url": url,
+                "source": item.get("source") or item.get("author") or "",
+                "url_hash": url_hash,
+                "uuid_from_elements": self.create_uuid_for_news(
+                    title=title, published=published, url=url
+                ),
+            }
+
+        if not prepared:
+            return
+
         session_factory = get_sessionmaker()
         async with session_factory() as session:
-            for item in news_items:
-                title = item.get("title") or ""
-                description = item.get("description") or ""
-                published = item.get("published")
-                url = item.get("url") or ""
-                source = item.get("source") or item.get("author") or ""
-                parser = NewsParser()
-                datax = await parser.fetch(url)
+            existing_hashes = set(
+                (
+                    await session.execute(
+                        select(News.url_hash).where(News.url_hash.in_(prepared.keys()))
+                    )
+                ).scalars()
+            )
+            to_insert = [p for h, p in prepared.items() if h not in existing_hashes]
+            if not to_insert:
+                return
 
-                if not published or not url:
-                    logger.info("Skipping item with missing required fields: %s", title)
-                    continue
-
-                uuid_from_elementsx = self.create_uuid_for_news(
-                    title=title, published=published, url=url
+            parser = NewsParser()
+            rows: list[dict[str, Any]] = []
+            now = datetime.now(UTC)
+            for p in to_insert:
+                full_text = await parser.fetch(p["url"])
+                rows.append(
+                    {
+                        "uuid_from_elements": p["uuid_from_elements"],
+                        "url_hash": p["url_hash"],
+                        "url": p["url"],
+                        "title": p["title"],
+                        "snippet": p["description"],
+                        "full_text": full_text if full_text else None,
+                        "source": p["source"],
+                        "published_at": self.parse_published_datetime(p["published"]),
+                        "fetched_at": now,
+                    }
                 )
 
-                existing = await session.execute(
-                    select(News).where(News.uuid_from_elements == uuid_from_elementsx)
-                )
-                if existing.scalar_one_or_none() is not None:
-                    logger.info("Duplicate news item found, skipping: %s", title)
-                    continue
-
-                news_entry = News(
-                    uuid_from_elements=uuid_from_elementsx,
-                    url_hash=hashlib.sha256(url.encode("utf-8")).hexdigest(),
-                    url=url,
-                    title=title,
-                    snippet=description,
-                    full_text=datax if datax else None,
-                    source=source,
-                    published_at=self.parse_published_datetime(published),
-                    fetched_at=datetime.now(UTC),
-                )
-                session.add(news_entry)
-
+            await session.execute(pg_insert(News).on_conflict_do_nothing(), rows)
             await session.commit()
 
     @staticmethod

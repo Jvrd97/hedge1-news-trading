@@ -7,6 +7,7 @@ test never reaches out to the article URLs.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,7 +19,7 @@ import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from src.news.adapters.current_api import NewsParser
+from src.news.adapters.current_api import CurrentApiClient, NewsParser
 from src.news.models import News
 from src.orchestrator.services import run_hourly_chain
 from src.shared.config import Settings, get_settings
@@ -113,6 +114,60 @@ async def test_run_hourly_chain_idempotent_no_duplicates(test_engine: AsyncEngin
         rows = (await session.execute(select(News))).scalars().all()
 
     assert len(rows) == CASSETTE_ARTICLE_COUNT
+
+
+async def test_save_to_db_handles_within_batch_url_duplicates(
+    test_engine: AsyncEngine,
+) -> None:
+    """Two items with same URL but different titles must not raise IntegrityError.
+
+    Reproduces the prod UniqueViolationError on uq_news_url_hash: uuid dedupe
+    (title|published|url) passes but url_hash collides on commit.
+    """
+    client = CurrentApiClient(limit=10)
+    items = [
+        {
+            "title": "Oil prices climb on supply concerns",
+            "description": "desc A",
+            "url": "https://example.com/markets/oil-prices-climb",
+            "author": "Desk A",
+            "published": "2026-03-24 11:10:00 +0000",
+        },
+        {
+            "title": "Oil prices climb on supply concerns — The Korea Times",
+            "description": "desc B (syndicated)",
+            "url": "https://example.com/markets/oil-prices-climb",
+            "author": "Desk B",
+            "published": "2026-03-24 12:00:00 +0000",
+        },
+    ]
+
+    await client.save_to_db(items)
+
+    async with AsyncSession(test_engine) as session:
+        rows = (await session.execute(select(News))).scalars().all()
+    assert len(rows) == 1
+
+
+async def test_save_to_db_concurrent_calls_idempotent(test_engine: AsyncEngine) -> None:
+    """Two concurrent save_to_db calls with same items race on commit; ON CONFLICT
+    DO NOTHING must produce exactly one row, not raise IntegrityError."""
+    client = CurrentApiClient(limit=10)
+    items = [
+        {
+            "title": "Gold holds near record",
+            "description": "desc",
+            "url": "https://example.com/markets/gold-holds-record",
+            "author": "Markets",
+            "published": "2026-03-24 09:45:00 +0000",
+        }
+    ]
+
+    await asyncio.gather(client.save_to_db(items), client.save_to_db(items))
+
+    async with AsyncSession(test_engine) as session:
+        rows = (await session.execute(select(News))).scalars().all()
+    assert len(rows) == 1
 
 
 async def test_get_news_endpoint_returns_dto_list(database_url: str) -> None:
