@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, field_serializer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.prices import repo
+from src.prices.indicators import rsi, sma
 from src.prices.schemas import Candle
 from src.prices.services import PricesServiceImpl
 from src.shared.clients.capital_com import (
@@ -233,4 +234,6 @@ __all__ = [
     "list_tracked_epics",
     "prices_service_cm",
     "router",
+    "rsi",
+    "sma",
 ]

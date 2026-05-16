@@ -1,4 +1,15 @@
-"""AnalysisServiceImpl — Qwen filter -> cost cap -> GPT-4o -> clamp -> return signal."""
+"""AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
+stage-2 synthesizer (ADR-0024).
+
+Two-stage flow:
+  1. `classify_and_persist` runs per news item: Qwen filter (with gpt-4o-mini
+     fallback per ADR-0013) -> gpt-4o-mini classifier. Persists
+     `news_classifications` ONLY — signals come from stage 2.
+  2. `synthesize_for_asset` runs per (tick, asset): receives the per-asset
+     pack of classified news + live quote + recent OHLC + indicators, calls
+     gpt-5.5 once, persists `asset_synthesis` and (on BUY/SELL) a `signals`
+     row with absolute prices (ADR-0023).
+"""
 
 from __future__ import annotations
 
@@ -7,13 +18,20 @@ from decimal import Decimal
 
 import httpx
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.qwen import QwenClient
-from src.analysis.schemas import Direction, SignalDTO, TradeSignal, clamp_signal
+from src.analysis.schemas import (
+    Classification,
+    ClassifiedNewsItem,
+    SignalDTO,
+    Synthesis,
+)
 from src.news.models import News
+from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
@@ -35,21 +53,34 @@ class AnalysisServiceImpl:
         self._qwen = QwenClient(http, ollama_url, qwen_model)
         self._openai = OpenAIClient(http, openai_api_key)
         self._threshold = qwen_threshold
+        # `daily_budget_usd` is retained on the impl for future-budget hooks
+        # (synthesizer stage in split 3/3). Stage-1 classifier is cheap enough
+        # to run unconditionally.
         self._budget = daily_budget_usd
 
-    async def score_and_analyze(self, news: News, quote: Quote) -> TradeSignal | None:
-        """Run the dual-LLM pipeline for one news item against the current quote.
+    async def classify_and_persist(
+        self, news: News, tick_id: int | None = None
+    ) -> Classification | None:
+        """Run filter -> stage-1 classifier for one news item.
 
-        Returns a clamped TradeSignal or None if the news is irrelevant,
-        budget is exhausted, or an error occurs. LLM call rows are committed
-        per-step so they persist regardless of later failures. `quote` is passed
-        through to GPT so it can emit absolute TP/SL prices (ADR-0023).
+        Steps:
+          1. Idempotency: news already classified -> None.
+          2. Qwen relevance filter (with gpt-4o-mini fallback per ADR-0013);
+             irrelevant news -> None, only the filter `llm_calls` row written.
+          3. OpenAI classifier picks one of {US500, GOLD, OIL_CRUDE, NONE} plus
+             direction/confidence; the verdict is written to
+             `news_classifications` (UNIQUE on news_id).
+
+        Signals are NOT written here (ADR-0024) — the stage-2 synthesizer
+        aggregates per-asset classifications into a single signal per tick.
+
+        `tick_id` is accepted but not persisted on the classification row —
+        the orchestrator threads it into the synthesizer instead.
         """
-        # identity[0] reads the PK from InstanceState (always in-memory, never IO),
-        # safe even when the object is expired after a prior commit on the same session.
+        del tick_id  # threaded into synthesize_for_asset by the orchestrator
         news_id: int = sa_inspect(news).identity[0]  # type: ignore[index]
 
-        if await repo.has_analysis(self._session, news_id):
+        if await repo.has_classification(self._session, news_id):
             return None
 
         news_title: str = news.title
@@ -60,7 +91,117 @@ class AnalysisServiceImpl:
         if not passed:
             return None
 
-        return await self._run_gpt(news_id, news_title, news_snippet, quote)
+        result = await self._openai.classify_news(news_title, news_snippet)
+        if result is None:
+            logger.warning("classify_news failed for news_id=%d", news_id)
+            return None
+
+        try:
+            await repo.insert_classification(
+                self._session,
+                news_id=news_id,
+                asset=result.asset,
+                direction=result.direction,
+                confidence=result.confidence,
+                model=result.model,
+                raw_response=result.raw_response,
+                latency_ms=result.latency_ms,
+                cost_usd=result.cost_usd,
+            )
+            await self._session.commit()
+        except IntegrityError:
+            # Race: another run already classified this news. Treat as success.
+            await self._session.rollback()
+            logger.info(
+                "news already classified concurrently news_id=%d", news_id
+            )
+            return result
+
+        logger.info(
+            "classify_news: news=%r asset=%s direction=%s confidence=%s",
+            news_title,
+            result.asset,
+            result.direction,
+            result.confidence,
+        )
+        return result
+
+    async def synthesize_for_asset(
+        self,
+        *,
+        tick_id: int,
+        asset: str,
+        classified_items: list[ClassifiedNewsItem],
+        quote: Quote,
+        bars: list[Candle],
+        rsi: Decimal | None,
+        sma: Decimal | None,
+    ) -> Synthesis | None:
+        """Stage-2: call gpt-5.5 with the per-asset news pack + market context
+        and persist the synthesis (plus a signals row when direction is
+        BUY/SELL).
+
+        Returns the Synthesis on success, None when the synthesizer is down
+        (fail-closed) or when the (tick, asset) is already synthesized.
+
+        Idempotency: UNIQUE(tick_id, asset) on asset_synthesis; an
+        IntegrityError on re-run is caught and treated as success.
+        """
+        if not classified_items:
+            return None
+
+        news_items: list[tuple[str, str, str, Decimal]] = [
+            (item.title, item.snippet, item.direction, item.confidence)
+            for item in classified_items
+        ]
+        synthesis = await self._openai.synthesize(
+            asset=asset,
+            news_items=news_items,
+            quote=quote,
+            bars=bars,
+            rsi=rsi,
+            sma=sma,
+        )
+        if synthesis is None:
+            logger.warning(
+                "synthesize down for asset=%s tick_id=%d -- fail-closed",
+                asset,
+                tick_id,
+            )
+            return None
+
+        # Pick the representative news_id for the signal row: highest classifier
+        # confidence wins; ties broken by news_id order from the input list.
+        primary = max(
+            classified_items,
+            key=lambda item: (item.confidence, -item.news_id),
+        )
+
+        try:
+            await repo.persist_synthesis(
+                self._session,
+                tick_id=tick_id,
+                synthesis=synthesis,
+                primary_news_id=primary.news_id,
+            )
+            await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            logger.info(
+                "asset already synthesized concurrently tick_id=%d asset=%s",
+                tick_id,
+                asset,
+            )
+            return synthesis
+
+        logger.info(
+            "synthesize: tick=%d asset=%s direction=%s confidence=%s",
+            tick_id,
+            asset,
+            synthesis.direction,
+            synthesis.confidence,
+        )
+        return synthesis
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
@@ -75,19 +216,21 @@ class AnalysisServiceImpl:
         await repo.mark_signal_processed(session, signal_id)
         await session.commit()
 
-    async def _run_qwen(self, news_id: int, title: str, snippet: str, text: str) -> bool:
-        """Call Qwen filter. Commits the llm_calls row. Returns True if news is relevant."""
+    async def _run_qwen(
+        self, news_id: int, title: str, snippet: str, text: str
+    ) -> bool:
+        """Run the relevance filter. Qwen is the primary tier; gpt-4o-mini is the
+        fallback when Qwen is down (ADR-0013). Commits the llm_calls row. Returns
+        True if news is relevant."""
         qwen_result = await self._qwen.filter(title, snippet, text=text)
         if qwen_result is None:
-            await repo.record_llm_call(
-                self._session,
-                news_id=news_id,
-                model=self._qwen.model,
-                decision="qwen_down_fail_closed",
+            logger.warning(
+                "qwen down -- falling back to gpt-4o-mini filter for news_id=%d",
+                news_id,
             )
-            await self._session.commit()
-            logger.warning("qwen down -- fail-closed for news_id=%d", news_id)
-            return False
+            return await self._run_openai_filter_fallback(
+                news_id, title, snippet, text
+            )
 
         is_relevant = qwen_result.relevant and qwen_result.confidence >= self._threshold
         decision = "relevant" if is_relevant else "irrelevant"
@@ -113,63 +256,47 @@ class AnalysisServiceImpl:
         )
         return is_relevant
 
-    async def _run_gpt(
-        self, news_id: int, title: str, snippet: str, quote: Quote
-    ) -> TradeSignal | None:
-        """Budget check then GPT-4o call. Commits the llm_calls row. Returns clamped signal."""
-        daily_cost = await repo.today_cost_usd(self._session)
-        if daily_cost >= self._budget:
+    async def _run_openai_filter_fallback(
+        self, news_id: int, title: str, snippet: str, text: str
+    ) -> bool:
+        """ADR-0013 fallback tier — gpt-4o-mini relevance filter. Commits the
+        llm_calls row. Fail-closed (returns False) if this tier is also down."""
+        result = await self._openai.classify_relevance(title, snippet, text)
+        if result is None:
             await repo.record_llm_call(
-                self._session, news_id=news_id, model="gpt-4o", decision="budget_exceeded"
+                self._session,
+                news_id=news_id,
+                model="gpt-4o-mini",
+                decision="filter_down_fail_closed",
             )
             await self._session.commit()
             logger.warning(
-                "budget exceeded -- skipping GPT: daily=%.6f budget=%.6f news_id=%d",
-                float(daily_cost),
-                float(self._budget),
+                "qwen + openai filter both down -- fail-closed for news_id=%d",
                 news_id,
             )
-            return None
+            return False
 
-        try:
-            openai_result = await self._openai.generate_signal(title, snippet, quote)
-        except Exception:
-            await repo.record_llm_call(
-                self._session, news_id=news_id, model="gpt-4o", decision="openai_error"
-            )
-            await self._session.commit()
-            logger.exception("GPT-4o call failed for news_id=%d", news_id)
-            return None
-
-        decision = "none" if openai_result.signal.direction == Direction.NONE else "signal"
-        # `clamped` / `quote_fetched_at` are set post-parse — exclude them so
-        # raw_response holds exactly what the model emitted.
-        raw_response = openai_result.signal.model_dump(
-            mode="json", exclude={"clamped", "quote_fetched_at"}
-        )
+        is_relevant = result.relevant and result.confidence >= self._threshold
+        decision = "relevant" if is_relevant else "irrelevant"
         await repo.record_llm_call(
             self._session,
             news_id=news_id,
-            model="gpt-4o",
+            model="gpt-4o-mini",
             decision=decision,
-            prompt_tokens=openai_result.prompt_tokens,
-            completion_tokens=openai_result.completion_tokens,
-            cost_usd=openai_result.cost_usd,
-            raw_response=raw_response,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            cost_usd=result.cost_usd,
+            qwen_confidence=Decimal(str(result.confidence)),
+            raw_response={
+                "relevant": result.relevant,
+                "confidence": result.confidence,
+            },
         )
         await self._session.commit()
         logger.info(
-            "gpt analysis: news=%r decision=%s confidence=%.4f",
+            "openai filter fallback: news=%r decision=%s confidence=%.4f",
             title,
             decision,
-            openai_result.signal.confidence,
+            result.confidence,
         )
-
-        clamped_signal, was_clamped = clamp_signal(openai_result.signal)
-        if was_clamped:
-            logger.warning("signal clamped for news_id=%d", news_id)
-
-        if clamped_signal.direction == Direction.NONE:
-            return None
-
-        return clamped_signal
+        return is_relevant

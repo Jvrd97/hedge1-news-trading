@@ -5,7 +5,17 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,4 +69,66 @@ class Signal(Base):
     # Set by Phase 3 once risk/execution has consumed this signal.
     processed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class AssetSynthesis(Base):
+    """Stage-2 synthesizer verdict for one (tick, asset).
+
+    Written once per asset per tick (UNIQUE(tick_id, asset)). `signal_id` links
+    the `signals` row the synthesizer produced when `direction` is BUY/SELL;
+    on NONE the FK is NULL and no signal is written.
+    """
+
+    __tablename__ = "asset_synthesis"
+    __table_args__ = (
+        UniqueConstraint("tick_id", "asset", name="uq_asset_synthesis_tick_asset"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tick_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("orchestrator_runs.id"), nullable=False
+    )
+    asset: Mapped[str] = mapped_column(String(32), nullable=False)
+    signal_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("signals.id"), nullable=True
+    )
+    direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class NewsClassification(Base):
+    """Stage-1 classifier verdict for one news item.
+
+    One row per news (UNIQUE on news_id). `asset` is NULL when the classifier
+    decided no tradeable asset is meaningfully affected — `direction` and
+    `confidence` are NULL in that case too.
+    """
+
+    __tablename__ = "news_classifications"
+    __table_args__ = (
+        UniqueConstraint("news_id", name="uq_news_classifications_news_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    news_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("news.id"), nullable=False
+    )
+    asset: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
     )

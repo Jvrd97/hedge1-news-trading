@@ -1,12 +1,14 @@
 import type {
   PipelineFeedItem,
   PipelineProgress as Progress,
+  PipelineSynthSignal,
 } from "@/api/signals";
 
 const PHASE_LABEL: Record<Progress["phase"], string> = {
   idle: "Idle",
   fetching_news: "Fetching news…",
   analyzing: "Analyzing news (Qwen filter → GPT-4o)…",
+  synthesizing: "Synthesizing signals (GPT-5.5)…",
   done: "Completed",
   failed: "Failed",
 };
@@ -31,9 +33,16 @@ function FeedRow({
         <p className="truncate font-medium">{item.title}</p>
         <p className="truncate text-muted-foreground">{item.snippet}</p>
       </div>
-      <span className={`shrink-0 font-mono ${resultClass(item.result)}`}>
-        {inFlight ? "analyzing…" : item.result}
-      </span>
+      <div className="flex shrink-0 items-center gap-2 font-mono">
+        {item.asset ? (
+          <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+            {item.asset}
+          </span>
+        ) : null}
+        <span className={resultClass(item.result)}>
+          {inFlight ? "analyzing…" : item.result}
+        </span>
+      </div>
     </div>
   );
 }
@@ -42,12 +51,18 @@ interface PipelineProgressProps {
   progress: Progress;
 }
 
+function synthDirClass(direction: PipelineSynthSignal["direction"]): string {
+  return direction === "BUY" ? "text-emerald-500" : "text-destructive";
+}
+
 export function PipelineProgress({ progress }: PipelineProgressProps) {
   const { phase, done, total, running, error, signals_created } = progress;
-  // `current` / `feed` are absent until the backend carrying the live-feed DTO
-  // is deployed — tolerate the older shape rather than crashing the page.
+  // `current` / `feed` / `synth_signals` are absent until the backend carrying
+  // the live-feed DTO is deployed — tolerate the older shape rather than
+  // crashing the page.
   const current = progress.current ?? null;
   const feed = progress.feed ?? [];
+  const synthSignals = progress.synth_signals ?? [];
 
   // Don't render anything for a never-run pipeline.
   if (phase === "idle") return null;
@@ -83,6 +98,22 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
           {current ? <FeedRow item={current} inFlight /> : null}
           {feed.map((item) => (
             <FeedRow key={item.news_id} item={item} inFlight={false} />
+          ))}
+        </div>
+      ) : null}
+      {synthSignals.length > 0 ? (
+        <div className="flex flex-wrap gap-2 border-t border-border pt-2 text-xs">
+          <span className="text-muted-foreground">Synth:</span>
+          {synthSignals.map((s, idx) => (
+            <span
+              key={`${s.asset}-${idx}`}
+              className="flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono"
+            >
+              <span className="uppercase text-muted-foreground">{s.asset}</span>
+              <span className={synthDirClass(s.direction)}>
+                {s.direction} {s.confidence.toFixed(2)}
+              </span>
+            </span>
           ))}
         </div>
       ) : null}

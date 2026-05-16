@@ -10,8 +10,15 @@ export type PipelinePhase =
   | "idle"
   | "fetching_news"
   | "analyzing"
+  | "synthesizing"
   | "done"
   | "failed";
+
+export interface PipelineSynthSignal {
+  asset: string;
+  direction: "BUY" | "SELL";
+  confidence: number;
+}
 
 export interface PipelineFeedItem {
   news_id: number;
@@ -20,6 +27,8 @@ export interface PipelineFeedItem {
   // null while the item is in flight, then a signal verdict ("BUY 0.80") or a
   // rejection label ("irrelevant" / "error").
   result: string | null;
+  // Stage-1 classifier's pick: US500 | GOLD | OIL_CRUDE | null.
+  asset: string | null;
 }
 
 export interface PipelineProgress {
@@ -34,6 +43,8 @@ export interface PipelineProgress {
   // Optional: present only once the live-feed backend DTO is deployed.
   current?: PipelineFeedItem | null;
   feed?: PipelineFeedItem[];
+  // Stage-2 synthesizer verdicts for the current tick (BUY/SELL only).
+  synth_signals?: PipelineSynthSignal[];
 }
 
 export interface SignalItem {

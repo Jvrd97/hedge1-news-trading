@@ -6,8 +6,69 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel
+
+# The fixed asset universe the stage-1 classifier picks from. Risk further
+# validates against the live `capital_com_epics.tradeable` whitelist.
+CLASSIFIER_ASSETS: tuple[str, ...] = ("US500", "GOLD", "OIL_CRUDE")
+
+
+@dataclass(frozen=True)
+class Classification:
+    """Stage-1 classifier verdict for one news item.
+
+    `asset is None` means the classifier saw no tradeable impact — `direction`
+    and `confidence` are None in that case too.
+    """
+
+    asset: str | None
+    direction: str | None
+    confidence: Decimal | None
+    model: str
+    raw_response: dict[str, Any]
+    latency_ms: int
+    cost_usd: Decimal
+
+@dataclass(frozen=True)
+class ClassifiedNewsItem:
+    """One classified news item handed to the synthesizer.
+
+    The orchestrator builds this from the in-memory results of the classifier
+    fan-out (news object + Classification verdict) and groups by asset before
+    calling the synthesizer.
+    """
+
+    news_id: int
+    title: str
+    snippet: str
+    direction: str
+    confidence: Decimal
+
+
+@dataclass(frozen=True)
+class Synthesis:
+    """Stage-2 synthesizer verdict for one (tick, asset).
+
+    `direction == "NONE"` means the synthesizer declined to open a position;
+    in that case prices are None and no signal row is written. Otherwise the
+    absolute prices populate the linked `signals` row (ADR-0023).
+    """
+
+    asset: str
+    direction: str
+    confidence: Decimal | None
+    rationale: str | None
+    entry_price_estimate: Decimal | None
+    take_profit_price: Decimal | None
+    stop_loss_price: Decimal | None
+    quote_fetched_at: datetime | None
+    model: str
+    raw_response: dict[str, Any]
+    latency_ms: int
+    cost_usd: Decimal
+
 
 # Clamp ranges — named constants so tests can import them directly
 CONFIDENCE_MIN: float = 0.0

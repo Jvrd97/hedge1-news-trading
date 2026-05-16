@@ -1,46 +1,196 @@
-"""OpenAI GPT-4o structured-output adapter (raw httpx, no openai package)."""
+"""OpenAI adapters: relevance fallback filter + stage-1 news classifier.
+
+This module no longer drives a quote-anchored signal generator — the synthesizer
+stage (split 3/3 of multi-asset-signal-binding) will reintroduce that flow.
+Stage 1 picks one of CLASSIFIER_ASSETS (or NONE) and a direction; downstream
+risk/execution can act on it once the synthesizer wires in prices.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 
 import httpx
 
-from src.analysis.schemas import TRADE_SIGNAL_JSON_SCHEMA, TradeSignal
+from src.analysis.schemas import CLASSIFIER_ASSETS, Classification, Synthesis
+from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
 
 _CHAT_URL = "https://api.openai.com/v1/chat/completions"
-_MODEL = "gpt-4o"
 
-# USD per token (as of 2025-H1 pricing)
-COST_PER_PROMPT_TOKEN: Decimal = Decimal("0.000005")
-COST_PER_COMPLETION_TOKEN: Decimal = Decimal("0.000015")
+# ADR-0013 fallback tier: a cheap remote relevance filter for when Qwen is down.
+_FILTER_MODEL = "gpt-4o-mini"
 
-_SYSTEM_PROMPT = (
-    "You are a forex trading signal analyst. Analyze the news and the current market"
-    " quote, then output a structured trade signal for the forex pair most affected."
-    " If there is no clear signal, set direction to NONE. You are given the live"
-    " bid/ask/mid in the prompt: use them to compute absolute prices."
-    " entry_price_estimate, take_profit_price and stop_loss_price MUST be absolute"
-    " prices near the current quote — take_profit_price on the profitable side of the"
-    " trade, stop_loss_price on the losing side. The *_pct fields are informational"
-    " only: entry_offset_pct 0-5, take_profit_pct 0.1-10, stop_loss_pct 0.1-10,"
-    " confidence 0-1."
+# Stage-1 classifier (per /grill-me 2026-05-16). Cheap routing model — the
+# expensive synthesizer (below) runs once per asset per tick instead.
+_CLASSIFIER_MODEL = "gpt-4o-mini"
+
+# Stage-2 synthesizer. Per-user memory: analysis is pinned to gpt-5.5 — this is
+# intentional and tracked in MEMORY.md (project_openai_model_choice). The
+# stage-2 model aggregates the classified news pack + quote + recent OHLC +
+# indicators into a single absolute-price trade signal (ADR-0023, ADR-0024).
+_SYNTHESIZER_MODEL = "gpt-5.5"
+
+COST_PER_PROMPT_TOKEN_MINI: Decimal = Decimal("0.00000015")
+COST_PER_COMPLETION_TOKEN_MINI: Decimal = Decimal("0.0000006")
+
+# gpt-5.5 placeholder pricing — same order of magnitude as gpt-4o. Tracked in
+# llm_calls.cost_usd so the daily-budget cap (ADR-0015) keeps protecting spend.
+COST_PER_PROMPT_TOKEN_GPT55: Decimal = Decimal("0.000005")
+COST_PER_COMPLETION_TOKEN_GPT55: Decimal = Decimal("0.000015")
+
+# Trim the article body before the filter call — relevance needs the gist, not
+# the whole page, and this keeps the fallback cheap.
+_FILTER_TEXT_LIMIT = 6000
+
+_FILTER_SYSTEM_PROMPT = (
+    "You are a trading relevance filter. The system trades three CFDs: US500"
+    " (S&P 500 index), GOLD (spot XAU/USD) and OIL_CRUDE (WTI). Decide whether"
+    " the news could plausibly move ANY of these in the next 1-24 hours. These"
+    " are global markets — non-US news IS relevant when it affects supply,"
+    " demand or risk premium.\n"
+    "RELEVANT: Fed/ECB/BoJ policy, rates, inflation, employment, GDP, PMI;"
+    " S&P large-cap earnings; gold demand/supply anywhere (India/China imports,"
+    " central-bank buying, miners like Barrick/Newmont, ETF flows); oil supply/"
+    "demand (OPEC+, US shale, China demand, sanctions, inventories, refinery"
+    " outages); geopolitics moving safe-haven or commodity premiums (Middle"
+    " East, Russia/Ukraine, US-China trade, tariffs); USD strength/weakness.\n"
+    "IRRELEVANT: sports, celebrity, entertainment, local crime, weather,"
+    " lifestyle, local infrastructure unrelated to global supply, tech product"
+    " reviews unrelated to mega-cap earnings.\n"
+    "Be permissive — when in doubt return relevant with moderate confidence."
 )
-_USER_TEMPLATE = (
-    "Current market: bid={bid}, ask={ask}, mid={mid}, fetched_at={fetched_at}\n\n"
-    "Title: {title}\n\nSnippet: {snippet}"
+_FILTER_USER_TEMPLATE = "Title: {title}\n\nSnippet: {snippet}\n\nText: {text}"
+
+_FILTER_JSON_SCHEMA: dict[str, object] = {
+    "name": "relevance_verdict",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "relevant": {"type": "boolean"},
+            "confidence": {"type": "number"},
+        },
+        "required": ["relevant", "confidence"],
+    },
+}
+
+
+_CLASSIFIER_SYSTEM_PROMPT = (
+    "You are a trading-asset classifier. The system trades exactly three CFDs:"
+    " US500 (S&P 500 index), GOLD (spot XAU/USD), OIL_CRUDE (WTI crude).\n"
+    "For each news item, pick the SINGLE asset the news is most likely to move"
+    " in the next 1-24 hours, plus a direction and a confidence.\n"
+    "  asset: one of US500, GOLD, OIL_CRUDE, or NONE if no listed asset is"
+    " meaningfully affected.\n"
+    "  direction: BUY or SELL (use NONE when asset=NONE).\n"
+    "  confidence: 0.0-1.0.\n"
+    "Pick STRICTLY from the four asset values — never invent another."
 )
+
+_CLASSIFIER_USER_TEMPLATE = "Title: {title}\n\nSnippet: {snippet}"
+
+_CLASSIFIER_JSON_SCHEMA: dict[str, object] = {
+    "name": "asset_classification",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "asset": {"type": "string", "enum": ["US500", "GOLD", "OIL_CRUDE", "NONE"]},
+            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
+            "confidence": {"type": "number"},
+        },
+        "required": ["asset", "direction", "confidence"],
+    },
+}
+
+
+_SYNTHESIZER_SYSTEM_PROMPT = (
+    "You are a trading synthesizer. You receive a pack of news classified as"
+    " relevant to a single asset, the current bid/ask, recent hourly OHLC, and"
+    " technical indicators (RSI, SMA). Decide whether to open a position and"
+    " at what absolute price levels (ADR-0023).\n"
+    "  direction: BUY | SELL | NONE. NONE means do not open.\n"
+    "  confidence: 0.0-1.0.\n"
+    "  entry_price_estimate / take_profit_price / stop_loss_price: absolute"
+    " prices in the asset's quote currency. Take-profit MUST be on the"
+    " profitable side, stop-loss on the loss side, both beyond a sensible"
+    " spread from the current mid.\n"
+    "  rationale: one short paragraph explaining the call.\n"
+    "When the news pack is mixed/noisy or the indicators contradict the news,"
+    " prefer NONE over a low-confidence trade."
+)
+
+
+_SYNTHESIZER_JSON_SCHEMA: dict[str, object] = {
+    "name": "asset_synthesis",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
+            "confidence": {"type": "number"},
+            "entry_price_estimate": {"type": "number"},
+            "take_profit_price": {"type": "number"},
+            "stop_loss_price": {"type": "number"},
+            "rationale": {"type": "string"},
+        },
+        "required": [
+            "direction",
+            "confidence",
+            "entry_price_estimate",
+            "take_profit_price",
+            "stop_loss_price",
+            "rationale",
+        ],
+    },
+}
+
+
+def _format_news_pack(
+    items: list[tuple[str, str, str, Decimal]],
+) -> str:
+    """Render the per-asset news pack into a compact, model-readable block.
+
+    Each entry: title + snippet + classifier verdict (direction + confidence).
+    """
+    if not items:
+        return "(no news)"
+    lines: list[str] = []
+    for idx, (title, snippet, direction, confidence) in enumerate(items, start=1):
+        lines.append(
+            f"[{idx}] dir={direction} conf={float(confidence):.2f}\n"
+            f"    title: {title}\n"
+            f"    snippet: {snippet or '(no snippet)'}"
+        )
+    return "\n".join(lines)
+
+
+def _format_ohlc(bars: list[Candle]) -> str:
+    """Render the last N HOUR bars as one line per bar — small enough to inline."""
+    if not bars:
+        return "(no bars)"
+    return "\n".join(
+        f"{bar.ts.isoformat()} O={bar.open} H={bar.high} L={bar.low} C={bar.close}"
+        for bar in bars
+    )
 
 
 @dataclass
-class OpenAIResult:
-    signal: TradeSignal
+class OpenAIFilterResult:
+    """Relevance verdict from the gpt-4o-mini fallback filter (ADR-0013)."""
+
+    relevant: bool
+    confidence: float
     prompt_tokens: int
     completion_tokens: int
     cost_usd: Decimal
@@ -51,14 +201,14 @@ class OpenAIClient:
         self._http = http
         self._api_key = api_key
 
-    async def generate_signal(
-        self, title: str, snippet: str, quote: Quote
-    ) -> OpenAIResult:
-        """Call GPT-4o with json_schema structured output. Raises on any API error.
+    async def classify_news(
+        self, title: str, snippet: str
+    ) -> Classification | None:
+        """Stage-1 classification. Returns None on any API error (fail-closed).
 
-        The current `quote` is injected into the prompt so the LLM can emit
-        absolute TP/SL/entry prices (ADR-0023). `quote.fetched_at` is stamped onto
-        the parsed signal — the LLM does not produce it.
+        The model is constrained to {US500, GOLD, OIL_CRUDE, NONE} by the
+        response JSON schema; an out-of-set value is rejected here as a
+        hallucination guard.
         """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
@@ -67,42 +217,253 @@ class OpenAIClient:
             "Content-Type": "application/json",
         }
         payload: dict[str, object] = {
-            "model": _MODEL,
+            "model": _CLASSIFIER_MODEL,
             "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": _CLASSIFIER_SYSTEM_PROMPT},
                 {
                     "role": "user",
-                    "content": _USER_TEMPLATE.format(
-                        bid=quote.bid,
-                        ask=quote.ask,
-                        mid=quote.mid(),
-                        fetched_at=quote.fetched_at.isoformat(),
-                        title=title,
-                        snippet=snippet or "(no snippet)",
+                    "content": _CLASSIFIER_USER_TEMPLATE.format(
+                        title=title, snippet=snippet or "(no snippet)"
                     ),
                 },
             ],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": TRADE_SIGNAL_JSON_SCHEMA,
+                "json_schema": _CLASSIFIER_JSON_SCHEMA,
             },
         }
-        resp = await self._http.post(_CHAT_URL, headers=headers, json=payload, timeout=60.0)
-        resp.raise_for_status()
-        data = resp.json()
-        content: str = data["choices"][0]["message"]["content"]
+        started = time.perf_counter()
+        try:
+            resp = await self._http.post(
+                _CHAT_URL, headers=headers, json=payload, timeout=30.0
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except Exception as exc:
+            logger.warning("openai classify_news failed — fail-closed: %s", exc)
+            return None
+        latency_ms = int((time.perf_counter() - started) * 1000)
         usage: dict[str, int] = data.get("usage", {})
         prompt_tokens = int(usage.get("prompt_tokens", 0))
         completion_tokens = int(usage.get("completion_tokens", 0))
         cost_usd = (
-            Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN
-            + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN
+            Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_MINI
+            + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_MINI
         )
-        signal = TradeSignal(**json.loads(content))
-        signal = signal.model_copy(update={"quote_fetched_at": quote.fetched_at})
-        return OpenAIResult(
-            signal=signal,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
+
+        raw_asset = parsed.get("asset")
+        raw_direction = parsed.get("direction")
+        raw_confidence = parsed.get("confidence")
+
+        # Hallucination guard: only accept asset values from the known set.
+        if raw_asset == "NONE" or raw_asset not in CLASSIFIER_ASSETS:
+            asset: str | None = None
+            direction: str | None = None
+            confidence: Decimal | None = None
+        else:
+            asset = raw_asset
+            direction = (
+                raw_direction if raw_direction in ("BUY", "SELL") else None
+            )
+            confidence = (
+                Decimal(str(raw_confidence))
+                if isinstance(raw_confidence, (int, float))
+                else None
+            )
+            if direction is None or confidence is None:
+                # Unusable verdict — collapse to NONE rather than persist garbage.
+                asset = None
+                direction = None
+                confidence = None
+
+        return Classification(
+            asset=asset,
+            direction=direction,
+            confidence=confidence,
+            model=_CLASSIFIER_MODEL,
+            raw_response=parsed,
+            latency_ms=latency_ms,
             cost_usd=cost_usd,
         )
+
+    async def synthesize(
+        self,
+        *,
+        asset: str,
+        news_items: list[tuple[str, str, str, Decimal]],
+        quote: Quote,
+        bars: list[Candle],
+        rsi: Decimal | None,
+        sma: Decimal | None,
+    ) -> Synthesis | None:
+        """Stage-2 synthesis for one asset. Returns None on any API error
+        (fail-closed, same shape as classify_news).
+
+        `news_items` is a list of `(title, snippet, classifier_direction,
+        classifier_confidence)` tuples produced by the upstream classifier for
+        this asset in the current tick. `quote_fetched_at` on the returned
+        Synthesis mirrors the passed quote — the LLM does not emit it.
+        """
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        user_content = (
+            f"Asset: {asset}\n"
+            f"Quote: bid={quote.bid} ask={quote.ask} mid={quote.mid()}"
+            f" fetched_at={quote.fetched_at.isoformat()}\n"
+            f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
+            f"SMA(20): {sma if sma is not None else 'n/a'}\n"
+            "Recent HOUR bars (oldest first):\n"
+            f"{_format_ohlc(bars)}\n\n"
+            "Classified news pack:\n"
+            f"{_format_news_pack(news_items)}"
+        )
+        payload: dict[str, object] = {
+            "model": _SYNTHESIZER_MODEL,
+            "messages": [
+                {"role": "system", "content": _SYNTHESIZER_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": _SYNTHESIZER_JSON_SCHEMA,
+            },
+        }
+        started = time.perf_counter()
+        try:
+            resp = await self._http.post(
+                _CHAT_URL, headers=headers, json=payload, timeout=60.0
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except Exception as exc:
+            logger.warning(
+                "openai synthesize failed for asset=%s — fail-closed: %s",
+                asset,
+                exc,
+            )
+            return None
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        usage: dict[str, int] = data.get("usage", {})
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
+        cost_usd = (
+            Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_GPT55
+            + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_GPT55
+        )
+
+        raw_direction = parsed.get("direction")
+        if raw_direction not in ("BUY", "SELL", "NONE"):
+            logger.warning(
+                "synthesize: invalid direction=%r for asset=%s -- coerced to NONE",
+                raw_direction,
+                asset,
+            )
+            raw_direction = "NONE"
+
+        def _opt_decimal(value: object) -> Decimal | None:
+            if isinstance(value, (int, float)):
+                return Decimal(str(value))
+            return None
+
+        if raw_direction == "NONE":
+            confidence: Decimal | None = None
+            entry_price: Decimal | None = None
+            tp_price: Decimal | None = None
+            sl_price: Decimal | None = None
+        else:
+            confidence = _opt_decimal(parsed.get("confidence"))
+            entry_price = _opt_decimal(parsed.get("entry_price_estimate"))
+            tp_price = _opt_decimal(parsed.get("take_profit_price"))
+            sl_price = _opt_decimal(parsed.get("stop_loss_price"))
+            if confidence is None or entry_price is None or tp_price is None or sl_price is None:
+                # Unusable verdict — collapse to NONE rather than persist garbage.
+                logger.warning(
+                    "synthesize: BUY/SELL with missing fields for asset=%s -- coerced to NONE",
+                    asset,
+                )
+                raw_direction = "NONE"
+                confidence = None
+                entry_price = None
+                tp_price = None
+                sl_price = None
+
+        rationale = parsed.get("rationale")
+        if not isinstance(rationale, str):
+            rationale = None
+
+        return Synthesis(
+            asset=asset,
+            direction=raw_direction,
+            confidence=confidence,
+            rationale=rationale,
+            entry_price_estimate=entry_price,
+            take_profit_price=tp_price,
+            stop_loss_price=sl_price,
+            quote_fetched_at=quote.fetched_at,
+            model=_SYNTHESIZER_MODEL,
+            raw_response=parsed,
+            latency_ms=latency_ms,
+            cost_usd=cost_usd,
+        )
+
+    async def classify_relevance(
+        self, title: str, snippet: str, text: str
+    ) -> OpenAIFilterResult | None:
+        """gpt-4o-mini relevance filter — the ADR-0013 fallback for when Qwen is
+        unavailable. Returns None on any API error (fail-closed, mirroring
+        QwenClient.filter) so the caller can decide what to do."""
+        if self._api_key is None:
+            logger.warning("openai filter fallback unavailable — no API key")
+            return None
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, object] = {
+            "model": _FILTER_MODEL,
+            "messages": [
+                {"role": "system", "content": _FILTER_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": _FILTER_USER_TEMPLATE.format(
+                        title=title,
+                        snippet=snippet or "(no snippet)",
+                        text=text[:_FILTER_TEXT_LIMIT] or "(no text)",
+                    ),
+                },
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": _FILTER_JSON_SCHEMA,
+            },
+        }
+        try:
+            resp = await self._http.post(
+                _CHAT_URL, headers=headers, json=payload, timeout=30.0
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+            usage: dict[str, int] = data.get("usage", {})
+            prompt_tokens = int(usage.get("prompt_tokens", 0))
+            completion_tokens = int(usage.get("completion_tokens", 0))
+            cost_usd = (
+                Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_MINI
+                + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_MINI
+            )
+            return OpenAIFilterResult(
+                relevant=bool(parsed["relevant"]),
+                confidence=float(parsed["confidence"]),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost_usd,
+            )
+        except Exception as exc:
+            logger.warning("openai filter fallback failed — fail-closed: %s", exc)
+            return None

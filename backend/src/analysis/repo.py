@@ -12,8 +12,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.analysis.models import LLMCall, Signal
-from src.analysis.schemas import Direction, Period, SignalDTO, TradeSignal
+from src.analysis.models import AssetSynthesis, LLMCall, NewsClassification, Signal
+from src.analysis.schemas import Direction, Period, SignalDTO, Synthesis, TradeSignal
 
 # analysis joins with news — acceptable cross-module dependency (analysis is downstream of news)
 from src.news.models import News
@@ -179,15 +179,127 @@ async def insert_signal(
             entry_offset_pct=Decimal(str(signal.entry_offset_pct)),
             take_profit_pct=Decimal(str(signal.take_profit_pct)),
             stop_loss_pct=Decimal(str(signal.stop_loss_pct)),
-            entry_price_estimate=Decimal(str(signal.entry_price_estimate)),
-            take_profit_price=Decimal(str(signal.take_profit_price)),
-            stop_loss_price=Decimal(str(signal.stop_loss_price)),
+            entry_price_estimate=(
+                Decimal(str(signal.entry_price_estimate))
+                if signal.entry_price_estimate is not None
+                else None
+            ),
+            take_profit_price=(
+                Decimal(str(signal.take_profit_price))
+                if signal.take_profit_price is not None
+                else None
+            ),
+            stop_loss_price=(
+                Decimal(str(signal.stop_loss_price))
+                if signal.stop_loss_price is not None
+                else None
+            ),
             quote_fetched_at=signal.quote_fetched_at,
             reasoning=signal.reasoning,
             clamped=signal.clamped,
             created_at=datetime.now(UTC),
         )
     )
+
+
+async def insert_classification(
+    session: AsyncSession,
+    *,
+    news_id: int,
+    asset: str | None,
+    direction: str | None,
+    confidence: Decimal | None,
+    model: str,
+    raw_response: dict[str, Any],
+    latency_ms: int,
+    cost_usd: Decimal,
+) -> None:
+    """Append a NewsClassification row.
+
+    UNIQUE(news_id) — caller must catch IntegrityError when re-running a tick.
+    Does NOT commit; commit policy is up to the orchestrator.
+    """
+    session.add(
+        NewsClassification(
+            news_id=news_id,
+            asset=asset,
+            direction=direction,
+            confidence=confidence,
+            model=model,
+            raw_response=raw_response,
+            latency_ms=latency_ms,
+            cost_usd=cost_usd,
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+async def persist_synthesis(
+    session: AsyncSession,
+    *,
+    tick_id: int,
+    synthesis: Synthesis,
+    primary_news_id: int,
+) -> int | None:
+    """Write an asset_synthesis row and (when direction != NONE) a signals row.
+
+    Returns the inserted signal_id, or None when direction is NONE. Caller is
+    responsible for committing (so a failure on one asset cleanly rolls back
+    via the orchestrator's per-asset try/except).
+
+    `primary_news_id` is the news_id stamped on the signal row — synthesized
+    signals aggregate multiple news items, so we pick the highest-confidence
+    classification's news_id as the representative link (set by the caller).
+    """
+    signal_id: int | None = None
+    if synthesis.direction in ("BUY", "SELL"):
+        signal_row = Signal(
+            news_id=primary_news_id,
+            asset=synthesis.asset,
+            direction=synthesis.direction,
+            confidence=synthesis.confidence or Decimal("0"),
+            # Pct fields are informational metadata only (ADR-0023); the
+            # synthesizer reasons in absolute prices, so we leave them at 0.
+            entry_offset_pct=Decimal("0"),
+            take_profit_pct=Decimal("0"),
+            stop_loss_pct=Decimal("0"),
+            entry_price_estimate=synthesis.entry_price_estimate,
+            take_profit_price=synthesis.take_profit_price,
+            stop_loss_price=synthesis.stop_loss_price,
+            quote_fetched_at=synthesis.quote_fetched_at,
+            reasoning=synthesis.rationale or "stage-2 synthesizer",
+            clamped=False,
+            created_at=datetime.now(UTC),
+        )
+        session.add(signal_row)
+        await session.flush()
+        signal_id = signal_row.id
+
+    session.add(
+        AssetSynthesis(
+            tick_id=tick_id,
+            asset=synthesis.asset,
+            signal_id=signal_id,
+            direction=synthesis.direction if synthesis.direction != "NONE" else None,
+            confidence=synthesis.confidence,
+            rationale=synthesis.rationale,
+            model=synthesis.model,
+            raw_response=synthesis.raw_response,
+            latency_ms=synthesis.latency_ms,
+            cost_usd=synthesis.cost_usd,
+            created_at=datetime.now(UTC),
+        )
+    )
+    return signal_id
+
+
+async def has_classification(session: AsyncSession, news_id: int) -> bool:
+    """True if `news_id` already has a NewsClassification row."""
+    stmt = select(NewsClassification.id).where(
+        NewsClassification.news_id == news_id
+    ).limit(1)
+    result = await session.execute(stmt)
+    return result.scalar() is not None
 
 
 async def today_cost_usd(session: AsyncSession) -> Decimal:

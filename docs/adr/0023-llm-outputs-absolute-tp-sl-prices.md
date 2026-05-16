@@ -1,9 +1,10 @@
 # ADR-0023: LLM outputs absolute TP/SL/entry prices, not percentages
 
-- **Status**: Accepted
+- **Status**: Accepted (call structure superseded by [ADR-0024](0024-two-stage-gpt-analysis.md); the absolute-price contract still holds)
 - **Date**: 2026-05-14
 - **Supersedes**: none
 - **Supersedes parts of**: none (extends the issue-3 signal contract)
+- **Superseded in part by**: [ADR-0024](0024-two-stage-gpt-analysis.md) — the LLM that emits absolute prices is now the stage-2 synthesizer, called once per asset per tick, not once per news.
 
 ## Context
 

@@ -1,4 +1,4 @@
-"""Integration: analysis pipeline + GET /api/signals.
+"""Integration: stage-1 classifier pipeline + GET /api/signals.
 
 Boundary: testcontainers Postgres + respx-mocked Ollama/OpenAI + ASGITransport FastAPI.
 """
@@ -17,30 +17,54 @@ import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from src.analysis.models import LLMCall
+from src.analysis.models import LLMCall, NewsClassification, Signal
 from src.analysis.repo import today_cost_usd
-from src.analysis.schemas import Direction
 from src.analysis.services import AnalysisServiceImpl
 from src.news.models import News
 from src.shared.config import get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
-from src.shared.dto.quote import Quote
 from src.web.main import create_app
 
 CASSETTES = Path(__file__).parents[1] / ".cassettes"
 QWEN_RELEVANT = json.loads((CASSETTES / "ollama_qwen_relevant.json").read_text())
 QWEN_IRRELEVANT = json.loads((CASSETTES / "ollama_qwen_irrelevant.json").read_text())
-OPENAI_SIGNAL = json.loads((CASSETTES / "openai_signal.json").read_text())
-OPENAI_NONE = json.loads((CASSETTES / "openai_none.json").read_text())
-OPENAI_CLAMPED = json.loads((CASSETTES / "openai_clamped.json").read_text())
 
 OLLAMA_URL = "http://localhost:11434"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
-# Synthetic quote passed into score_and_analyze — no real CapitalClient needed.
-_QUOTE = Quote(
-    bid=Decimal("1.0800"), ask=Decimal("1.0802"), fetched_at=datetime.now(UTC)
-)
+
+def _classifier_payload(
+    *, asset: str = "US500", direction: str = "BUY", confidence: float = 0.8
+) -> dict[str, object]:
+    """A gpt-4o-mini chat-completion body carrying a stage-1 classification."""
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps(
+                        {
+                            "asset": asset,
+                            "direction": direction,
+                            "confidence": confidence,
+                        }
+                    ),
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48},
+    }
+
+
+def _openai_filter_response(*, relevant: bool, confidence: float) -> dict[str, object]:
+    return {
+        "choices": [
+            {"message": {"content": json.dumps({"relevant": relevant, "confidence": confidence})}}
+        ],
+        "usage": {"prompt_tokens": 180, "completion_tokens": 12},
+    }
 
 
 # ── fixtures ────────────────────────────────────────────────────────────────
@@ -55,16 +79,29 @@ async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-ar
 
 @pytest_asyncio.fixture(autouse=True)
 async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
-    """Wipe all tables before AND after each test for cross-module isolation."""
+    """Wipe per-test state and seed the three tradeable epics."""
+    statements = (
+        "DELETE FROM trades",
+        "DELETE FROM trade_intents",
+        "DELETE FROM signals",
+        "DELETE FROM news_classifications",
+        "DELETE FROM llm_calls",
+        "DELETE FROM news",
+    )
     async with test_engine.begin() as conn:
-        await conn.execute(text("DELETE FROM signals"))
-        await conn.execute(text("DELETE FROM llm_calls"))
-        await conn.execute(text("DELETE FROM news"))
+        for stmt in statements:
+            await conn.execute(text(stmt))
+        await conn.execute(
+            text(
+                "INSERT INTO capital_com_epics (epic, tradeable) VALUES"
+                " ('US500', true), ('GOLD', true), ('OIL_CRUDE', true)"
+                " ON CONFLICT (epic) DO UPDATE SET tradeable = EXCLUDED.tradeable"
+            )
+        )
     yield
     async with test_engine.begin() as conn:
-        await conn.execute(text("DELETE FROM signals"))
-        await conn.execute(text("DELETE FROM llm_calls"))
-        await conn.execute(text("DELETE FROM news"))
+        for stmt in statements:
+            await conn.execute(text(stmt))
 
 
 async def _insert_news(
@@ -74,7 +111,6 @@ async def _insert_news(
     url: str = "https://example.com/fed-news",
     title: str = "Fed raises rates aggressively",
 ) -> int:
-    """Insert a news row and return its id."""
     async with engine.begin() as conn:
         result = await conn.execute(
             text(
@@ -109,34 +145,44 @@ def _make_svc(
 
 
 @respx.mock
-async def test_relevant_news_produces_buy_signal(test_engine: AsyncEngine) -> None:
-    """Qwen relevant + GPT BUY -> TradeSignal returned; llm_calls rows written."""
+async def test_relevant_news_produces_classification_only(test_engine: AsyncEngine) -> None:
+    """Qwen relevant + classifier US500 BUY -> classification row, no signal
+    (stage-2 synthesizer is the only signal producer per ADR-0024)."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_RELEVANT)
     )
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=OPENAI_SIGNAL))
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
+    )
 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+        result = await _make_svc(session, http).classify_and_persist(news)
 
     assert result is not None
-    assert result.direction == Direction.BUY
-    assert result.asset == "EURUSD"
+    assert result.asset == "US500"
+    assert result.direction == "BUY"
+    assert result.confidence == Decimal("0.8")
 
     async with AsyncSession(test_engine) as session:
         calls = list((await session.execute(select(LLMCall))).scalars())
-    assert len(calls) == 2
-    decisions = {c.decision for c in calls}
-    assert "relevant" in decisions
-    assert "signal" in decisions
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+
+    assert len(calls) == 1
+    assert calls[0].decision == "relevant"
+    assert len(classifications) == 1
+    assert classifications[0].asset == "US500"
+    assert classifications[0].direction == "BUY"
+    # ADR-0024: signals only come from stage-2 synthesizer, not classifier.
+    assert signals == []
 
 
 @respx.mock
-async def test_irrelevant_news_returns_none(test_engine: AsyncEngine) -> None:
-    """Qwen irrelevant (confidence < threshold) -> None, only one llm_calls row."""
+async def test_irrelevant_news_writes_only_filter_row(test_engine: AsyncEngine) -> None:
+    """Qwen irrelevant -> None; only the qwen llm_calls row written."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_IRRELEVANT)
@@ -145,148 +191,196 @@ async def test_irrelevant_news_returns_none(test_engine: AsyncEngine) -> None:
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+        result = await _make_svc(session, http).classify_and_persist(news)
+
+    assert result is None
+
+    async with AsyncSession(test_engine) as session:
+        calls = list((await session.execute(select(LLMCall))).scalars())
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+
+    assert len(calls) == 1
+    assert calls[0].decision == "irrelevant"
+    assert classifications == []
+    assert signals == []
+
+
+@respx.mock
+async def test_qwen_down_falls_back_to_openai_filter(test_engine: AsyncEngine) -> None:
+    """Qwen down -> gpt-4o-mini fallback irrelevant verdict -> single fallback row."""
+    news_id = await _insert_news(test_engine)
+    respx.post(f"{OLLAMA_URL}/api/generate").mock(
+        return_value=httpx.Response(500, text="Internal Server Error")
+    )
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, json=_openai_filter_response(relevant=False, confidence=0.2)
+        )
+    )
+
+    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
+        news = await session.get(News, news_id)
+        assert news is not None
+        result = await _make_svc(session, http).classify_and_persist(news)
 
     assert result is None
 
     async with AsyncSession(test_engine) as session:
         calls = list((await session.execute(select(LLMCall))).scalars())
     assert len(calls) == 1
+    assert calls[0].model == "gpt-4o-mini"
     assert calls[0].decision == "irrelevant"
 
 
 @respx.mock
-async def test_qwen_down_fail_closed(test_engine: AsyncEngine) -> None:
-    """Qwen HTTP 500 -> fail-closed: None returned, qwen_down_fail_closed row written."""
+async def test_filter_both_down_fail_closed(test_engine: AsyncEngine) -> None:
+    """Both filter tiers down -> fail-closed: None, filter_down_fail_closed row."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
+        return_value=httpx.Response(500, text="Internal Server Error")
+    )
+    respx.post(OPENAI_CHAT_URL).mock(
         return_value=httpx.Response(500, text="Internal Server Error")
     )
 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+        result = await _make_svc(session, http).classify_and_persist(news)
 
     assert result is None
 
     async with AsyncSession(test_engine) as session:
         calls = list((await session.execute(select(LLMCall))).scalars())
     assert len(calls) == 1
-    assert calls[0].decision == "qwen_down_fail_closed"
+    assert calls[0].decision == "filter_down_fail_closed"
 
 
 @respx.mock
-async def test_budget_exceeded_skips_gpt(test_engine: AsyncEngine) -> None:
-    """When daily cost >= budget, GPT call is skipped; budget_exceeded row written."""
-    # Seed an existing GPT cost row for today so budget is already exceeded
-    existing_id = await _insert_news(test_engine, url_hash="a" * 64)
-    async with AsyncSession(test_engine) as session:
-        session.add(
-            LLMCall(
-                news_id=existing_id,
-                model="gpt-4o",
-                decision="signal",
-                cost_usd=Decimal("5.0"),
-                created_at=datetime.now(UTC),
-            )
-        )
-        await session.commit()
-
-    # Insert a fresh (unanalyzed) news with different url_hash
-    unanalyzed_id = await _insert_news(
-        test_engine,
-        url_hash="b" * 64,
-        url="https://example.com/budget-test",
-        title="Budget test article",
-    )
-    # Qwen will say relevant; GPT should be blocked by budget
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, unanalyzed_id)
-        assert news is not None
-        svc = _make_svc(session, http, daily_budget_usd=Decimal("1.0"))
-        result = await svc.score_and_analyze(news, _QUOTE)
-
-    assert result is None
-
-    async with AsyncSession(test_engine) as session:
-        new_calls = list(
-            (
-                await session.execute(
-                    select(LLMCall).where(LLMCall.news_id == unanalyzed_id)
-                )
-            ).scalars()
-        )
-    assert len(new_calls) == 2  # Qwen relevant + budget_exceeded
-    decisions = {c.decision for c in new_calls}
-    assert "budget_exceeded" in decisions
-
-
-@respx.mock
-async def test_out_of_range_values_are_clamped(test_engine: AsyncEngine) -> None:
-    """GPT returns out-of-range values -> signal returned with clamped=True."""
+async def test_classifier_none_writes_classification_no_signal(test_engine: AsyncEngine) -> None:
+    """Classifier returns asset=NONE -> classification row (asset NULL); no signal."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_RELEVANT)
     )
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=OPENAI_CLAMPED))
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=_classifier_payload(asset="NONE", direction="NONE", confidence=0.0),
+        )
+    )
 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+        result = await _make_svc(session, http).classify_and_persist(news)
 
     assert result is not None
-    assert result.clamped is True
-    assert result.confidence <= 1.0
-    assert result.take_profit_pct <= 10.0
-    assert result.stop_loss_pct >= 0.1
+    assert result.asset is None
+    assert result.direction is None
+
+    async with AsyncSession(test_engine) as session:
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+
+    assert len(classifications) == 1
+    assert classifications[0].asset is None
+    assert signals == []
 
 
 @respx.mock
-async def test_gpt_none_direction_returns_none(test_engine: AsyncEngine) -> None:
-    """GPT returns direction=NONE -> score_and_analyze returns None (no signal)."""
+async def test_classifier_hallucinated_asset_collapses_to_none(test_engine: AsyncEngine) -> None:
+    """Out-of-set asset (e.g. USDJPY) is rejected as a hallucination -> asset=None."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_RELEVANT)
     )
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=OPENAI_NONE))
+    # The strict JSON schema in the adapter constrains the model in production,
+    # but the test mock bypasses schema enforcement — this still exercises the
+    # adapter-side guard against unexpected values.
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, json=_classifier_payload(asset="USDJPY", direction="BUY", confidence=0.9)
+        )
+    )
 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+        result = await _make_svc(session, http).classify_and_persist(news)
 
-    assert result is None
+    assert result is not None
+    assert result.asset is None
 
     async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
-    assert len(calls) == 2
-    assert any(c.decision == "none" for c in calls)
+        classifications = list(
+            (await session.execute(select(NewsClassification))).scalars()
+        )
+        signals = list((await session.execute(select(Signal))).scalars())
+    # Hallucinated asset is dropped: classification asset is NULL, no signal.
+    assert len(classifications) == 1
+    assert classifications[0].asset is None
+    assert signals == []
 
 
 @respx.mock
-async def test_idempotency_skips_already_analyzed(test_engine: AsyncEngine) -> None:
-    """Calling score_and_analyze twice on the same news returns None on second call."""
+async def test_per_asset_classification_for_gold(test_engine: AsyncEngine) -> None:
+    """GOLD verdict lands in news_classifications with asset='GOLD' — proves
+    per-asset routing at the classifier stage (no signal yet — ADR-0024)."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_RELEVANT)
     )
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=OPENAI_SIGNAL))
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(
+            200, json=_classifier_payload(asset="GOLD", direction="SELL", confidence=0.7)
+        )
+    )
+
+    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
+        news = await session.get(News, news_id)
+        assert news is not None
+        await _make_svc(session, http).classify_and_persist(news)
+
+    async with AsyncSession(test_engine) as session:
+        classifications = list(
+            (await session.execute(select(NewsClassification))).scalars()
+        )
+        signals = list((await session.execute(select(Signal))).scalars())
+    assert len(classifications) == 1
+    assert classifications[0].asset == "GOLD"
+    assert classifications[0].direction == "SELL"
+    assert signals == []
+
+
+@respx.mock
+async def test_idempotency_skips_already_classified(test_engine: AsyncEngine) -> None:
+    """A second call on the same news returns None — UNIQUE(news_id) holds."""
+    news_id = await _insert_news(test_engine)
+    respx.post(f"{OLLAMA_URL}/api/generate").mock(
+        return_value=httpx.Response(200, json=QWEN_RELEVANT)
+    )
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
+    )
 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
         svc = _make_svc(session, http)
-        first = await svc.score_and_analyze(news, _QUOTE)
-        second = await svc.score_and_analyze(news, _QUOTE)
+        first = await svc.classify_and_persist(news)
+        second = await svc.classify_and_persist(news)
 
     assert first is not None
-    assert second is None  # idempotency: already has llm_calls row
+    assert second is None
+
+    async with AsyncSession(test_engine) as session:
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+    assert len(classifications) == 1
+    # ADR-0024: classifier no longer writes signals.
+    assert signals == []
 
 
 async def test_today_cost_usd_excludes_yesterday(test_engine: AsyncEngine) -> None:
@@ -321,13 +415,6 @@ async def test_today_cost_usd_excludes_yesterday(test_engine: AsyncEngine) -> No
 
 
 class _RecordCapture(logging.Handler):
-    """Collects LogRecords emitted by a specific logger during a test.
-
-    Used instead of pytest's `caplog`, whose handler is duplicated under
-    pytest-asyncio so `caplog.records` can read the wrong handler and come
-    back empty even when logs were emitted.
-    """
-
     def __init__(self) -> None:
         super().__init__(level=logging.INFO)
         self.records: list[logging.LogRecord] = []
@@ -340,13 +427,15 @@ class _RecordCapture(logging.Handler):
 async def test_capture_path_persists_qwen_confidence_and_raw_response(
     test_engine: AsyncEngine,
 ) -> None:
-    """Qwen rows get non-null qwen_confidence + raw_response; GPT rows get NULL
-    qwen_confidence + the literal signal JSON. Happy-path INFO logs are emitted."""
+    """Qwen rows: qwen_confidence + raw_response populated. Classification row:
+    raw_response carries the verdict. Happy-path INFO logs are emitted."""
     news_id = await _insert_news(test_engine)
     respx.post(f"{OLLAMA_URL}/api/generate").mock(
         return_value=httpx.Response(200, json=QWEN_RELEVANT)
     )
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=OPENAI_SIGNAL))
+    respx.post(OPENAI_CHAT_URL).mock(
+        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
+    )
 
     svc_logger = logging.getLogger("src.analysis.services")
     capture = _RecordCapture()
@@ -357,29 +446,25 @@ async def test_capture_path_persists_qwen_confidence_and_raw_response(
         async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
             news = await session.get(News, news_id)
             assert news is not None
-            await _make_svc(session, http).score_and_analyze(news, _QUOTE)
+            await _make_svc(session, http).classify_and_persist(news)
     finally:
         svc_logger.removeHandler(capture)
         svc_logger.setLevel(original_level)
 
     async with AsyncSession(test_engine) as session:
         calls = list((await session.execute(select(LLMCall))).scalars())
-    by_decision = {c.decision: c for c in calls}
-
-    qwen_row = by_decision["relevant"]
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+    qwen_row = next(c for c in calls if c.decision == "relevant")
     assert qwen_row.qwen_confidence == Decimal("0.85")
     assert qwen_row.raw_response == {"relevant": True, "confidence": 0.85}
 
-    gpt_row = by_decision["signal"]
-    assert gpt_row.qwen_confidence is None
-    assert gpt_row.raw_response is not None
-    assert gpt_row.raw_response["asset"] == "EURUSD"
-    assert gpt_row.raw_response["direction"] == "BUY"
-    assert gpt_row.raw_response["confidence"] == 0.82
+    assert len(classifications) == 1
+    assert classifications[0].raw_response["asset"] == "US500"
+    assert classifications[0].raw_response["direction"] == "BUY"
 
     info_messages = [r.getMessage() for r in capture.records if r.levelno == logging.INFO]
     assert any("qwen filter" in m for m in info_messages)
-    assert any("gpt analysis" in m for m in info_messages)
+    assert any("classify_news" in m for m in info_messages)
 
 
 async def test_get_signals_endpoint_returns_list(database_url: str) -> None:

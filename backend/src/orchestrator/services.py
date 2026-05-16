@@ -16,16 +16,23 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.analysis.api import (
     AnalysisService,
+    ClassifiedNewsItem,
     analysis_service_cm,
     filter_unanalyzed_news_ids,
-    save_signal,
 )
 from src.execution.api import execution_service_cm
 from src.news.api import News, fetch_and_store_capi, list_recent_news
-from src.orchestrator import progress
+from src.orchestrator import progress, repo
 from src.portfolio.api import portfolio_service_cm
+from src.prices.api import get_history as prices_get_history
+from src.prices.api import rsi as prices_rsi
+from src.prices.api import sma as prices_sma
 from src.risk.api import risk_service_cm
-from src.shared.clients.capital_com import CapitalClient
+from src.shared.clients.capital_com import (
+    CapitalAuthError,
+    CapitalClient,
+    CapitalTransportError,
+)
 from src.shared.config import Settings, get_settings
 from src.shared.db.session import get_engine
 
@@ -37,15 +44,20 @@ _SIGNAL_BATCH_LIMIT = 50
 # Phase 2 processes every unanalyzed news item — no cap. This ceiling only bounds
 # how far back into the `news` table a single tick looks for candidates.
 _RECENT_NEWS_CEILING = 1000
-# Slice #1 trades a single asset (S&P 500). 4c moves this into execution.asset_mapping.
-_SPY_EPIC = ["US500", "GOLD", "OIL_CRUDE"]
+# Stage-2 synthesizer market-data window per asset.
+_SYNTH_BAR_RESOLUTION = "HOUR"
+_SYNTH_BAR_LIMIT = 24
+_SYNTH_RSI_PERIOD = 14
+_SYNTH_SMA_PERIOD = 20
 
 
 async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
     """Fetch news, then run LLM analysis on unprocessed articles.
 
-    Safe to call concurrently — only1 one process proceeds past the advisory lock.
-    Updates `orchestrator.progress` so the dashboard can render a live bar.
+    Safe to call concurrently — only one process proceeds past the advisory lock.
+    Each successful acquisition writes one `orchestrator_runs` row (running ->
+    completed/failed). Updates `orchestrator.progress` so the dashboard can
+    render a live bar.
     """
     _engine = engine or get_engine()
     settings = get_settings()
@@ -60,11 +72,14 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
             return
 
         progress.start()
+        tick_id: int | None = None
         try:
             async with (
                 AsyncSession(_engine, expire_on_commit=False) as session,
                 httpx.AsyncClient() as http,
             ):
+                tick_id = await repo.create_run(session)
+
                 # Phase 1: news ingestion. Failure here must not block phase 2 —
                 # we still want to analyse whatever's already in the news table.
                 progress.set_phase("fetching_news")
@@ -73,9 +88,6 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                 except Exception:
                     logger.exception("phase1_news_fetch_failed -- continuing to analysis")
 
-                # Phases 2 & 3 both need a Capital.com session — Phase 2 for the
-                # quote in the LLM prompt (ADR-0023), Phase 3 to place orders.
-                # Without broker creds, both are skipped.
                 # Phase 2 processes every news item still lacking an LLM call —
                 # `news` lists candidates, `analysis` filters out the analyzed
                 # ones (cross-module join composed here, not in SQL — ADR-0003).
@@ -87,35 +99,51 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                 )
                 unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
                 progress.set_phase("analyzing")
-                # Per-epic loop is retained — `total` counts every iteration.
-                progress.set_total(len(_SPY_EPIC) * len(unanalyzed))
+                progress.set_total(len(unanalyzed))
 
-                if settings.capital_com_api_key is None:
-                    logger.info("phase2_skipped_no_capital_creds")
-                    logger.info("phase3_skipped_no_capital_creds")
-                else:
-                    async with (
-                        CapitalClient.create(settings) as capital_client,
-                        analysis_service_cm(
-                            session,
-                            http,
-                            ollama_url=settings.ollama_url,
-                            qwen_model=settings.qwen_model,
-                            qwen_threshold=settings.qwen_relevance_threshold,
-                            daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
-                            openai_api_key=settings.openai_api_key,
-                        ) as analysis_svc,
-                    ):
-                        await _run_phase2(
-                            session, capital_client, analysis_svc, unanalyzed
-                        )
-                        # Phase 3: risk -> execution over every unprocessed signal.
-                        await _run_phase3(
-                            session, capital_client, analysis_svc, settings
-                        )
+                async with analysis_service_cm(
+                    session,
+                    http,
+                    ollama_url=settings.ollama_url,
+                    qwen_model=settings.qwen_model,
+                    qwen_threshold=settings.qwen_relevance_threshold,
+                    daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
+                    openai_api_key=settings.openai_api_key,
+                ) as analysis_svc:
+                    classifications_by_asset = await _run_phase2(
+                        analysis_svc, unanalyzed, tick_id
+                    )
+
+                    # Synth (stage 2) and Phase 3 both need the broker session —
+                    # synth needs the live quote, Phase 3 needs sizing/orders.
+                    # Skip both cleanly when creds are absent.
+                    if settings.capital_com_api_key is None:
+                        logger.info("synth_and_phase3_skipped_no_capital_creds")
+                    else:
+                        async with CapitalClient.create(settings) as capital_client:
+                            await _run_phase2_synth(
+                                session,
+                                capital_client,
+                                analysis_svc,
+                                tick_id,
+                                classifications_by_asset,
+                            )
+                            await _run_phase3(
+                                session, capital_client, analysis_svc, settings
+                            )
+
+                await repo.mark_completed(session, tick_id)
             progress.finish()
         except Exception as exc:
             progress.fail(str(exc))
+            if tick_id is not None:
+                # Use a fresh session so a poisoned transaction doesn't block
+                # the failure stamp.
+                async with AsyncSession(_engine, expire_on_commit=False) as fs:
+                    try:
+                        await repo.mark_failed(fs, tick_id, str(exc))
+                    except Exception:
+                        logger.exception("orchestrator_run_mark_failed_failed")
             raise
         finally:
             await lock_conn.execute(
@@ -124,45 +152,134 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
 
 
 async def _run_phase2(
+    analysis_svc: AnalysisService,
+    unanalyzed: list[News],
+    tick_id: int,
+) -> dict[str, list[ClassifiedNewsItem]]:
+    """Phase 2: stage-1 classification per news item.
+
+    Each item runs through `analysis_svc.classify_and_persist`, which writes a
+    `news_classifications` row. Stage-2 synthesizer (called below) consumes the
+    per-asset groups produced here — signals are no longer written here
+    (ADR-0024).
+
+    Returns the in-memory `{asset: [ClassifiedNewsItem, ...]}` map for stage 2.
+    """
+    classifications_by_asset: dict[str, list[ClassifiedNewsItem]] = {}
+    for news_item in unanalyzed:
+        progress.set_current(news_item.id, news_item.title, news_item.snippet)
+        item_asset: str | None = None
+        item_result = "irrelevant"
+        try:
+            classification = await analysis_svc.classify_and_persist(
+                news_item, tick_id
+            )
+            if (
+                classification is not None
+                and classification.asset is not None
+                and classification.direction is not None
+                and classification.confidence is not None
+            ):
+                item_asset = classification.asset
+                item_result = (
+                    f"{classification.direction} {float(classification.confidence):.2f}"
+                )
+                classifications_by_asset.setdefault(
+                    classification.asset, []
+                ).append(
+                    ClassifiedNewsItem(
+                        news_id=news_item.id,
+                        title=news_item.title,
+                        snippet=news_item.snippet,
+                        direction=classification.direction,
+                        confidence=classification.confidence,
+                    )
+                )
+        except Exception:
+            logger.exception(
+                "analysis failed for news_id=%d - skipping", news_item.id
+            )
+            item_result = "error"
+        finally:
+            progress.finish_item(item_result, asset=item_asset)
+            progress.increment()
+    return classifications_by_asset
+
+
+async def _run_phase2_synth(
     session: AsyncSession,
     capital_client: CapitalClient,
     analysis_svc: AnalysisService,
-    unanalyzed: list[News],
+    tick_id: int,
+    classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
 ) -> None:
-    """Phase 2: analysis fan-out — the LLM gets a fresh quote so it can emit
-    absolute TP/SL prices (ADR-0023).
+    """Stage-2 fan-out: one synthesizer call per asset with classified news.
 
-    Each news item is analysed once, on the first epic that reaches it; later
-    epics only advance the progress bar (`total` counts every iteration). `seen`
-    keeps the live feed to one entry per genuinely-processed item.
+    Per-asset try/except — one asset's failure (quote fetch, history, LLM) must
+    not block the others (ADR-0024). A failure rolls back the shared session so
+    subsequent assets aren't poisoned by a pending transaction.
     """
-    seen: set[int] = set()
-    for epic in _SPY_EPIC:
-        quote = await capital_client.get_quote(epic)
-        for news_item in unanalyzed:
-            if news_item.id in seen:
-                progress.increment()
-                continue
-            seen.add(news_item.id)
-            progress.set_current(news_item.id, news_item.title, news_item.snippet)
-            signal_created = False
-            item_result = "irrelevant"
+    progress.set_phase("synthesizing")
+    for asset, items in classifications_by_asset.items():
+        if not items:
+            continue
+        try:
+            # Asset codes equal Capital.com epics for the three tradeable
+            # instruments (see execution.asset_mapping).
+            epic = asset
             try:
-                signal = await analysis_svc.score_and_analyze(news_item, quote)
-                if signal is not None:
-                    await save_signal(session, news_item.id, signal)
-                    signal_created = True
-                    item_result = (
-                        f"{signal.direction.value} {signal.confidence:.2f}"
-                    )
-            except Exception:
+                quote = await capital_client.get_quote(epic)
+            except (CapitalAuthError, CapitalTransportError):
                 logger.exception(
-                    "analysis failed for news_id=%d - skipping", news_item.id
+                    "phase2_synth_quote_failed",
+                    extra={
+                        "event_class": "critical_alert",
+                        "component": "orchestrator",
+                        "asset": asset,
+                        "tick_id": tick_id,
+                    },
                 )
-                item_result = "error"
-            finally:
-                progress.finish_item(item_result)
-                progress.increment(signal_created=signal_created)
+                continue
+            bars = await prices_get_history(
+                session,
+                epic,
+                resolution=_SYNTH_BAR_RESOLUTION,
+                limit=_SYNTH_BAR_LIMIT,
+            )
+            closes = [bar.close for bar in bars]
+            rsi_val = (
+                prices_rsi(closes, _SYNTH_RSI_PERIOD)
+                if len(closes) > _SYNTH_RSI_PERIOD
+                else None
+            )
+            sma_val = (
+                prices_sma(closes, _SYNTH_SMA_PERIOD)
+                if len(closes) >= _SYNTH_SMA_PERIOD
+                else None
+            )
+            synthesis = await analysis_svc.synthesize_for_asset(
+                tick_id=tick_id,
+                asset=asset,
+                classified_items=items,
+                quote=quote,
+                bars=bars,
+                rsi=rsi_val,
+                sma=sma_val,
+            )
+            if synthesis is not None and synthesis.direction in ("BUY", "SELL"):
+                conf = float(synthesis.confidence or 0)
+                progress.record_synth_signal(asset, synthesis.direction, conf)
+        except Exception:
+            logger.exception(
+                "phase2_synth_failed",
+                extra={
+                    "event_class": "critical_alert",
+                    "component": "orchestrator",
+                    "asset": asset,
+                    "tick_id": tick_id,
+                },
+            )
+            await session.rollback()
 
 
 async def _run_phase3(
@@ -211,3 +328,6 @@ async def _run_phase3(
                         "signal_id": signal.id,
                     },
                 )
+                # Reset the shared session so the next signal isn't poisoned by
+                # a PendingRollbackError from this signal's failed flush.
+                await session.rollback()

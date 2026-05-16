@@ -11,7 +11,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-Phase = Literal["idle", "fetching_news", "analyzing", "done", "failed"]
+Phase = Literal[
+    "idle", "fetching_news", "analyzing", "synthesizing", "done", "failed"
+]
 
 # Feed snippets are a glanceable UI affordance, not the full article — cap them.
 _SNIPPET_MAX = 280
@@ -24,12 +26,30 @@ _FEED_MAX = 1000
 class FeedItem:
     """One news item moving through Phase 2 analysis. `result` is None while the
     item is in flight, then the signal verdict (e.g. ``"BUY 0.80"``) or a
-    rejection label (``"irrelevant"`` / ``"error"``) once analysis finishes."""
+    rejection label (``"irrelevant"`` / ``"error"``) once analysis finishes.
+
+    `asset` is the stage-1 classifier's pick (US500/GOLD/OIL_CRUDE) once
+    classification finishes; None while in flight or when the news is
+    irrelevant/uncategorized."""
 
     news_id: int
     title: str
     snippet: str
     result: str | None = None
+    asset: str | None = None
+
+
+@dataclass
+class SynthSignal:
+    """One stage-2 synthesizer verdict displayed in the per-tick footer.
+
+    Only BUY/SELL entries land here — NONE verdicts are silently dropped so the
+    footer is a glanceable summary of what the tick actually trades on.
+    """
+
+    asset: str
+    direction: str
+    confidence: float
 
 
 @dataclass
@@ -44,6 +64,7 @@ class ProgressState:
     signals_created: int = 0
     current: FeedItem | None = None
     feed: list[FeedItem] = field(default_factory=list)
+    synth_signals: list[SynthSignal] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -80,6 +101,18 @@ def increment(*, signal_created: bool = False) -> None:
         _STATE.signals_created += 1
 
 
+def record_synth_signal(asset: str, direction: str, confidence: float) -> None:
+    """Append one stage-2 verdict and bump the signals_created counter.
+
+    The synthesizer is the true source of signals (ADR-0024) — Phase 2's
+    classifier no longer increments this. NONE verdicts should not be recorded.
+    """
+    _STATE.synth_signals.append(
+        SynthSignal(asset=asset, direction=direction, confidence=confidence)
+    )
+    _STATE.signals_created += 1
+
+
 def set_current(news_id: int, title: str, snippet: str) -> None:
     """Mark the news item analysis is working on right now (result not yet known)."""
     _STATE.current = FeedItem(
@@ -89,7 +122,7 @@ def set_current(news_id: int, title: str, snippet: str) -> None:
     )
 
 
-def finish_item(result: str) -> None:
+def finish_item(result: str, *, asset: str | None = None) -> None:
     """Stamp the current item with its verdict and push it onto the feed.
 
     No-op if there is no current item — a defensive guard so callers don't have
@@ -98,6 +131,7 @@ def finish_item(result: str) -> None:
     if _STATE.current is None:
         return
     _STATE.current.result = result
+    _STATE.current.asset = asset
     _STATE.feed.insert(0, _STATE.current)
     del _STATE.feed[_FEED_MAX:]
     _STATE.current = None

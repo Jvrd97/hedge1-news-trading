@@ -23,20 +23,44 @@ from src.analysis.repo import (
     list_recent_signals_with_news,
     period_stats,
 )
-from src.analysis.schemas import Direction, Period, SignalDTO, TradeSignal
+from src.analysis.schemas import (
+    CLASSIFIER_ASSETS,
+    Classification,
+    ClassifiedNewsItem,
+    Direction,
+    Period,
+    SignalDTO,
+    Synthesis,
+    TradeSignal,
+)
 from src.analysis.services import AnalysisServiceImpl
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.news.models import News
+    from src.prices.schemas import Candle
     from src.shared.dto.quote import Quote
 
 
 class AnalysisService(Protocol):
-    async def score_and_analyze(
-        self, news: News, quote: Quote
-    ) -> TradeSignal | None: ...
+    async def classify_and_persist(
+        self, news: News, tick_id: int | None = None
+    ) -> Classification | None: ...
+
+    async def synthesize_for_asset(
+        self,
+        *,
+        tick_id: int,
+        asset: str,
+        classified_items: list[ClassifiedNewsItem],
+        quote: Quote,
+        bars: list[Candle],
+        rsi: Decimal | None,
+        sma: Decimal | None,
+    ) -> Synthesis | None: ...
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
@@ -94,22 +118,30 @@ async def filter_unanalyzed_news_ids(
     Cross-module composition entry point (ADR-0003): the orchestrator owns the
     `news` ↔ `analysis` join in Python rather than crossing table boundaries —
     `news` lists candidates, `analysis` (which owns `llm_calls`) filters them.
+
+    "Analyzed" is keyed on the stage-0 filter row (`llm_calls`): an irrelevant
+    news still counts as analyzed and is not re-classified on the next tick.
     """
     analyzed = await list_analyzed_news_ids(session, news_ids)
     return set(news_ids) - analyzed
 
 
 __all__ = [
+    "CLASSIFIER_ASSETS",
     "AnalysisService",
+    "Classification",
+    "ClassifiedNewsItem",
     "Direction",
     "LLMCallWithNews",
     "Period",
     "PeriodStats",
     "SignalDTO",
     "SignalWithNews",
+    "Synthesis",
     "TradeSignal",
     "analysis_service_cm",
     "filter_unanalyzed_news_ids",
+    "list_analyzed_news_ids",
     "list_calls_by_period",
     "list_recent_analysis",
     "period_stats",
