@@ -474,14 +474,40 @@ type Drilldown =
 
 export function PipelineProgress({ progress }: PipelineProgressProps) {
   const { phase, done, total, running, error, signals_created } = progress;
-  const current = progress.current ?? null;
+  // Parallel wave (slice 2): `current` is no longer set by the backend
+  // during the analyzing phase — counters from `wave1` are the live signal.
   const feed = progress.feed ?? [];
   const synthSignals = progress.synth_signals ?? [];
+  const wave1 = progress.wave1;
 
   // Default to "synth" once the synth phase has produced anything, else
   // "filter" so the user lands on the most informative view.
   const [stage, setStage] = useState<StageId>("filter");
   const [drill, setDrill] = useState<Drilldown | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    const stored = localStorage.getItem("pipeline:collapsedCols");
+    if (!stored) return new Set();
+    try {
+      return new Set(JSON.parse(stored) as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(
+      "pipeline:collapsedCols",
+      JSON.stringify([...collapsed]),
+    );
+  }, [collapsed]);
+
+  const toggleCol = (id: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   useEffect(() => {
     if (synthSignals.length > 0) setStage("synth");
@@ -497,9 +523,9 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
         ? "bg-emerald-500"
         : "bg-primary";
 
-  // Filter view: include the in-flight `current` item too so the active news
-  // is visible while it's being processed.
-  const allItems = current ? [current, ...feed] : feed;
+  // Filter view: parallel wave drops the per-item `current` slot, so feed
+  // is the full source of truth.
+  const allItems = feed;
   const assetColumns = buildAssetColumns(progress.classifier_assets);
   const filterBuckets = bucketFilterItems(
     allItems,
@@ -514,7 +540,11 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
       <div className="flex items-center justify-between text-sm">
         <span className="font-medium">{PHASE_LABEL[phase]}</span>
         <span className="font-mono text-muted-foreground">
-          {phase === "analyzing" ? `${done}/${total}` : ""}
+          {phase === "analyzing" && wave1
+            ? `${wave1.completed}/${total} ok${wave1.failed > 0 ? `, ${wave1.failed} failed` : ""}${wave1.in_flight > 0 ? `, ${wave1.in_flight} in flight` : ""}`
+            : phase === "analyzing"
+              ? `${done}/${total}`
+              : ""}
           {signals_created > 0 ? `  ·  ${signals_created} signals` : ""}
         </span>
       </div>
@@ -563,44 +593,58 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
           gridTemplateColumns: `repeat(auto-fit, minmax(180px, 1fr))`,
         }}
       >
-        {assetColumns.map((col) => (
-          <div key={col.id} className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-muted-foreground">
-              <span>{col.label}</span>
-              {stage === "filter" ? (
-                <span className="font-mono">
-                  {filterBuckets[col.id]?.length ?? 0}
+        {assetColumns.map((col) => {
+          const isCollapsed = collapsed.has(col.id);
+          const filterCount = filterBuckets[col.id]?.length ?? 0;
+          const synthCount =
+            stage === "synth" && col.id !== "OTHER" && synthByAsset[col.id] ? 1 : 0;
+          const headerCount = stage === "filter" ? filterCount : synthCount;
+          return (
+            <div key={col.id} className="space-y-2">
+              <button
+                type="button"
+                onClick={() => toggleCol(col.id)}
+                title={isCollapsed ? "Expand" : "Collapse"}
+                aria-expanded={!isCollapsed}
+                className="flex w-full items-center justify-between text-[11px] uppercase tracking-wide text-muted-foreground hover:text-foreground"
+              >
+                <span className="flex items-center gap-1">
+                  <span className="inline-block w-3 text-center">
+                    {isCollapsed ? "▸" : "▾"}
+                  </span>
+                  {col.label}
                 </span>
-              ) : null}
-            </div>
-            {stage === "filter" ? (
-              (filterBuckets[col.id]?.length ?? 0) > 0 ? (
-                <div className="space-y-1.5">
-                  {(filterBuckets[col.id] ?? []).map((item) => (
-                    <FilterCard
-                      key={item.news_id}
-                      item={item}
-                      onClick={() => setDrill({ kind: "filter", item })}
-                    />
-                  ))}
-                </div>
+                <span className="font-mono">{headerCount}</span>
+              </button>
+              {isCollapsed ? null : stage === "filter" ? (
+                filterCount > 0 ? (
+                  <div className="space-y-1.5">
+                    {(filterBuckets[col.id] ?? []).map((item) => (
+                      <FilterCard
+                        key={item.news_id}
+                        item={item}
+                        onClick={() => setDrill({ kind: "filter", item })}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyCard label="—" />
+                )
+              ) : col.id === "OTHER" ? (
+                <EmptyCard label="(synth picks one asset)" />
+              ) : synthByAsset[col.id] ? (
+                <SynthCard
+                  signal={synthByAsset[col.id]!}
+                  onClick={() =>
+                    setDrill({ kind: "synth", signal: synthByAsset[col.id]! })
+                  }
+                />
               ) : (
-                <EmptyCard label="—" />
-              )
-            ) : col.id === "OTHER" ? (
-              <EmptyCard label="(synth picks one asset)" />
-            ) : synthByAsset[col.id] ? (
-              <SynthCard
-                signal={synthByAsset[col.id]!}
-                onClick={() =>
-                  setDrill({ kind: "synth", signal: synthByAsset[col.id]! })
-                }
-              />
-            ) : (
-              <EmptyCard label="— none —" />
-            )}
-          </div>
-        ))}
+                <EmptyCard label="— none —" />
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {drill?.kind === "filter" ? (

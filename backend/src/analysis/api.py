@@ -6,7 +6,7 @@ analysis.services, or analysis.adapters directly.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
@@ -75,6 +75,15 @@ class AnalysisService(Protocol):
     async def classify_and_persist(
         self, news: News, tick_id: int | None = None
     ) -> Outcome: ...
+
+    async def run_filter_and_classify_wave(
+        self,
+        unanalyzed: list[News],
+        tick_id: int,
+        *,
+        on_start: Callable[[News], None] | None = None,
+        on_complete: Callable[[News, Outcome], None] | None = None,
+    ) -> dict[str, list[ClassifiedNewsItem]]: ...
 
     async def synthesize_for_asset(
         self,

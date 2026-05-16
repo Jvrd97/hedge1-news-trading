@@ -1,4 +1,10 @@
-"""Unit: orchestrator.progress live feed — current item + finished-item ring buffer."""
+"""Unit: orchestrator.progress live feed — wave-1 counters + finished-item
+ring buffer.
+
+Slice 2 of analysis-async-parallelization replaced the per-item
+`set_current`/`finish_item` protocol with `wave1_start_item` +
+`wave1_record_item`. These tests pin the new shape.
+"""
 
 from __future__ import annotations
 
@@ -6,37 +12,41 @@ from src.orchestrator import progress
 from src.orchestrator.progress import _FEED_MAX
 
 
-def test_start_resets_feed_and_current() -> None:
+def test_start_resets_feed_and_wave1_counters() -> None:
     progress.start()
-    progress.set_current(1, "title", "snippet")
-    progress.finish_item("BUY 0.80")
+    progress.wave1_start_item()
+    progress.wave1_record_item(1, "title", "snippet", "BUY 0.80")
 
     progress.start()
 
     snap = progress.snapshot()
     assert snap["current"] is None
     assert snap["feed"] == []
+    assert snap["wave1"] == {
+        "started": 0,
+        "completed": 0,
+        "failed": 0,
+        "in_flight": 0,
+    }
 
 
-def test_set_current_exposes_in_progress_item_with_no_result() -> None:
+def test_wave1_start_increments_started_and_in_flight() -> None:
     progress.start()
-    progress.set_current(42, "Oil rallies", "Crude jumped 3% on supply fears")
+    progress.wave1_start_item()
+    progress.wave1_start_item()
 
-    current = progress.snapshot()["current"]
-    # Drill-down fields default to None until `finish_item` stamps them.
-    assert current["news_id"] == 42
-    assert current["title"] == "Oil rallies"
-    assert current["snippet"] == "Crude jumped 3% on supply fears"
-    assert current["result"] is None
-    assert current["asset"] is None
-    assert current["filter_decision"] is None
-    assert current["classifier_direction"] is None
+    snap = progress.snapshot()
+    assert snap["wave1"]["started"] == 2
+    assert snap["wave1"]["in_flight"] == 2
 
 
-def test_finish_item_moves_current_into_feed_with_result() -> None:
+def test_wave1_record_item_appends_to_feed_with_drill_down() -> None:
     progress.start()
-    progress.set_current(7, "Gold dips", "Spot gold fell on a stronger dollar")
-    progress.finish_item(
+    progress.wave1_start_item()
+    progress.wave1_record_item(
+        7,
+        "Gold dips",
+        "Spot gold fell on a stronger dollar",
         "SELL 0.61",
         asset="GOLD",
         filter_decision="relevant",
@@ -59,13 +69,28 @@ def test_finish_item_moves_current_into_feed_with_result() -> None:
     assert entry["filter_confidence"] == 0.82
     assert entry["classifier_direction"] == "SELL"
     assert entry["classifier_confidence"] == 0.61
+    assert snap["wave1"]["completed"] == 1
+    assert snap["wave1"]["failed"] == 0
+    assert snap["wave1"]["in_flight"] == 0
+
+
+def test_wave1_record_item_failed_bumps_failed_counter() -> None:
+    progress.start()
+    progress.wave1_start_item()
+    progress.wave1_record_item(
+        9, "X", "Y", "error", failed=True
+    )
+
+    snap = progress.snapshot()
+    assert snap["wave1"]["completed"] == 0
+    assert snap["wave1"]["failed"] == 1
 
 
 def test_feed_is_newest_first() -> None:
     progress.start()
     for news_id in (1, 2, 3):
-        progress.set_current(news_id, f"title {news_id}", "snippet")
-        progress.finish_item("irrelevant")
+        progress.wave1_start_item()
+        progress.wave1_record_item(news_id, f"title {news_id}", "snippet", "irrelevant")
 
     feed = progress.snapshot()["feed"]
     assert [item["news_id"] for item in feed] == [3, 2, 1]
@@ -73,17 +98,18 @@ def test_feed_is_newest_first() -> None:
 
 def test_long_snippet_is_truncated() -> None:
     progress.start()
-    progress.set_current(1, "title", "x" * 1000)
+    progress.wave1_start_item()
+    progress.wave1_record_item(1, "title", "x" * 1000, "irrelevant")
 
-    snippet = progress.snapshot()["current"]["snippet"]
+    snippet = progress.snapshot()["feed"][0]["snippet"]
     assert len(snippet) <= progress._SNIPPET_MAX
 
 
 def test_feed_is_bounded_ring_buffer() -> None:
     progress.start()
     for news_id in range(_FEED_MAX + 50):
-        progress.set_current(news_id, "title", "snippet")
-        progress.finish_item("irrelevant")
+        progress.wave1_start_item()
+        progress.wave1_record_item(news_id, "title", "snippet", "irrelevant")
 
     feed = progress.snapshot()["feed"]
     assert len(feed) == _FEED_MAX

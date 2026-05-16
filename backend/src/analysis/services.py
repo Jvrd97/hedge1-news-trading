@@ -23,7 +23,9 @@ Concurrency shape (slice 1 of analysis-async-parallelization):
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 
@@ -142,6 +144,63 @@ class AnalysisServiceImpl:
         return await self._persist_classification(
             news_id=news_id, result=result, filter_outcome=filter_outcome, attempt=1
         )
+
+    async def run_filter_and_classify_wave(
+        self,
+        unanalyzed: list[News],
+        tick_id: int,
+        *,
+        on_start: Callable[[News], None] | None = None,
+        on_complete: Callable[[News, Outcome], None] | None = None,
+    ) -> dict[str, list[ClassifiedNewsItem]]:
+        """Parallel wave-1: fan out filter+classify over every unanalyzed news.
+
+        Single `asyncio.gather` bounded by provider semaphores (held inside
+        the adapters — see `analysis.concurrency`). LLM-tier failures surface
+        as `Outcome.fail(...)` per the slice-1 error matrix and do NOT raise,
+        so `return_exceptions=False` is intentional — any exception that
+        bubbles up here (e.g. exhausted-retry DB errors) is a real fail-tick
+        signal the caller wants to see.
+
+        `on_start` / `on_complete` are optional observer hooks the orchestrator
+        wires into the progress counters; the service itself stays
+        oblivious to UI state (ADR-0003 module boundary).
+
+        Returns the same `{asset: [ClassifiedNewsItem, ...]}` shape the old
+        sequential `_run_phase2` produced, so stage-2 synth is unchanged.
+        """
+        if not unanalyzed:
+            return {}
+
+        async def _one(news: News) -> tuple[News, Outcome]:
+            if on_start is not None:
+                on_start(news)
+            outcome = await self.classify_and_persist(news, tick_id)
+            if on_complete is not None:
+                on_complete(news, outcome)
+            return news, outcome
+
+        results = await asyncio.gather(*[_one(n) for n in unanalyzed])
+
+        by_asset: dict[str, list[ClassifiedNewsItem]] = {}
+        for news, outcome in results:
+            c = outcome.classification
+            if (
+                c is not None
+                and c.asset is not None
+                and c.direction is not None
+                and c.confidence is not None
+            ):
+                by_asset.setdefault(c.asset, []).append(
+                    ClassifiedNewsItem(
+                        news_id=news.id,
+                        title=news.title,
+                        snippet=news.snippet,
+                        direction=c.direction,
+                        confidence=c.confidence,
+                    )
+                )
+        return by_asset
 
     async def synthesize_for_asset(
         self,

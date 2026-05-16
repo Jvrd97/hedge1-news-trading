@@ -61,6 +61,13 @@ export interface PipelineSynthNewsRef {
   confidence: number;
 }
 
+export interface PipelineCounters {
+  started: number;
+  completed: number;
+  failed: number;
+  in_flight: number;
+}
+
 export interface PipelineProgress {
   running: boolean;
   phase: PipelinePhase;
@@ -71,6 +78,8 @@ export interface PipelineProgress {
   error: string | null;
   signals_created: number;
   // Optional: present only once the live-feed backend DTO is deployed.
+  // `current` is always null under the parallel wave (slice 2 of
+  // analysis-async-parallelization) — the `wave1` counters replaced it.
   current?: PipelineFeedItem | null;
   feed?: PipelineFeedItem[];
   // Stage-2 synthesizer verdicts for the current tick (BUY/SELL only).
@@ -81,6 +90,9 @@ export interface PipelineProgress {
   // Live tradeable-epics set for the current tick (source of truth: backend
   // `capital_com_epics.tradeable=true`). UI renders one column per entry.
   classifier_assets?: string[];
+  // Parallel-wave-1 (filter+classify) counters — populated while
+  // `phase === "analyzing"`. Replaces per-item `current` slot.
+  wave1?: PipelineCounters;
 }
 
 export interface SignalItem {

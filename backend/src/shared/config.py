@@ -74,6 +74,20 @@ class Settings(BaseSettings):
         default=Decimal("0.02"),
         description="Maximum fraction of account equity to risk per trade (e.g. 0.02 = 2%).",
     )
+    analysis_openai_concurrency: int = Field(
+        default=8,
+        description=(
+            "Max in-flight OpenAI calls (filter fallback + classifier + "
+            "synthesizer) during the parallel analysis wave."
+        ),
+    )
+    analysis_qwen_concurrency: int = Field(
+        default=4,
+        description=(
+            "Max in-flight Qwen filter calls during the parallel analysis wave. "
+            "Ollama is typically a single local process, so this defaults lower."
+        ),
+    )
 
     @model_validator(mode="after")
     def _enforce_dual_flag_for_live(self) -> Settings:

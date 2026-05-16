@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from src.analysis.api import (
     AnalysisService,
     ClassifiedNewsItem,
+    Outcome,
     analysis_service_cm,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
@@ -194,79 +195,60 @@ async def _run_phase2(
     unanalyzed: list[News],
     tick_id: int,
 ) -> dict[str, list[ClassifiedNewsItem]]:
-    """Phase 2: stage-1 classification per news item.
+    """Phase 2: stage-1 classification, parallel wave (slice 2).
 
-    Each item runs through `analysis_svc.classify_and_persist`, which writes a
-    `news_classifications` row. Stage-2 synthesizer (called below) consumes the
-    per-asset groups produced here — signals are no longer written here
-    (ADR-0024).
+    Delegates the per-news fan-out to
+    `analysis_svc.run_filter_and_classify_wave`, threading in observer
+    callbacks so the UI progress counters / per-item feed stay live as the
+    coroutines complete.
 
     Returns the in-memory `{asset: [ClassifiedNewsItem, ...]}` map for stage 2.
     """
-    classifications_by_asset: dict[str, list[ClassifiedNewsItem]] = {}
-    for news_item in unanalyzed:
-        progress.set_current(news_item.id, news_item.title, news_item.snippet)
-        item_asset: str | None = None
-        item_result = "irrelevant"
+
+    def _on_start(news: News) -> None:
+        progress.wave1_start_item()
+
+    def _on_complete(news: News, outcome: Outcome) -> None:
+        failed = outcome.error is not None
+        item_result: str = "error" if failed else "irrelevant"
+        asset: str | None = None
         classifier_direction: str | None = None
         classifier_confidence: float | None = None
-        outcome = None
-        try:
-            outcome = await analysis_svc.classify_and_persist(
-                news_item, tick_id
-            )
-            if outcome.error is not None:
-                item_result = "error"
-            classification = outcome.classification
-            if (
-                classification is not None
-                and classification.asset is not None
-                and classification.direction is not None
-                and classification.confidence is not None
-            ):
-                item_asset = classification.asset
-                classifier_direction = classification.direction
-                classifier_confidence = float(classification.confidence)
-                item_result = (
-                    f"{classification.direction} {classifier_confidence:.2f}"
-                )
-                classifications_by_asset.setdefault(
-                    classification.asset, []
-                ).append(
-                    ClassifiedNewsItem(
-                        news_id=news_item.id,
-                        title=news_item.title,
-                        snippet=news_item.snippet,
-                        direction=classification.direction,
-                        confidence=classification.confidence,
-                    )
-                )
-        except Exception:
-            # DB failures past the service's retry budget bubble up here
-            # (LLM-tier failures are returned as Outcome.fail and don't raise).
-            logger.exception(
-                "analysis failed for news_id=%d - skipping", news_item.id
-            )
-            item_result = "error"
-        finally:
-            filter_outcome = outcome.filter if outcome is not None else None
-            progress.finish_item(
-                item_result,
-                asset=item_asset,
-                filter_decision=(
-                    filter_outcome.decision if filter_outcome else None
-                ),
-                filter_model=(
-                    filter_outcome.model if filter_outcome else None
-                ),
-                filter_confidence=(
-                    filter_outcome.confidence if filter_outcome else None
-                ),
-                classifier_direction=classifier_direction,
-                classifier_confidence=classifier_confidence,
-            )
-            progress.increment()
-    return classifications_by_asset
+        c = outcome.classification
+        if (
+            c is not None
+            and c.asset is not None
+            and c.direction is not None
+            and c.confidence is not None
+        ):
+            asset = c.asset
+            classifier_direction = c.direction
+            classifier_confidence = float(c.confidence)
+            item_result = f"{c.direction} {classifier_confidence:.2f}"
+        f = outcome.filter
+        progress.wave1_record_item(
+            news.id,
+            news.title,
+            news.snippet,
+            item_result,
+            failed=failed,
+            asset=asset,
+            filter_decision=f.decision if f else None,
+            filter_model=f.model if f else None,
+            filter_confidence=f.confidence if f else None,
+            classifier_direction=classifier_direction,
+            classifier_confidence=classifier_confidence,
+        )
+        # `done` is the legacy "items completed" counter the stepper still
+        # uses for its 34/50 bar — keep it in sync with the wave counters.
+        progress.increment()
+
+    return await analysis_svc.run_filter_and_classify_wave(
+        unanalyzed,
+        tick_id,
+        on_start=_on_start,
+        on_complete=_on_complete,
+    )
 
 
 def _build_weighted_vote(items: list[ClassifiedNewsItem]) -> str:

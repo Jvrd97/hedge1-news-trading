@@ -16,6 +16,7 @@ from decimal import Decimal
 
 import httpx
 
+from src.analysis.concurrency import openai_semaphore
 from src.analysis.schemas import Classification, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
@@ -287,9 +288,10 @@ class OpenAIClient:
         }
         started = time.perf_counter()
         try:
-            resp = await self._http.post(
-                _CHAT_URL, headers=headers, json=payload, timeout=30.0
-            )
+            async with openai_semaphore():
+                resp = await self._http.post(
+                    _CHAT_URL, headers=headers, json=payload, timeout=30.0
+                )
             resp.raise_for_status()
             data = resp.json()
             parsed = json.loads(data["choices"][0]["message"]["content"])
@@ -390,9 +392,10 @@ class OpenAIClient:
         }
         started = time.perf_counter()
         try:
-            resp = await self._http.post(
-                _CHAT_URL, headers=headers, json=payload, timeout=60.0
-            )
+            async with openai_semaphore():
+                resp = await self._http.post(
+                    _CHAT_URL, headers=headers, json=payload, timeout=60.0
+                )
             resp.raise_for_status()
             data = resp.json()
             parsed = json.loads(data["choices"][0]["message"]["content"])
@@ -499,9 +502,10 @@ class OpenAIClient:
             },
         }
         try:
-            resp = await self._http.post(
-                _CHAT_URL, headers=headers, json=payload, timeout=30.0
-            )
+            async with openai_semaphore():
+                resp = await self._http.post(
+                    _CHAT_URL, headers=headers, json=payload, timeout=30.0
+                )
             resp.raise_for_status()
             data = resp.json()
             parsed = json.loads(data["choices"][0]["message"]["content"])

@@ -36,7 +36,7 @@ class FeedItem:
     completes — None means "this stage didn't run for this news":
       filter_decision: relevant / irrelevant / filter_down_fail_closed / error
       filter_model: qwen2.5:3b-instruct | gpt-4o-mini
-      filter_confidence: confidence emitted by the filter (0–1)
+      filter_confidence: confidence emitted by the filter (0-1)
       classifier_direction / classifier_confidence: stage-1 verdict if the
         item was relevant and made it past the filter
     """
@@ -106,6 +106,32 @@ class SynthSignal:
 
 
 @dataclass
+class ProgressCounters:
+    """Atomic-enough counters for one parallel wave (analysis slice 2).
+
+    All three writers are coroutines on the same event loop, so non-atomic
+    `+= 1` is safe — there's no thread interleaving and no `await` between
+    read and write. `in_flight` is derived so it can never drift.
+    """
+
+    started: int = 0
+    completed: int = 0
+    failed: int = 0
+
+    @property
+    def in_flight(self) -> int:
+        return self.started - self.completed - self.failed
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "started": self.started,
+            "completed": self.completed,
+            "failed": self.failed,
+            "in_flight": self.in_flight,
+        }
+
+
+@dataclass
 class ProgressState:
     running: bool = False
     phase: Phase = "idle"
@@ -127,9 +153,17 @@ class ProgressState:
     # (capital_com_epics.tradeable=true). UI renders one column per entry plus
     # an "Other" bucket for irrelevant / unclassified news.
     classifier_assets: list[str] = field(default_factory=list)
+    # Wave-1 (filter+classify) parallel-fan-out counters — slice 2 of
+    # analysis-async-parallelization replaces the per-item `set_current` /
+    # `finish_item` flow with these. UI renders e.g.
+    # "Stage 1: 34/50 ok, 2 failed, 14 in flight".
+    wave1: ProgressCounters = field(default_factory=ProgressCounters)
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        # asdict() can't see derived properties; inject in_flight explicitly.
+        d["wave1"] = self.wave1.as_dict()
+        return d
 
 
 _STATE = ProgressState()
@@ -245,18 +279,23 @@ def update_synth_status(signal_id: int, status: SynthStatus) -> None:
             return
 
 
-def set_current(news_id: int, title: str, snippet: str) -> None:
-    """Mark the news item analysis is working on right now (result not yet known)."""
-    _STATE.current = FeedItem(
-        news_id=news_id,
-        title=title,
-        snippet=snippet[:_SNIPPET_MAX],
-    )
+def wave1_start_item() -> None:
+    """Bump `wave1.started` as a per-item coroutine enters the wave.
+
+    Slice 2: replaces the old `set_current` per-item slot. Multiple
+    coroutines call this concurrently — safe under asyncio since `+= 1`
+    completes without an await.
+    """
+    _STATE.wave1.started += 1
 
 
-def finish_item(
+def wave1_record_item(
+    news_id: int,
+    title: str,
+    snippet: str,
     result: str,
     *,
+    failed: bool = False,
     asset: str | None = None,
     filter_decision: str | None = None,
     filter_model: str | None = None,
@@ -264,27 +303,33 @@ def finish_item(
     classifier_direction: str | None = None,
     classifier_confidence: float | None = None,
 ) -> None:
-    """Stamp the current item with its verdict and push it onto the feed.
+    """Record one completed wave-1 item: bump counters + append a feed entry.
 
-    No-op if there is no current item — a defensive guard so callers don't have
-    to pair every `finish_item` with a `set_current`.
-
-    The optional kwargs are drill-down fields; pass what's available for the
-    given path (e.g. on filter-rejection only filter_* fields are set, on a
-    successful classification all are set).
+    Slice 2 replacement for the `set_current` -> `finish_item` protocol; the
+    `current` slot is no longer meaningful under parallel fan-out (multiple
+    coroutines would trample each other). Counters become the live progress
+    affordance; the feed retains per-item drill-down for the UI.
     """
-    if _STATE.current is None:
-        return
-    _STATE.current.result = result
-    _STATE.current.asset = asset
-    _STATE.current.filter_decision = filter_decision
-    _STATE.current.filter_model = filter_model
-    _STATE.current.filter_confidence = filter_confidence
-    _STATE.current.classifier_direction = classifier_direction
-    _STATE.current.classifier_confidence = classifier_confidence
-    _STATE.feed.insert(0, _STATE.current)
+    if failed:
+        _STATE.wave1.failed += 1
+    else:
+        _STATE.wave1.completed += 1
+    _STATE.feed.insert(
+        0,
+        FeedItem(
+            news_id=news_id,
+            title=title,
+            snippet=snippet[:_SNIPPET_MAX],
+            result=result,
+            asset=asset,
+            filter_decision=filter_decision,
+            filter_model=filter_model,
+            filter_confidence=filter_confidence,
+            classifier_direction=classifier_direction,
+            classifier_confidence=classifier_confidence,
+        ),
+    )
     del _STATE.feed[_FEED_MAX:]
-    _STATE.current = None
 
 
 def finish() -> None:

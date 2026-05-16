@@ -8,17 +8,36 @@ from dataclasses import dataclass
 
 import httpx
 
+from src.analysis.concurrency import qwen_semaphore
+
 logger = logging.getLogger(__name__)
 
 _PROMPT_TEXT_LIMIT = 9000
 _TRUNCATION_MARKER = "...(truncated)"
 
 _PROMPT_TEMPLATE = (
-    "You are a trading relevance filter for a US-equities trading system.\n"
-    "The system trades S&P 500 ETF (SPY), QQQ, IWM, DIA, GLD, TLT.\n"
-    "Decide if the news could plausibly move any of these instruments in the\n"
-    "next 1-24 hours: macro / Fed / inflation / equity-market / commodity / bond\n"
-    "headlines = relevant; celebrity / sports / crime / non-US-local = irrelevant.\n\n"
+    "You are a trading relevance filter. The system trades three CFDs:\n"
+    "  US500     — S&P 500 index CFD\n"
+    "  GOLD      — spot gold (XAU/USD)\n"
+    "  OIL_CRUDE — WTI crude oil\n\n"
+    "Decide if the news could plausibly move ANY of these in the next 1-24 hours.\n"
+    "These markets are global — non-US news IS relevant when it affects supply,\n"
+    "demand, or risk premium for the instruments above.\n\n"
+    "RELEVANT examples:\n"
+    "  - Fed / ECB / BoJ policy, rates, inflation, employment, GDP, PMI\n"
+    "  - S&P 500 large-cap earnings, equity-market moves, risk-on/risk-off\n"
+    "  - Gold demand or supply ANYWHERE (India/China imports, central-bank buying,\n"
+    "    mining output, ETF flows, jewellery demand, Barrick/Newmont news)\n"
+    "  - Oil supply or demand (OPEC+, US shale, China demand, sanctions, refinery\n"
+    "    outages, inventories, pipeline/shipping disruptions)\n"
+    "  - Geopolitics that move safe-haven flows or commodity premiums\n"
+    "    (Middle East, Russia/Ukraine, US-China trade, tariffs)\n"
+    "  - USD strength/weakness — it inversely drives gold and oil\n\n"
+    "IRRELEVANT examples:\n"
+    "  - Sports, celebrity, entertainment, local crime, weather, lifestyle\n"
+    "  - Pure tech product reviews unrelated to mega-cap earnings\n"
+    "  - Local infrastructure / transport that does not affect global supply\n\n"
+    "Be permissive: when in doubt, mark relevant with moderate confidence.\n\n"
     "Title: {title}\n"
     "Snippet: {snippet}\n\n"
     "Text: {text}\n\n"
@@ -52,16 +71,17 @@ class QwenClient:
             text=_truncate_text_for_prompt(text) or "(no text)",
         )
         try:
-            resp = await self._http.post(
-                f"{self._base}/api/generate",
-                json={
-                    "model": self._model,
-                    "prompt": prompt,
-                    "format": "json",
-                    "stream": False,
-                },
-                timeout=30.0,
-            )
+            async with qwen_semaphore():
+                resp = await self._http.post(
+                    f"{self._base}/api/generate",
+                    json={
+                        "model": self._model,
+                        "prompt": prompt,
+                        "format": "json",
+                        "stream": False,
+                    },
+                    timeout=30.0,
+                )
             resp.raise_for_status()
             data = resp.json()
             raw: dict[str, object] = json.loads(str(data["response"]))
@@ -72,7 +92,7 @@ class QwenClient:
                 completion_tokens=int(str(data.get("eval_count", 0))),
             )
         except Exception as exc:
-            logger.warning("qwen unavailable — fail-closed: %s", exc)
+            logger.warning("qwen unavailable — fail-closed: %r", exc)
             return None
 
 
