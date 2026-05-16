@@ -68,7 +68,9 @@ def configured_currents_api(
 def stub_article_scraper(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the full-text scraper so the pipeline never fetches article URLs."""
 
-    async def _fake_fetch(self: NewsParser, url: str | None) -> str | None:
+    async def _fake_fetch(
+        self: NewsParser, http: object, url: str | None
+    ) -> str | None:
         return f"stub full text for {url}"
 
     monkeypatch.setattr(NewsParser, "fetch", _fake_fetch)
