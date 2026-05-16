@@ -28,6 +28,7 @@ from src.analysis.schemas import (
     Classification,
     ClassifiedNewsItem,
     Direction,
+    FilterOutcome,
     Period,
     SignalDTO,
     Synthesis,
@@ -46,6 +47,11 @@ if TYPE_CHECKING:
 
 
 class AnalysisService(Protocol):
+    # Side-channel: filter-stage telemetry from the most recent
+    # `classify_and_persist` call, for the orchestrator's progress feed.
+    # None when no call has run yet or the news was already classified.
+    last_filter_outcome: FilterOutcome | None
+
     async def classify_and_persist(
         self, news: News, tick_id: int | None = None
     ) -> Classification | None: ...
@@ -132,6 +138,7 @@ __all__ = [
     "Classification",
     "ClassifiedNewsItem",
     "Direction",
+    "FilterOutcome",
     "LLMCallWithNews",
     "Period",
     "PeriodStats",

@@ -30,16 +30,42 @@ class FeedItem:
 
     `asset` is the stage-1 classifier's pick (US500/GOLD/OIL_CRUDE) once
     classification finishes; None while in flight or when the news is
-    irrelevant/uncategorized."""
+    irrelevant/uncategorized.
+
+    The drill-down fields are populated by the orchestrator as each stage
+    completes — None means "this stage didn't run for this news":
+      filter_decision: relevant / irrelevant / filter_down_fail_closed / error
+      filter_model: qwen2.5:3b-instruct | gpt-4o-mini
+      filter_confidence: confidence emitted by the filter (0–1)
+      classifier_direction / classifier_confidence: stage-1 verdict if the
+        item was relevant and made it past the filter
+    """
 
     news_id: int
     title: str
     snippet: str
     result: str | None = None
     asset: str | None = None
+    filter_decision: str | None = None
+    filter_model: str | None = None
+    filter_confidence: float | None = None
+    classifier_direction: str | None = None
+    classifier_confidence: float | None = None
 
 
 SynthStatus = Literal["pending", "executed", "skipped_active", "skipped_other"]
+
+
+@dataclass
+class SynthNewsRef:
+    """One news item that fed into a synthesizer call, with its classifier
+    verdict — shown in the drill-down dialog so the user can see *why* the
+    synthesizer made its call."""
+
+    news_id: int
+    title: str
+    direction: str
+    confidence: float
 
 
 @dataclass
@@ -54,6 +80,14 @@ class SynthSignal:
     `executed` (intent + order placed), `skipped_active` (an open trade already
     exists for the asset — ADR-0020 guard), or `skipped_other` (any other
     risk-side rejection: size, min-distance, missing prices, untradeable epic).
+
+    Drill-down fields (None when not applicable):
+      rationale: full GPT-5.5 rationale text.
+      entry_price / take_profit_price / stop_loss_price: absolute prices on
+        the linked signal row (ADR-0023).
+      news_pack: classified news items that fed the synthesizer prompt.
+      weighted_vote: human-readable BUY vs SELL confidence summary.
+      rsi / sma: indicator values passed into the prompt.
     """
 
     asset: str
@@ -61,6 +95,14 @@ class SynthSignal:
     confidence: float
     signal_id: int | None = None
     status: SynthStatus = "pending"
+    rationale: str | None = None
+    entry_price: float | None = None
+    take_profit_price: float | None = None
+    stop_loss_price: float | None = None
+    news_pack: list[SynthNewsRef] = field(default_factory=list)
+    weighted_vote: str | None = None
+    rsi: float | None = None
+    sma: float | None = None
 
 
 @dataclass
@@ -142,6 +184,14 @@ def record_synth_signal(
     confidence: float,
     *,
     signal_id: int | None = None,
+    rationale: str | None = None,
+    entry_price: float | None = None,
+    take_profit_price: float | None = None,
+    stop_loss_price: float | None = None,
+    news_pack: list[SynthNewsRef] | None = None,
+    weighted_vote: str | None = None,
+    rsi: float | None = None,
+    sma: float | None = None,
 ) -> None:
     """Append one stage-2 verdict and bump the signals_created counter.
 
@@ -150,6 +200,7 @@ def record_synth_signal(
 
     `signal_id` is the DB id of the persisted `signals` row, used by
     `update_synth_status` to retroactively stamp the Phase 3 outcome.
+    All other kwargs are drill-down context for the dialog.
     """
     _STATE.synth_signals.append(
         SynthSignal(
@@ -157,6 +208,14 @@ def record_synth_signal(
             direction=direction,
             confidence=confidence,
             signal_id=signal_id,
+            rationale=rationale,
+            entry_price=entry_price,
+            take_profit_price=take_profit_price,
+            stop_loss_price=stop_loss_price,
+            news_pack=news_pack or [],
+            weighted_vote=weighted_vote,
+            rsi=rsi,
+            sma=sma,
         )
     )
     _STATE.signals_created += 1
@@ -184,16 +243,34 @@ def set_current(news_id: int, title: str, snippet: str) -> None:
     )
 
 
-def finish_item(result: str, *, asset: str | None = None) -> None:
+def finish_item(
+    result: str,
+    *,
+    asset: str | None = None,
+    filter_decision: str | None = None,
+    filter_model: str | None = None,
+    filter_confidence: float | None = None,
+    classifier_direction: str | None = None,
+    classifier_confidence: float | None = None,
+) -> None:
     """Stamp the current item with its verdict and push it onto the feed.
 
     No-op if there is no current item — a defensive guard so callers don't have
     to pair every `finish_item` with a `set_current`.
+
+    The optional kwargs are drill-down fields; pass what's available for the
+    given path (e.g. on filter-rejection only filter_* fields are set, on a
+    successful classification all are set).
     """
     if _STATE.current is None:
         return
     _STATE.current.result = result
     _STATE.current.asset = asset
+    _STATE.current.filter_decision = filter_decision
+    _STATE.current.filter_model = filter_model
+    _STATE.current.filter_confidence = filter_confidence
+    _STATE.current.classifier_direction = classifier_direction
+    _STATE.current.classifier_confidence = classifier_confidence
     _STATE.feed.insert(0, _STATE.current)
     del _STATE.feed[_FEED_MAX:]
     _STATE.current = None

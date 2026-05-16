@@ -16,8 +16,6 @@ const PHASE_LABEL: Record<Progress["phase"], string> = {
   failed: "Failed",
 };
 
-// Ordered list of pipeline phases for the stepper. `idle` and `failed` are
-// rendered states, not steps — they don't appear here.
 const STEPS: { id: PipelinePhase; label: string }[] = [
   { id: "fetching_news", label: "Fetch" },
   { id: "analyzing", label: "Analyze" },
@@ -25,17 +23,22 @@ const STEPS: { id: PipelinePhase; label: string }[] = [
   { id: "done", label: "Done" },
 ];
 
+// Asset columns shown in the stage views. "Other" catches news that didn't
+// land on any tradeable asset (irrelevant / filter-down / classifier NONE).
+const ASSET_COLUMNS: { id: string; label: string }[] = [
+  { id: "US500", label: "US500" },
+  { id: "GOLD", label: "GOLD" },
+  { id: "OIL_CRUDE", label: "OIL_CRUDE" },
+  { id: "OTHER", label: "Other" },
+];
+
+type StageId = "filter" | "synth";
 type StepStatus = "pending" | "active" | "completed" | "failed";
 
-function stepStatus(
-  step: PipelinePhase,
-  current: PipelinePhase,
-): StepStatus {
+// ── stepper ──────────────────────────────────────────────────────────────────
+
+function stepStatus(step: PipelinePhase, current: PipelinePhase): StepStatus {
   if (current === "failed") {
-    // Everything up to the failed phase counts as completed; the failed phase
-    // itself is rendered as failed on the stepper. We can't know which step
-    // failed precisely from the snapshot, so we mark the last non-done step
-    // (synth) as failed if the run ended in failure.
     if (step === "done") return "pending";
     return "failed";
   }
@@ -136,11 +139,7 @@ function Stepper({ progress }: { progress: Progress }) {
         }
         return (
           <Fragment key={step.id}>
-            <StepNode
-              status={status}
-              label={step.label}
-              duration={duration}
-            />
+            <StepNode status={status} label={step.label} duration={duration} />
             {idx < STEPS.length - 1 ? (
               <StepConnector filled={status === "completed"} />
             ) : null}
@@ -151,46 +150,13 @@ function Stepper({ progress }: { progress: Progress }) {
   );
 }
 
-function resultClass(result: string | null): string {
-  if (result === null) return "text-muted-foreground";
-  if (result.startsWith("BUY")) return "text-emerald-500";
-  if (result.startsWith("SELL")) return "text-destructive";
+// ── result colour helpers ────────────────────────────────────────────────────
+
+function dirClass(direction: string | null | undefined): string {
+  if (!direction) return "text-muted-foreground";
+  if (direction.startsWith("BUY")) return "text-emerald-500";
+  if (direction.startsWith("SELL")) return "text-destructive";
   return "text-muted-foreground";
-}
-
-function FeedRow({
-  item,
-  inFlight,
-}: {
-  item: PipelineFeedItem;
-  inFlight: boolean;
-}) {
-  return (
-    <div className="flex items-start justify-between gap-3 py-1.5 text-xs">
-      <div className="min-w-0">
-        <p className="truncate font-medium">{item.title}</p>
-        <p className="truncate text-muted-foreground">{item.snippet}</p>
-      </div>
-      <div className="flex shrink-0 items-center gap-2 font-mono">
-        {item.asset ? (
-          <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-            {item.asset}
-          </span>
-        ) : null}
-        <span className={resultClass(item.result)}>
-          {inFlight ? "analyzing…" : item.result}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-interface PipelineProgressProps {
-  progress: Progress;
-}
-
-function synthDirClass(direction: PipelineSynthSignal["direction"]): string {
-  return direction === "BUY" ? "text-emerald-500" : "text-destructive";
 }
 
 const SYNTH_STATUS_LABEL: Record<PipelineSynthSignal["status"], string> = {
@@ -207,16 +173,313 @@ function synthStatusClass(status: PipelineSynthSignal["status"]): string {
   return "text-muted-foreground";
 }
 
+// ── modal ────────────────────────────────────────────────────────────────────
+
+function Modal({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-md border border-border bg-card p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          <button
+            type="button"
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="space-y-3 text-xs">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[120px_1fr] gap-3">
+      <div className="text-muted-foreground">{label}</div>
+      <div className="break-words">{value}</div>
+    </div>
+  );
+}
+
+// ── filter view ──────────────────────────────────────────────────────────────
+
+function FilterCard({
+  item,
+  onClick,
+}: {
+  item: PipelineFeedItem;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full rounded-md border border-border bg-muted/20 p-2 text-left text-xs hover:bg-muted/40"
+    >
+      <p className="line-clamp-2 font-medium">{item.title}</p>
+      <div className="mt-1 flex items-center justify-between font-mono text-[10px]">
+        <span className="text-muted-foreground">#{item.news_id}</span>
+        <span className={dirClass(item.result)}>{item.result ?? "…"}</span>
+      </div>
+    </button>
+  );
+}
+
+function FilterDetail({ item }: { item: PipelineFeedItem }) {
+  return (
+    <>
+      <DetailRow label="News id" value={`#${item.news_id}`} />
+      <DetailRow label="Title" value={item.title} />
+      <DetailRow
+        label="Snippet"
+        value={
+          <span className="text-muted-foreground">{item.snippet || "—"}</span>
+        }
+      />
+      <DetailRow
+        label="Filter"
+        value={
+          item.filter_decision ? (
+            <span>
+              <span className="font-mono">{item.filter_decision}</span>
+              {item.filter_model ? (
+                <span className="text-muted-foreground"> · {item.filter_model}</span>
+              ) : null}
+              {item.filter_confidence != null ? (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · conf {item.filter_confidence.toFixed(2)}
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            "—"
+          )
+        }
+      />
+      <DetailRow
+        label="Classifier"
+        value={
+          item.classifier_direction ? (
+            <span>
+              <span className={dirClass(item.classifier_direction)}>
+                {item.classifier_direction}
+              </span>
+              {item.classifier_confidence != null ? (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · conf {item.classifier_confidence.toFixed(2)}
+                </span>
+              ) : null}
+              {item.asset ? (
+                <span className="text-muted-foreground"> · {item.asset}</span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">not classified</span>
+          )
+        }
+      />
+      <DetailRow
+        label="Final"
+        value={<span className={dirClass(item.result)}>{item.result ?? "—"}</span>}
+      />
+    </>
+  );
+}
+
+function bucketFilterItems(
+  items: PipelineFeedItem[],
+): Record<string, PipelineFeedItem[]> {
+  const us500: PipelineFeedItem[] = [];
+  const gold: PipelineFeedItem[] = [];
+  const oil: PipelineFeedItem[] = [];
+  const other: PipelineFeedItem[] = [];
+  for (const item of items) {
+    if (item.asset === "US500") us500.push(item);
+    else if (item.asset === "GOLD") gold.push(item);
+    else if (item.asset === "OIL_CRUDE") oil.push(item);
+    else other.push(item);
+  }
+  return { US500: us500, GOLD: gold, OIL_CRUDE: oil, OTHER: other };
+}
+
+// ── synth view ───────────────────────────────────────────────────────────────
+
+function SynthCard({
+  signal,
+  onClick,
+}: {
+  signal: PipelineSynthSignal;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full rounded-md border border-border bg-muted/20 p-3 text-left hover:bg-muted/40"
+    >
+      <div className="flex items-center justify-between text-sm font-mono">
+        <span className={dirClass(signal.direction)}>
+          {signal.direction} {signal.confidence.toFixed(2)}
+        </span>
+        <span className={`text-[10px] ${synthStatusClass(signal.status)}`}>
+          {SYNTH_STATUS_LABEL[signal.status]}
+        </span>
+      </div>
+      <div className="mt-1 text-[10px] text-muted-foreground">
+        {signal.news_pack?.length ?? 0} news ·{" "}
+        {signal.weighted_vote ?? "no vote"}
+      </div>
+    </button>
+  );
+}
+
+function EmptyCard({ label }: { label: string }) {
+  return (
+    <div className="rounded-md border border-dashed border-border bg-card/30 p-3 text-center text-[11px] text-muted-foreground">
+      {label}
+    </div>
+  );
+}
+
+function SynthDetail({ signal }: { signal: PipelineSynthSignal }) {
+  return (
+    <>
+      <DetailRow
+        label="Verdict"
+        value={
+          <span className="font-mono">
+            <span className={dirClass(signal.direction)}>
+              {signal.direction} {signal.confidence.toFixed(2)}
+            </span>
+            <span className="text-muted-foreground"> · </span>
+            <span className={synthStatusClass(signal.status)}>
+              {SYNTH_STATUS_LABEL[signal.status]}
+            </span>
+          </span>
+        }
+      />
+      <DetailRow
+        label="Signal id"
+        value={signal.signal_id ?? <span className="text-muted-foreground">—</span>}
+      />
+      <DetailRow
+        label="Prices"
+        value={
+          signal.entry_price != null ? (
+            <span className="font-mono text-[11px]">
+              entry {signal.entry_price.toFixed(2)} · TP{" "}
+              {signal.take_profit_price?.toFixed(2) ?? "—"} · SL{" "}
+              {signal.stop_loss_price?.toFixed(2) ?? "—"}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )
+        }
+      />
+      <DetailRow
+        label="Indicators"
+        value={
+          <span className="font-mono text-[11px]">
+            RSI {signal.rsi?.toFixed(1) ?? "n/a"} · SMA{" "}
+            {signal.sma?.toFixed(2) ?? "n/a"}
+          </span>
+        }
+      />
+      <DetailRow
+        label="Weighted vote"
+        value={
+          <span className="font-mono text-[11px]">
+            {signal.weighted_vote ?? "—"}
+          </span>
+        }
+      />
+      <DetailRow
+        label="Rationale"
+        value={
+          signal.rationale ? (
+            <p className="whitespace-pre-wrap leading-snug">{signal.rationale}</p>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )
+        }
+      />
+      <DetailRow
+        label="News pack"
+        value={
+          signal.news_pack && signal.news_pack.length > 0 ? (
+            <ul className="space-y-1">
+              {signal.news_pack.map((ref) => (
+                <li key={ref.news_id} className="font-mono text-[10px]">
+                  <span className={dirClass(ref.direction)}>
+                    {ref.direction} {ref.confidence.toFixed(2)}
+                  </span>
+                  <span className="text-muted-foreground"> · #{ref.news_id}</span>
+                  <span> · {ref.title}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )
+        }
+      />
+    </>
+  );
+}
+
+// ── main component ───────────────────────────────────────────────────────────
+
+interface PipelineProgressProps {
+  progress: Progress;
+}
+
+type Drilldown =
+  | { kind: "filter"; item: PipelineFeedItem }
+  | { kind: "synth"; signal: PipelineSynthSignal };
+
 export function PipelineProgress({ progress }: PipelineProgressProps) {
   const { phase, done, total, running, error, signals_created } = progress;
-  // `current` / `feed` / `synth_signals` are absent until the backend carrying
-  // the live-feed DTO is deployed — tolerate the older shape rather than
-  // crashing the page.
   const current = progress.current ?? null;
   const feed = progress.feed ?? [];
   const synthSignals = progress.synth_signals ?? [];
 
-  // Don't render anything for a never-run pipeline.
+  // Default to "synth" once the synth phase has produced anything, else
+  // "filter" so the user lands on the most informative view.
+  const [stage, setStage] = useState<StageId>("filter");
+  const [drill, setDrill] = useState<Drilldown | null>(null);
+
+  useEffect(() => {
+    if (synthSignals.length > 0) setStage("synth");
+  }, [synthSignals.length]);
+
   if (phase === "idle") return null;
 
   const pct = total > 0 ? Math.round((done / total) * 100) : running ? 0 : 100;
@@ -226,6 +489,13 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
       : phase === "done"
         ? "bg-emerald-500"
         : "bg-primary";
+
+  // Filter view: include the in-flight `current` item too so the active news
+  // is visible while it's being processed.
+  const allItems = current ? [current, ...feed] : feed;
+  const filterBuckets = bucketFilterItems(allItems);
+  const synthByAsset: Record<string, PipelineSynthSignal | undefined> = {};
+  for (const s of synthSignals) synthByAsset[s.asset] = s;
 
   return (
     <div className="rounded-md border border-border bg-card/50 p-4 space-y-3">
@@ -246,33 +516,92 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
       {error ? (
         <p className="text-xs text-destructive font-mono break-all">{error}</p>
       ) : null}
-      {current || feed.length > 0 ? (
-        <div className="divide-y divide-border border-t border-border pt-1">
-          {current ? <FeedRow item={current} inFlight /> : null}
-          {feed.map((item) => (
-            <FeedRow key={item.news_id} item={item} inFlight={false} />
-          ))}
-        </div>
-      ) : null}
-      {synthSignals.length > 0 ? (
-        <div className="flex flex-wrap gap-2 border-t border-border pt-2 text-xs">
-          <span className="text-muted-foreground">Synth:</span>
-          {synthSignals.map((s, idx) => (
-            <span
-              key={`${s.asset}-${idx}`}
-              className="flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono"
+
+      {/* stage tabs */}
+      <div className="flex gap-1 border-b border-border">
+        {(["filter", "synth"] as StageId[]).map((s) => {
+          const active = stage === s;
+          const label = s === "filter" ? "Filter / Classify" : "Synth";
+          const count =
+            s === "filter" ? allItems.length : synthSignals.length;
+          return (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setStage(s)}
+              className={
+                "rounded-t px-3 py-1.5 text-xs " +
+                (active
+                  ? "border border-b-card border-border bg-card font-medium"
+                  : "text-muted-foreground hover:text-foreground")
+              }
             >
-              <span className="uppercase text-muted-foreground">{s.asset}</span>
-              <span className={synthDirClass(s.direction)}>
-                {s.direction} {s.confidence.toFixed(2)}
+              {label}
+              <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                {count}
               </span>
-              <span className="text-muted-foreground">·</span>
-              <span className={synthStatusClass(s.status)}>
-                {SYNTH_STATUS_LABEL[s.status]}
-              </span>
-            </span>
-          ))}
-        </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* per-asset columns */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+        {ASSET_COLUMNS.map((col) => (
+          <div key={col.id} className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] uppercase tracking-wide text-muted-foreground">
+              <span>{col.label}</span>
+              {stage === "filter" ? (
+                <span className="font-mono">
+                  {filterBuckets[col.id]?.length ?? 0}
+                </span>
+              ) : null}
+            </div>
+            {stage === "filter" ? (
+              (filterBuckets[col.id]?.length ?? 0) > 0 ? (
+                <div className="space-y-1.5">
+                  {(filterBuckets[col.id] ?? []).map((item) => (
+                    <FilterCard
+                      key={item.news_id}
+                      item={item}
+                      onClick={() => setDrill({ kind: "filter", item })}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <EmptyCard label="—" />
+              )
+            ) : col.id === "OTHER" ? (
+              <EmptyCard label="(synth picks one asset)" />
+            ) : synthByAsset[col.id] ? (
+              <SynthCard
+                signal={synthByAsset[col.id]!}
+                onClick={() =>
+                  setDrill({ kind: "synth", signal: synthByAsset[col.id]! })
+                }
+              />
+            ) : (
+              <EmptyCard label="— none —" />
+            )}
+          </div>
+        ))}
+      </div>
+
+      {drill?.kind === "filter" ? (
+        <Modal
+          title={`Filter — #${drill.item.news_id}`}
+          onClose={() => setDrill(null)}
+        >
+          <FilterDetail item={drill.item} />
+        </Modal>
+      ) : null}
+      {drill?.kind === "synth" ? (
+        <Modal
+          title={`Synth — ${drill.signal.asset}`}
+          onClose={() => setDrill(null)}
+        >
+          <SynthDetail signal={drill.signal} />
+        </Modal>
       ) : null}
     </div>
   );

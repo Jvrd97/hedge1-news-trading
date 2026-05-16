@@ -232,7 +232,9 @@ async def test_progress_feed_covers_every_unanalyzed_news_item(
     assert snap["current"] is None
     assert len(snap["feed"]) == ARTICLE_COUNT
     item = snap["feed"][0]
-    assert set(item) == {"news_id", "title", "snippet", "result", "asset"}
+    # FeedItem core fields the UI relies on; drill-down fields are
+    # additionally present but covered in test_progress_feed.
+    assert {"news_id", "title", "snippet", "result", "asset"} <= set(item)
     assert item["asset"] == "US500"
     assert item["result"].startswith("BUY ")
 

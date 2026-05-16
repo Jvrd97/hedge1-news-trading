@@ -28,6 +28,7 @@ from src.analysis.adapters.qwen import QwenClient
 from src.analysis.schemas import (
     Classification,
     ClassifiedNewsItem,
+    FilterOutcome,
     SignalDTO,
     Synthesis,
 )
@@ -58,6 +59,10 @@ class AnalysisServiceImpl:
         # (synthesizer stage in split 3/3). Stage-1 classifier is cheap enough
         # to run unconditionally.
         self._budget = daily_budget_usd
+        # UI side channel — overwritten by each call to `classify_and_persist`
+        # so the orchestrator can stamp filter-stage telemetry on the feed
+        # without changing the public Protocol return type.
+        self.last_filter_outcome: FilterOutcome | None = None
 
     async def classify_and_persist(
         self, news: News, tick_id: int | None = None
@@ -80,6 +85,7 @@ class AnalysisServiceImpl:
         """
         del tick_id  # threaded into synthesize_for_asset by the orchestrator
         news_id: int = sa_inspect(news).identity[0]  # type: ignore[index]
+        self.last_filter_outcome = None
 
         if await repo.has_classification(self._session, news_id):
             return None
@@ -252,6 +258,11 @@ class AnalysisServiceImpl:
             },
         )
         await self._session.commit()
+        self.last_filter_outcome = FilterOutcome(
+            decision=decision,
+            model=self._qwen.model,
+            confidence=float(qwen_result.confidence),
+        )
         logger.info(
             "qwen filter: news=%r decision=%s confidence=%.4f",
             title,
@@ -274,6 +285,11 @@ class AnalysisServiceImpl:
                 decision="filter_down_fail_closed",
             )
             await self._session.commit()
+            self.last_filter_outcome = FilterOutcome(
+                decision="filter_down_fail_closed",
+                model="gpt-4o-mini",
+                confidence=None,
+            )
             logger.warning(
                 "qwen + openai filter both down -- fail-closed for news_id=%d",
                 news_id,
@@ -297,6 +313,11 @@ class AnalysisServiceImpl:
             },
         )
         await self._session.commit()
+        self.last_filter_outcome = FilterOutcome(
+            decision=decision,
+            model="gpt-4o-mini",
+            confidence=float(result.confidence),
+        )
         logger.info(
             "openai filter fallback: news=%r decision=%s confidence=%.4f",
             title,

@@ -26,6 +26,15 @@ export interface PipelineSynthSignal {
   confidence: number;
   signal_id: number | null;
   status: SynthStatus;
+  // Drill-down fields (null until the orchestrator finishes the synth call).
+  rationale?: string | null;
+  entry_price?: number | null;
+  take_profit_price?: number | null;
+  stop_loss_price?: number | null;
+  news_pack?: PipelineSynthNewsRef[];
+  weighted_vote?: string | null;
+  rsi?: number | null;
+  sma?: number | null;
 }
 
 export interface PipelineFeedItem {
@@ -37,6 +46,19 @@ export interface PipelineFeedItem {
   result: string | null;
   // Stage-1 classifier's pick: US500 | GOLD | OIL_CRUDE | null.
   asset: string | null;
+  // Drill-down fields (null when the stage didn't run for this item).
+  filter_decision?: string | null;
+  filter_model?: string | null;
+  filter_confidence?: number | null;
+  classifier_direction?: string | null;
+  classifier_confidence?: number | null;
+}
+
+export interface PipelineSynthNewsRef {
+  news_id: number;
+  title: string;
+  direction: string;
+  confidence: number;
 }
 
 export interface PipelineProgress {

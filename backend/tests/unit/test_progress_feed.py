@@ -23,29 +23,42 @@ def test_set_current_exposes_in_progress_item_with_no_result() -> None:
     progress.set_current(42, "Oil rallies", "Crude jumped 3% on supply fears")
 
     current = progress.snapshot()["current"]
-    assert current == {
-        "news_id": 42,
-        "title": "Oil rallies",
-        "snippet": "Crude jumped 3% on supply fears",
-        "result": None,
-    }
+    # Drill-down fields default to None until `finish_item` stamps them.
+    assert current["news_id"] == 42
+    assert current["title"] == "Oil rallies"
+    assert current["snippet"] == "Crude jumped 3% on supply fears"
+    assert current["result"] is None
+    assert current["asset"] is None
+    assert current["filter_decision"] is None
+    assert current["classifier_direction"] is None
 
 
 def test_finish_item_moves_current_into_feed_with_result() -> None:
     progress.start()
     progress.set_current(7, "Gold dips", "Spot gold fell on a stronger dollar")
-    progress.finish_item("SELL 0.61")
+    progress.finish_item(
+        "SELL 0.61",
+        asset="GOLD",
+        filter_decision="relevant",
+        filter_model="qwen2.5:3b-instruct",
+        filter_confidence=0.82,
+        classifier_direction="SELL",
+        classifier_confidence=0.61,
+    )
 
     snap = progress.snapshot()
     assert snap["current"] is None
-    assert snap["feed"] == [
-        {
-            "news_id": 7,
-            "title": "Gold dips",
-            "snippet": "Spot gold fell on a stronger dollar",
-            "result": "SELL 0.61",
-        }
-    ]
+    assert len(snap["feed"]) == 1
+    entry = snap["feed"][0]
+    assert entry["news_id"] == 7
+    assert entry["title"] == "Gold dips"
+    assert entry["result"] == "SELL 0.61"
+    assert entry["asset"] == "GOLD"
+    assert entry["filter_decision"] == "relevant"
+    assert entry["filter_model"] == "qwen2.5:3b-instruct"
+    assert entry["filter_confidence"] == 0.82
+    assert entry["classifier_direction"] == "SELL"
+    assert entry["classifier_confidence"] == 0.61
 
 
 def test_feed_is_newest_first() -> None:

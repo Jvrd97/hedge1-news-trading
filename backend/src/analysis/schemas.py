@@ -32,6 +32,21 @@ class Classification:
     cost_usd: Decimal
 
 @dataclass(frozen=True)
+class FilterOutcome:
+    """Filter-stage telemetry for the UI drill-down (ADR-0024).
+
+    Exposed by `AnalysisServiceImpl` as a side channel after each
+    `classify_and_persist` call so the orchestrator can stamp the live
+    progress feed with filter-tier metadata without changing the public
+    Protocol return type.
+    """
+
+    decision: str  # "relevant" | "irrelevant" | "filter_down_fail_closed"
+    model: str  # e.g. "qwen2.5:3b-instruct" or "gpt-4o-mini"
+    confidence: float | None
+
+
+@dataclass(frozen=True)
 class ClassifiedNewsItem:
     """One classified news item handed to the synthesizer.
 

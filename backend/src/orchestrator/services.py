@@ -23,6 +23,7 @@ from src.analysis.api import (
 from src.execution.api import execution_service_cm
 from src.news.api import News, fetch_and_store_capi, list_recent_news
 from src.orchestrator import progress, repo
+from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
 from src.prices.api import get_history as prices_get_history
 from src.prices.api import rsi as prices_rsi
@@ -170,6 +171,8 @@ async def _run_phase2(
         progress.set_current(news_item.id, news_item.title, news_item.snippet)
         item_asset: str | None = None
         item_result = "irrelevant"
+        classifier_direction: str | None = None
+        classifier_confidence: float | None = None
         try:
             classification = await analysis_svc.classify_and_persist(
                 news_item, tick_id
@@ -181,8 +184,10 @@ async def _run_phase2(
                 and classification.confidence is not None
             ):
                 item_asset = classification.asset
+                classifier_direction = classification.direction
+                classifier_confidence = float(classification.confidence)
                 item_result = (
-                    f"{classification.direction} {float(classification.confidence):.2f}"
+                    f"{classification.direction} {classifier_confidence:.2f}"
                 )
                 classifications_by_asset.setdefault(
                     classification.asset, []
@@ -201,9 +206,43 @@ async def _run_phase2(
             )
             item_result = "error"
         finally:
-            progress.finish_item(item_result, asset=item_asset)
+            filter_outcome = analysis_svc.last_filter_outcome
+            progress.finish_item(
+                item_result,
+                asset=item_asset,
+                filter_decision=(
+                    filter_outcome.decision if filter_outcome else None
+                ),
+                filter_model=(
+                    filter_outcome.model if filter_outcome else None
+                ),
+                filter_confidence=(
+                    filter_outcome.confidence if filter_outcome else None
+                ),
+                classifier_direction=classifier_direction,
+                classifier_confidence=classifier_confidence,
+            )
             progress.increment()
     return classifications_by_asset
+
+
+def _build_weighted_vote(items: list[ClassifiedNewsItem]) -> str:
+    """Human-readable BUY vs SELL summary mirroring the synthesizer prompt
+    (analysis/adapters/openai.py::_format_weighted_vote). Kept short for the
+    drill-down dialog — full prompt content is not surfaced."""
+    buy_w = sum(
+        (float(i.confidence) for i in items if i.direction == "BUY"),
+        start=0.0,
+    )
+    sell_w = sum(
+        (float(i.confidence) for i in items if i.direction == "SELL"),
+        start=0.0,
+    )
+    buy_n = sum(1 for i in items if i.direction == "BUY")
+    sell_n = sum(1 for i in items if i.direction == "SELL")
+    return (
+        f"BUY {buy_w:.2f} ({buy_n}) vs SELL {sell_w:.2f} ({sell_n})"
+    )
 
 
 async def _run_phase2_synth(
@@ -268,11 +307,40 @@ async def _run_phase2_synth(
             )
             if synthesis is not None and synthesis.direction in ("BUY", "SELL"):
                 conf = float(synthesis.confidence or 0)
+                news_pack = [
+                    SynthNewsRef(
+                        news_id=item.news_id,
+                        title=item.title,
+                        direction=item.direction,
+                        confidence=float(item.confidence),
+                    )
+                    for item in items
+                ]
                 progress.record_synth_signal(
                     asset,
                     synthesis.direction,
                     conf,
                     signal_id=synthesis.signal_id,
+                    rationale=synthesis.rationale,
+                    entry_price=(
+                        float(synthesis.entry_price_estimate)
+                        if synthesis.entry_price_estimate is not None
+                        else None
+                    ),
+                    take_profit_price=(
+                        float(synthesis.take_profit_price)
+                        if synthesis.take_profit_price is not None
+                        else None
+                    ),
+                    stop_loss_price=(
+                        float(synthesis.stop_loss_price)
+                        if synthesis.stop_loss_price is not None
+                        else None
+                    ),
+                    news_pack=news_pack,
+                    weighted_vote=_build_weighted_vote(items),
+                    rsi=float(rsi_val) if rsi_val is not None else None,
+                    sma=float(sma_val) if sma_val is not None else None,
                 )
         except Exception:
             logger.exception(
