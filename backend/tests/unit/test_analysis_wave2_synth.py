@@ -96,6 +96,7 @@ async def test_synth_prompt_news_items_sorted_by_published_at_news_id(
             bars: list[Candle],
             rsi: Decimal | None,
             sma: Decimal | None,
+            cost_tracker: object | None = None,
         ) -> Synthesis | None:
             captured.append(list(news_items))
             return None  # fail-closed path skips DB persist

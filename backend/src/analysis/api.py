@@ -18,7 +18,12 @@ from src.analysis.adapters.openai import (
     _FILTER_MODEL,
     _SYNTHESIZER_MODEL,
 )
-from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
+from src.analysis.cost_tracker import CostTracker
+from src.analysis.exceptions import (
+    LLMBudgetExceededError,
+    LLMTimeoutError,
+    LLMValidationError,
+)
 from src.analysis.repo import (
     LLMCallWithNews,
     PeriodStats,
@@ -74,7 +79,11 @@ def get_openai_models() -> OpenAIModels:
 
 class AnalysisService(Protocol):
     async def classify_and_persist(
-        self, news: News, tick_id: int | None = None
+        self,
+        news: News,
+        tick_id: int | None = None,
+        *,
+        cost_tracker: CostTracker | None = None,
     ) -> Outcome: ...
 
     async def run_filter_and_classify_wave(
@@ -82,6 +91,7 @@ class AnalysisService(Protocol):
         unanalyzed: list[News],
         tick_id: int,
         *,
+        cost_tracker: CostTracker | None = None,
         on_start: Callable[[News], None] | None = None,
         on_complete: Callable[[News, Outcome], None] | None = None,
     ) -> dict[str, list[ClassifiedNewsItem]]: ...
@@ -96,6 +106,7 @@ class AnalysisService(Protocol):
         bars: list[Candle],
         rsi: Decimal | None,
         sma: Decimal | None,
+        cost_tracker: CostTracker | None = None,
     ) -> Outcome: ...
 
     async def run_synth_wave(
@@ -104,6 +115,7 @@ class AnalysisService(Protocol):
         tick_id: int,
         classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
         prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
+        cost_tracker: CostTracker | None = None,
         on_start: Callable[[str], None] | None = None,
         on_complete: (
             Callable[[str, Outcome, SynthInputs | None], None] | None
@@ -200,8 +212,10 @@ __all__ = [
     "AnalysisService",
     "Classification",
     "ClassifiedNewsItem",
+    "CostTracker",
     "Direction",
     "FilterOutcome",
+    "LLMBudgetExceededError",
     "LLMCallWithNews",
     "LLMTimeoutError",
     "LLMValidationError",

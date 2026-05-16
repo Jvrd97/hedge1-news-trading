@@ -17,6 +17,8 @@ from decimal import Decimal
 import httpx
 
 from src.analysis.concurrency import openai_semaphore
+from src.analysis.cost_tracker import CostTracker
+from src.analysis.exceptions import LLMBudgetExceededError
 from src.analysis.schemas import Classification, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
@@ -250,6 +252,7 @@ class OpenAIClient:
         snippet: str,
         *,
         assets: tuple[str, ...],
+        cost_tracker: CostTracker | None = None,
     ) -> Classification | None:
         """Stage-1 classification. Returns None on any API error (fail-closed).
 
@@ -289,12 +292,20 @@ class OpenAIClient:
         started = time.perf_counter()
         try:
             async with openai_semaphore():
+                # ADR-0015 budget guard inside the semaphore so the pre-flight
+                # check happens at the same point as the actual HTTP send.
+                # Raises LLMBudgetExceededError (infra-class) — does NOT get
+                # swallowed by the fail-closed except below.
+                if cost_tracker is not None:
+                    await cost_tracker.check_and_reserve()
                 resp = await self._http.post(
                     _CHAT_URL, headers=headers, json=payload, timeout=30.0
                 )
             resp.raise_for_status()
             data = resp.json()
             parsed = json.loads(data["choices"][0]["message"]["content"])
+        except LLMBudgetExceededError:
+            raise
         except Exception as exc:
             logger.warning("openai classify_news failed — fail-closed: %s", exc)
             return None
@@ -306,6 +317,8 @@ class OpenAIClient:
             Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_MINI
             + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_MINI
         )
+        if cost_tracker is not None:
+            await cost_tracker.record(cost_usd)
 
         raw_asset = parsed.get("asset")
         raw_direction = parsed.get("direction")
@@ -342,7 +355,7 @@ class OpenAIClient:
             cost_usd=cost_usd,
         )
 
-    async def synthesize(
+    async def synthesize(  # noqa: PLR0915 (response parsing + cost guard live together by design)
         self,
         *,
         asset: str,
@@ -351,6 +364,7 @@ class OpenAIClient:
         bars: list[Candle],
         rsi: Decimal | None,
         sma: Decimal | None,
+        cost_tracker: CostTracker | None = None,
     ) -> Synthesis | None:
         """Stage-2 synthesis for one asset. Returns None on any API error
         (fail-closed, same shape as classify_news).
@@ -393,12 +407,16 @@ class OpenAIClient:
         started = time.perf_counter()
         try:
             async with openai_semaphore():
+                if cost_tracker is not None:
+                    await cost_tracker.check_and_reserve()
                 resp = await self._http.post(
                     _CHAT_URL, headers=headers, json=payload, timeout=60.0
                 )
             resp.raise_for_status()
             data = resp.json()
             parsed = json.loads(data["choices"][0]["message"]["content"])
+        except LLMBudgetExceededError:
+            raise
         except Exception as exc:
             logger.warning(
                 "openai synthesize failed for asset=%s — fail-closed: %s",
@@ -414,6 +432,8 @@ class OpenAIClient:
             Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_GPT55
             + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_GPT55
         )
+        if cost_tracker is not None:
+            await cost_tracker.record(cost_usd)
 
         raw_direction = parsed.get("direction")
         if raw_direction not in ("BUY", "SELL", "NONE"):
@@ -471,7 +491,12 @@ class OpenAIClient:
         )
 
     async def classify_relevance(
-        self, title: str, snippet: str, text: str
+        self,
+        title: str,
+        snippet: str,
+        text: str,
+        *,
+        cost_tracker: CostTracker | None = None,
     ) -> OpenAIFilterResult | None:
         """gpt-4o-mini relevance filter — the ADR-0013 fallback for when Qwen is
         unavailable. Returns None on any API error (fail-closed, mirroring
@@ -503,6 +528,8 @@ class OpenAIClient:
         }
         try:
             async with openai_semaphore():
+                if cost_tracker is not None:
+                    await cost_tracker.check_and_reserve()
                 resp = await self._http.post(
                     _CHAT_URL, headers=headers, json=payload, timeout=30.0
                 )
@@ -516,6 +543,8 @@ class OpenAIClient:
                 Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_MINI
                 + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_MINI
             )
+            if cost_tracker is not None:
+                await cost_tracker.record(cost_usd)
             return OpenAIFilterResult(
                 relevant=bool(parsed["relevant"]),
                 confidence=float(parsed["confidence"]),
@@ -523,6 +552,8 @@ class OpenAIClient:
                 completion_tokens=completion_tokens,
                 cost_usd=cost_usd,
             )
+        except LLMBudgetExceededError:
+            raise
         except Exception as exc:
             logger.warning("openai filter fallback failed — fail-closed: %s", exc)
             return None

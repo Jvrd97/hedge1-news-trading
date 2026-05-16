@@ -136,7 +136,12 @@ class _FakeOpenAI:
         self._classify_raises = classify_raises
 
     async def classify_news(
-        self, title: str, snippet: str, *, assets: tuple[str, ...]
+        self,
+        title: str,
+        snippet: str,
+        *,
+        assets: tuple[str, ...],
+        cost_tracker: object | None = None,
     ) -> Classification | None:
         if self._classify_raises is not None:
             raise self._classify_raises("simulated")

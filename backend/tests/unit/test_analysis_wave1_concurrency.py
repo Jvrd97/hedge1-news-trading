@@ -40,7 +40,12 @@ class _ConcurrencyTrackingOpenAI:
         self._lock = asyncio.Lock()
 
     async def classify_news(
-        self, title: str, snippet: str, *, assets: tuple[str, ...]
+        self,
+        title: str,
+        snippet: str,
+        *,
+        assets: tuple[str, ...],
+        cost_tracker: object | None = None,
     ) -> Classification:
         async with concurrency.openai_semaphore():
             async with self._lock:
@@ -169,7 +174,12 @@ async def test_wave_aggregates_regardless_of_completion_order(
     # Patch out DB-touching internals — slice 1 already pins the matrix.
     captured: list[int] = []
 
-    async def fake_classify_and_persist(news: Any, tick_id: int | None = None) -> Outcome:
+    async def fake_classify_and_persist(
+        news: Any,
+        tick_id: int | None = None,
+        *,
+        cost_tracker: object | None = None,
+    ) -> Outcome:
         # Sleep varies per news_id to induce out-of-order completion.
         await asyncio.sleep((news.id % 5) * 0.005)
         captured.append(news.id)
@@ -219,7 +229,12 @@ async def test_wave_partial_failure_yields_fail_for_one(
     sm = async_sessionmaker()
     svc = _make_svc(sm, _ConcurrencyTrackingOpenAI())
 
-    async def mostly_ok(news: Any, tick_id: int | None = None) -> Outcome:
+    async def mostly_ok(
+        news: Any,
+        tick_id: int | None = None,
+        *,
+        cost_tracker: object | None = None,
+    ) -> Outcome:
         if news.id == 3:
             return Outcome.fail("classifier_LLMTimeoutError")
         return Outcome.ok(

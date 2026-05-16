@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from src.analysis.api import (
     AnalysisService,
     ClassifiedNewsItem,
+    CostTracker,
+    LLMBudgetExceededError,
     Outcome,
     SynthInputs,
     analysis_service_cm,
@@ -59,7 +61,7 @@ _SYNTH_SMA_PERIOD = 20
 _HOURLY_REFRESH_MAX_BARS = 48
 
 
-async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
+async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: PLR0915 (linear tick driver — extracting helpers would obscure the phase order)
     """Fetch news, then run LLM analysis on unprocessed articles.
 
     Safe to call concurrently — only one process proceeds past the advisory lock.
@@ -130,8 +132,17 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                     openai_api_key=settings.openai_api_key,
                     classifier_assets=classifier_assets,
                 ) as analysis_svc:
+                    # ADR-0015 daily LLM cost cap: pre-load today's spent
+                    # total, then thread the tracker through both waves so
+                    # every paid OpenAI call performs check_and_reserve()
+                    # inside the openai_semaphore. Stateless across ticks
+                    # (slice 4 of analysis-async-parallelization).
+                    cost_tracker = await CostTracker.from_db(
+                        session,
+                        budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
+                    )
                     classifications_by_asset = await _run_phase2(
-                        analysis_svc, unanalyzed, tick_id
+                        analysis_svc, unanalyzed, tick_id, cost_tracker
                     )
 
                     # Synth (stage 2) and Phase 3 both need the broker session —
@@ -148,6 +159,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                                 analysis_svc,
                                 tick_id,
                                 classifications_by_asset,
+                                cost_tracker,
                             )
                             await _run_phase3(
                                 session, capital_client, analysis_svc, settings
@@ -155,6 +167,30 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
 
                 await repo.mark_completed(session, tick_id)
             progress.finish()
+        except LLMBudgetExceededError as exc:
+            # ADR-0015 kill switch fired mid-tick. Already-committed rows
+            # (classifications / syntheses written before the raise) remain
+            # in DB by design — the PRD calls this "tick fails partially".
+            # Fire one structured critical alert (ADR-0016) and re-raise so
+            # the run is stamped failed.
+            logger.exception(
+                "analysis_cost_cap_exceeded",
+                extra={
+                    "event_class": "critical_alert",
+                    "component": "orchestrator",
+                    "function": "cost_tracker",
+                    "spent_usd": str(exc.spent_usd),
+                    "budget_usd": str(exc.budget_usd),
+                },
+            )
+            progress.fail(str(exc))
+            if tick_id is not None:
+                async with AsyncSession(_engine, expire_on_commit=False) as fs:
+                    try:
+                        await repo.mark_failed(fs, tick_id, str(exc))
+                    except Exception:
+                        logger.exception("orchestrator_run_mark_failed_failed")
+            raise
         except Exception as exc:
             progress.fail(str(exc))
             if tick_id is not None:
@@ -195,6 +231,7 @@ async def _run_phase2(
     analysis_svc: AnalysisService,
     unanalyzed: list[News],
     tick_id: int,
+    cost_tracker: CostTracker,
 ) -> dict[str, list[ClassifiedNewsItem]]:
     """Phase 2: stage-1 classification, parallel wave (slice 2).
 
@@ -247,6 +284,7 @@ async def _run_phase2(
     return await analysis_svc.run_filter_and_classify_wave(
         unanalyzed,
         tick_id,
+        cost_tracker=cost_tracker,
         on_start=_on_start,
         on_complete=_on_complete,
     )
@@ -277,6 +315,7 @@ async def _run_phase2_synth(
     analysis_svc: AnalysisService,
     tick_id: int,
     classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
+    cost_tracker: CostTracker,
 ) -> None:
     """Stage-2 fan-out: one synth coroutine per asset, gathered.
 
@@ -390,6 +429,7 @@ async def _run_phase2_synth(
         tick_id=tick_id,
         classifications_by_asset=classifications_by_asset,
         prepare_inputs=_prepare_inputs,
+        cost_tracker=cost_tracker,
         on_start=_on_start,
         on_complete=_on_complete,
     )

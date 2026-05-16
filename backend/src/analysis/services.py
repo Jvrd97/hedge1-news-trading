@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.qwen import QwenClient
+from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
 from src.analysis.schemas import (
     Classification,
@@ -83,7 +84,11 @@ class AnalysisServiceImpl:
     # ── public coroutines ──────────────────────────────────────────────────
 
     async def classify_and_persist(
-        self, news: News, tick_id: int | None = None
+        self,
+        news: News,
+        tick_id: int | None = None,
+        *,
+        cost_tracker: CostTracker | None = None,
     ) -> Outcome:
         """Filter -> stage-1 classifier for one news item.
 
@@ -106,7 +111,8 @@ class AnalysisServiceImpl:
 
             try:
                 filter_outcome, passed = await self._run_filter(
-                    session, news_id, title, snippet, text
+                    session, news_id, title, snippet, text,
+                    cost_tracker=cost_tracker,
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
                 self._alert("filter_llm_failure", news_id=news_id, exc=exc)
@@ -128,7 +134,10 @@ class AnalysisServiceImpl:
 
             try:
                 result = await self._openai.classify_news(
-                    title, snippet, assets=self._classifier_assets
+                    title,
+                    snippet,
+                    assets=self._classifier_assets,
+                    cost_tracker=cost_tracker,
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
                 self._alert("classifier_llm_failure", news_id=news_id, exc=exc)
@@ -151,6 +160,7 @@ class AnalysisServiceImpl:
         unanalyzed: list[News],
         tick_id: int,
         *,
+        cost_tracker: CostTracker | None = None,
         on_start: Callable[[News], None] | None = None,
         on_complete: Callable[[News, Outcome], None] | None = None,
     ) -> dict[str, list[ClassifiedNewsItem]]:
@@ -176,7 +186,9 @@ class AnalysisServiceImpl:
         async def _one(news: News) -> tuple[News, Outcome]:
             if on_start is not None:
                 on_start(news)
-            outcome = await self.classify_and_persist(news, tick_id)
+            outcome = await self.classify_and_persist(
+                news, tick_id, cost_tracker=cost_tracker
+            )
             if on_complete is not None:
                 on_complete(news, outcome)
             return news, outcome
@@ -214,6 +226,7 @@ class AnalysisServiceImpl:
         bars: list[Candle],
         rsi: Decimal | None,
         sma: Decimal | None,
+        cost_tracker: CostTracker | None = None,
     ) -> Outcome:
         """Stage-2: call gpt-5.5 once per asset and persist asset_synthesis
         (plus a signals row on BUY/SELL).
@@ -243,6 +256,7 @@ class AnalysisServiceImpl:
                 bars=bars,
                 rsi=rsi,
                 sma=sma,
+                cost_tracker=cost_tracker,
             )
         except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
             self._alert("synth_llm_failure", asset=asset, tick_id=tick_id, exc=exc)
@@ -278,6 +292,7 @@ class AnalysisServiceImpl:
         tick_id: int,
         classifications_by_asset: dict[str, list[ClassifiedNewsItem]],
         prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
+        cost_tracker: CostTracker | None = None,
         on_start: Callable[[str], None] | None = None,
         on_complete: (
             Callable[[str, Outcome, SynthInputs | None], None] | None
@@ -333,6 +348,7 @@ class AnalysisServiceImpl:
                     bars=inputs.bars,
                     rsi=inputs.rsi,
                     sma=inputs.sma,
+                    cost_tracker=cost_tracker,
                 )
             if on_complete is not None:
                 on_complete(asset, outcome, inputs)
@@ -497,6 +513,8 @@ class AnalysisServiceImpl:
         title: str,
         snippet: str,
         text: str,
+        *,
+        cost_tracker: CostTracker | None = None,
     ) -> tuple[FilterOutcome, bool]:
         """Run the relevance filter on `session`. Returns
         (filter_outcome, passed). Commits the llm_calls row on `session`.
@@ -511,7 +529,8 @@ class AnalysisServiceImpl:
                 news_id,
             )
             return await self._run_openai_filter_fallback(
-                session, news_id, title, snippet, text
+                session, news_id, title, snippet, text,
+                cost_tracker=cost_tracker,
             )
 
         is_relevant = (
@@ -552,13 +571,17 @@ class AnalysisServiceImpl:
         title: str,
         snippet: str,
         text: str,
+        *,
+        cost_tracker: CostTracker | None = None,
     ) -> tuple[FilterOutcome, bool]:
         """ADR-0013 fallback tier — gpt-4o-mini relevance filter.
 
         Commits the llm_calls row on `session`. Fail-closed (returns
         (filter_outcome, False)) if this tier is also down.
         """
-        result = await self._openai.classify_relevance(title, snippet, text)
+        result = await self._openai.classify_relevance(
+            title, snippet, text, cost_tracker=cost_tracker
+        )
         if result is None:
             await repo.record_llm_call(
                 session,
