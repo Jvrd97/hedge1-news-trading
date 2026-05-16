@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import httpx
 from sqlalchemy import select
 
+from src.news.concurrency import scrape_semaphore
 from src.news.models import URLWhitelistEntry
 from src.shared.db.session import get_sessionmaker
 
@@ -55,20 +56,38 @@ class _TextExtractor(HTMLParser):
 
 
 class NewsParser:
-    async def fetch(self, url: str | None) -> str | None:
-        """Fetch article URL and return extracted plain text, or None on failure."""
+    """Article-body scraper. One instance per tick is enough — the actual
+    socket pool lives in the shared `httpx.AsyncClient` the caller passes
+    into `fetch()`.
+
+    Phase 0 parallelisation: callers wrap `fetch()` in `asyncio.gather`;
+    the `scrape_semaphore()` inside caps peak in-flight requests so
+    publishers don't see a thundering herd from one tick.
+    """
+
+    async def fetch(
+        self, http: httpx.AsyncClient, url: str | None
+    ) -> str | None:
+        """Fetch article URL via the shared client and return extracted
+        plain text, or None on failure.
+
+        Per-call request still gets a fresh timeout (FETCH_TIMEOUT) and
+        the browser-emulating headers — these are request-level overrides
+        on top of whatever the shared client is configured with.
+        """
         if not url:
             return None
-        try:
-            async with httpx.AsyncClient(
-                headers=_BROWSER_HEADERS,
-                timeout=FETCH_TIMEOUT,
-                follow_redirects=True,
-            ) as client:
-                response = await client.get(url)
-        except (httpx.TimeoutException, httpx.RequestError) as exc:
-            logger.warning("fetch skipped %s: %s", url, exc)
-            return None
+        async with scrape_semaphore():
+            try:
+                response = await http.get(
+                    url,
+                    headers=_BROWSER_HEADERS,
+                    timeout=FETCH_TIMEOUT,
+                    follow_redirects=True,
+                )
+            except (httpx.TimeoutException, httpx.RequestError) as exc:
+                logger.warning("fetch skipped %s: %s", url, exc)
+                return None
 
         if not response.is_success:
             logger.warning("fetch failed %s: HTTP %d", url, response.status_code)

@@ -10,6 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from src.news.concurrency import api_semaphore
 from src.news.models import News
 from src.news.parser import NewsParser
 from src.shared.config import get_settings
@@ -17,12 +18,26 @@ from src.shared.db.session import get_sessionmaker
 
 logger = logging.getLogger(__name__)
 
+_SEARCH_URL = "https://api.currentsapi.services/v1/search"
+_OIL_KEYWORDS = "oil, american wars, oil price, oil market"
+_GOLD_KEYWORDS = "gold or XAU, price of gold, gold price, gold market"
+
 
 class CurrentApiNotConfiguredError(RuntimeError):
     """Raised when Currents API access is requested without an API key."""
 
 
 class CurrentApiClient:
+    """Currents-API client + bulk persister.
+
+    Phase 0 parallelisation: `fetch_and_store_all` runs both keyword
+    queries in parallel under `api_semaphore`, deduplicates by url_hash,
+    scrapes article bodies via `asyncio.gather` under `scrape_semaphore`,
+    then writes one bulk INSERT ... ON CONFLICT DO NOTHING. Callers pass
+    in a shared `httpx.AsyncClient` so we don't create a new client per
+    request.
+    """
+
     def __init__(self, limit: int = 50) -> None:
         self.settings = get_settings()
         api_key = self.settings.current_api_key
@@ -31,50 +46,96 @@ class CurrentApiClient:
         self.headers: dict[str, str] = {"Authorization": api_key}
         self.limit = limit
 
-    async def get_news_oil(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(
-                "https://api.currentsapi.services/v1/search",
+    async def _fetch_keyword(
+        self, http: httpx.AsyncClient, keywords: str, label: str
+    ) -> list[dict[str, Any]]:
+        async with api_semaphore():
+            response = await http.get(
+                _SEARCH_URL,
                 params={
-                    "keywords": "oil, american wars, oil price, oil market",
+                    "keywords": keywords,
                     "language": "en",
                     "page_size": self.limit,
                 },
                 headers=self.headers,
+                timeout=30.0,
             )
             response.raise_for_status()
-
         news_items: list[dict[str, Any]] = response.json().get("news", [])
-        logger.info("currents_api fetched %d oil articles", len(news_items))
+        logger.info("currents_api fetched %d %s articles", len(news_items), label)
         return news_items
+
+    async def fetch_all(
+        self, http: httpx.AsyncClient
+    ) -> list[dict[str, Any]]:
+        """Run both keyword queries in parallel, return the merged list."""
+        oil, gold = await asyncio.gather(
+            self._fetch_keyword(http, _OIL_KEYWORDS, "oil"),
+            self._fetch_keyword(http, _GOLD_KEYWORDS, "gold"),
+        )
+        return [*oil, *gold]
+
+    # Legacy single-keyword accessors retained so existing tests / cassettes
+    # that call them keep working. New callers should use `fetch_all`.
+    async def get_news_oil(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            return await self._fetch_keyword(client, _OIL_KEYWORDS, "oil")
 
     async def get_news_gold(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(
-                "https://api.currentsapi.services/v1/search",
-                params={
-                    "keywords": "gold or XAU, price of gold, gold price, gold market",
-                    "language": "en",
-                    "page_size": self.limit,
-                },
-                headers=self.headers,
-            )
-            response.raise_for_status()
+            return await self._fetch_keyword(client, _GOLD_KEYWORDS, "gold")
 
-        news_items: list[dict[str, Any]] = response.json().get("news", [])
-        logger.info("currents_api fetched %d gold articles", len(news_items))
-        return news_items
-
-    async def save_to_db(self, news_items: list[dict[str, Any]]) -> None:
+    async def save_to_db(
+        self,
+        news_items: list[dict[str, Any]],
+        *,
+        http: httpx.AsyncClient | None = None,
+    ) -> None:
         """Idempotent bulk insert via INSERT ... ON CONFLICT DO NOTHING.
 
         Dedup happens at three layers:
-        1. In-Python: skip items with missing required fields, dedup the batch by url_hash.
-        2. DB pre-query: filter out url_hashes already persisted, so we skip the
-           expensive `parser.fetch(url)` call for known duplicates.
+        1. In-Python: skip items with missing required fields, dedup the
+           batch by url_hash.
+        2. DB pre-query: filter out url_hashes already persisted, so we skip
+           the expensive `parser.fetch(url)` call for known duplicates.
         3. ON CONFLICT DO NOTHING on commit: covers the race with a concurrent
            writer (e.g. another fetch endpoint running in parallel).
+
+        Scraping the article bodies for `to_insert` runs as one
+        `asyncio.gather`, bounded by the scrape_semaphore (so publishers
+        don't see a thundering herd). `http` is optional for backwards
+        compatibility with single-source callers — a fresh client is
+        spun up locally if not provided.
         """
+        prepared = self._prepare_rows(news_items)
+        if not prepared:
+            return
+
+        session_factory = get_sessionmaker()
+        async with session_factory() as session:
+            existing_hashes = set(
+                (
+                    await session.execute(
+                        select(News.url_hash).where(News.url_hash.in_(prepared.keys()))
+                    )
+                ).scalars()
+            )
+            to_insert = [p for h, p in prepared.items() if h not in existing_hashes]
+            if not to_insert:
+                return
+
+            if http is None:
+                async with httpx.AsyncClient() as owned_http:
+                    rows = await self._scrape_rows(owned_http, to_insert)
+            else:
+                rows = await self._scrape_rows(http, to_insert)
+
+            await session.execute(pg_insert(News).on_conflict_do_nothing(), rows)
+            await session.commit()
+
+    def _prepare_rows(
+        self, news_items: list[dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
         prepared: dict[str, dict[str, Any]] = {}
         for item in news_items:
             title = item.get("title") or ""
@@ -98,44 +159,34 @@ class CurrentApiClient:
                     title=title, published=published, url=url
                 ),
             }
+        return prepared
 
-        if not prepared:
-            return
-
-        session_factory = get_sessionmaker()
-        async with session_factory() as session:
-            existing_hashes = set(
-                (
-                    await session.execute(
-                        select(News.url_hash).where(News.url_hash.in_(prepared.keys()))
-                    )
-                ).scalars()
-            )
-            to_insert = [p for h, p in prepared.items() if h not in existing_hashes]
-            if not to_insert:
-                return
-
-            parser = NewsParser()
-            rows: list[dict[str, Any]] = []
-            now = datetime.now(UTC)
-            for p in to_insert:
-                full_text = await parser.fetch(p["url"])
-                rows.append(
-                    {
-                        "uuid_from_elements": p["uuid_from_elements"],
-                        "url_hash": p["url_hash"],
-                        "url": p["url"],
-                        "title": p["title"],
-                        "snippet": p["description"],
-                        "full_text": full_text if full_text else None,
-                        "source": p["source"],
-                        "published_at": self.parse_published_datetime(p["published"]),
-                        "fetched_at": now,
-                    }
-                )
-
-            await session.execute(pg_insert(News).on_conflict_do_nothing(), rows)
-            await session.commit()
+    async def _scrape_rows(
+        self,
+        http: httpx.AsyncClient,
+        to_insert: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        parser = NewsParser()
+        now = datetime.now(UTC)
+        # Scrape every body in parallel; semaphore inside parser.fetch caps
+        # peak in-flight at news_scrape_concurrency.
+        bodies = await asyncio.gather(
+            *(parser.fetch(http, p["url"]) for p in to_insert)
+        )
+        return [
+            {
+                "uuid_from_elements": p["uuid_from_elements"],
+                "url_hash": p["url_hash"],
+                "url": p["url"],
+                "title": p["title"],
+                "snippet": p["description"],
+                "full_text": body if body else None,
+                "source": p["source"],
+                "published_at": self.parse_published_datetime(p["published"]),
+                "fetched_at": now,
+            }
+            for p, body in zip(to_insert, bodies, strict=True)
+        ]
 
     @staticmethod
     def create_uuid_for_news(*, title: str, published: str, url: str) -> str:
@@ -149,13 +200,10 @@ class CurrentApiClient:
 
 async def main() -> None:
     client = CurrentApiClient(limit=10)
-    news_items = await client.get_news_gold()
-    news_items2 = await client.get_news_oil()
-
-    if news_items:
-        await client.save_to_db(news_items)
-    if news_items2:
-        await client.save_to_db(news_items2)
+    async with httpx.AsyncClient() as http:
+        merged = await client.fetch_all(http)
+        if merged:
+            await client.save_to_db(merged, http=http)
 
 
 if __name__ == "__main__":

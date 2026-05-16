@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import httpx
+
 from src.news.adapters.current_api import CurrentApiClient, CurrentApiNotConfiguredError
 from src.news.models import News
 from src.news.repo import list_recent
@@ -24,14 +26,18 @@ __all__ = [
 
 
 async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
-    """Pull oil + gold news from the Currents API, persist them, and return the
-    recent rows. This is the `/news/fetch` entrypoint (ADR-0003 boundary)."""
-    capi_client = CurrentApiClient(limit=50)
-    news_items = await capi_client.get_news_oil()
-    news_items2 = await capi_client.get_news_gold()
-    await capi_client.save_to_db(news_items)
-    await capi_client.save_to_db(news_items2)
+    """Phase 0: pull oil + gold news from Currents in parallel, scrape
+    article bodies in parallel, bulk-INSERT once, return recent rows.
 
+    One shared `httpx.AsyncClient` covers both the API queries and the
+    article scrapes — no per-call client churn. The merged batch goes
+    through a single `save_to_db`, so the wave-1 stage downstream sees
+    everything as already-persisted rows.
+    """
+    capi_client = CurrentApiClient(limit=50)
+    async with httpx.AsyncClient() as http:
+        merged = await capi_client.fetch_all(http)
+        await capi_client.save_to_db(merged, http=http)
     return await list_recent(session, limit=50)
 
 

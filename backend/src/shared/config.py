@@ -105,6 +105,28 @@ class Settings(BaseSettings):
     # Belt-and-suspenders bound on how many wave-1 coroutines may hold a
     # DB session simultaneously. Even if the pool is enormous, this prevents
     # the analysis wave from starving dashboard requests sharing the engine.
+    # Phase 0 news fetch+scrape: bound the per-tick scraping fan-out so the
+    # parser does not open hundreds of sockets at once and so well-behaved
+    # publishers don't see a thundering herd from one tick. The API
+    # semaphore is mostly belt-and-suspenders — only 2 currents endpoints
+    # exist today but the pattern stays consistent with wave-1/wave-2.
+    news_scrape_concurrency: int = Field(
+        default=10,
+        description=(
+            "Max in-flight article-body fetches during Phase 0 news"
+            " ingestion. Each scrape takes ~10s timeout * N publishers,"
+            " so this caps total Phase 0 wall time at roughly"
+            " `ceil(N / news_scrape_concurrency) * 10s`."
+        ),
+    )
+    news_api_concurrency: int = Field(
+        default=4,
+        description=(
+            "Max in-flight Currents-API queries during Phase 0. The"
+            " currents endpoints are rate-limited per key — start"
+            " conservative."
+        ),
+    )
     analysis_db_concurrency: int = Field(
         default=15,
         description=(
