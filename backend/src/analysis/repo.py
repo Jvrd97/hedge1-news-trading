@@ -13,7 +13,14 @@ from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis.models import AssetSynthesis, LLMCall, NewsClassification, Signal
-from src.analysis.schemas import Direction, Period, SignalDTO, Synthesis, TradeSignal
+from src.analysis.schemas import (
+    Classification,
+    Direction,
+    Period,
+    SignalDTO,
+    Synthesis,
+    TradeSignal,
+)
 
 # analysis joins with news — acceptable cross-module dependency (analysis is downstream of news)
 from src.news.models import News
@@ -300,6 +307,32 @@ async def has_classification(session: AsyncSession, news_id: int) -> bool:
     ).limit(1)
     result = await session.execute(stmt)
     return result.scalar() is not None
+
+
+async def get_classification_by_news_id(
+    session: AsyncSession, news_id: int
+) -> Classification | None:
+    """Return the persisted Classification for `news_id`, or None.
+
+    Used by the service-layer error matrix to recover a value after an
+    IntegrityError on `news_classifications.news_id` (idempotency race).
+    """
+    stmt = select(NewsClassification).where(
+        NewsClassification.news_id == news_id
+    ).limit(1)
+    result = await session.execute(stmt)
+    row = result.scalar_one_or_none()
+    if row is None:
+        return None
+    return Classification(
+        asset=row.asset,
+        direction=row.direction,
+        confidence=row.confidence,
+        model=row.model,
+        raw_response=row.raw_response,
+        latency_ms=row.latency_ms,
+        cost_usd=row.cost_usd,
+    )
 
 
 async def today_cost_usd(session: AsyncSession) -> Decimal:

@@ -34,6 +34,54 @@ class Classification:
     cost_usd: Decimal
 
 @dataclass(frozen=True)
+class Outcome:
+    """In-band result of a single analysis coroutine.
+
+    Returned by `classify_and_persist` and `synthesize_for_asset` instead of
+    `Classification | None` / `Synthesis | None`. Carries either a successful
+    value plus optional filter telemetry, or a structured `error` reason —
+    never raises across the public surface for LLM/IO failures (only for
+    fatal DB errors per the service error matrix).
+
+    Fields:
+      - `classification` — populated by the filter+classify path on success
+      - `filter` — filter-tier telemetry whenever the filter actually ran
+        (None on idempotent skip)
+      - `synthesis` — populated by the per-asset synth path on success
+      - `error` — short, structured reason string when the coroutine failed
+        in band (LLM timeout/validation/HTTP); None on success
+    """
+
+    classification: Classification | None = None
+    filter: FilterOutcome | None = None
+    synthesis: Synthesis | None = None
+    error: str | None = None
+
+    @classmethod
+    def ok(
+        cls,
+        *,
+        classification: Classification | None = None,
+        filter: FilterOutcome | None = None,
+        synthesis: Synthesis | None = None,
+    ) -> Outcome:
+        return cls(
+            classification=classification,
+            filter=filter,
+            synthesis=synthesis,
+        )
+
+    @classmethod
+    def fail(
+        cls,
+        reason: str,
+        *,
+        filter: FilterOutcome | None = None,
+    ) -> Outcome:
+        return cls(error=reason, filter=filter)
+
+
+@dataclass(frozen=True)
 class FilterOutcome:
     """Filter-stage telemetry for the UI drill-down (ADR-0024).
 

@@ -12,7 +12,7 @@ from decimal import Decimal
 
 import httpx
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src.analysis.api import (
     AnalysisService,
@@ -27,6 +27,7 @@ from src.orchestrator import progress, repo
 from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
 from src.prices.api import get_history as prices_get_history
+from src.prices.api import prices_service_cm
 from src.prices.api import rsi as prices_rsi
 from src.prices.api import sma as prices_sma
 from src.risk.api import risk_service_cm
@@ -51,6 +52,9 @@ _SYNTH_BAR_RESOLUTION = "HOUR"
 _SYNTH_BAR_LIMIT = 24
 _SYNTH_RSI_PERIOD = 14
 _SYNTH_SMA_PERIOD = 20
+# How many hourly bars to refresh at the start of each chain. Must comfortably
+# exceed _SYNTH_SMA_PERIOD so RSI/SMA can compute right after a cold start.
+_HOURLY_REFRESH_MAX_BARS = 48
 
 
 async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
@@ -108,8 +112,14 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                 progress.set_phase("analyzing")
                 progress.set_total(len(unanalyzed))
 
+                # Sessionmaker bound to the chain's engine — passed to
+                # `analysis_service_cm` so each per-unit coroutine inside
+                # the analysis service owns its own session (slice 1).
+                analysis_sessionmaker = async_sessionmaker(
+                    bind=_engine, expire_on_commit=False, autoflush=False
+                )
                 async with analysis_service_cm(
-                    session,
+                    analysis_sessionmaker,
                     http,
                     ollama_url=settings.ollama_url,
                     qwen_model=settings.qwen_model,
@@ -129,6 +139,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
                         logger.info("synth_and_phase3_skipped_no_capital_creds")
                     else:
                         async with CapitalClient.create(settings) as capital_client:
+                            await _refresh_hourly_bars(session, capital_client)
                             await _run_phase2_synth(
                                 session,
                                 capital_client,
@@ -159,6 +170,25 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:
             )
 
 
+async def _refresh_hourly_bars(
+    session: AsyncSession, capital_client: CapitalClient
+) -> None:
+    """Top up recent hourly bars so synth's RSI/SMA can compute on fresh data.
+
+    There is no standalone hourly-backfill cron in v1, so the chain refreshes
+    its own input. Failures are swallowed — synth will fall back to whatever
+    bars are already stored.
+    """
+    try:
+        async with prices_service_cm(session, capital_client) as prices_svc:
+            await prices_svc.backfill(
+                resolution=_SYNTH_BAR_RESOLUTION,
+                max_bars=_HOURLY_REFRESH_MAX_BARS,
+            )
+    except Exception:
+        logger.exception("hourly_bar_refresh_failed -- synth will use stale bars")
+
+
 async def _run_phase2(
     analysis_svc: AnalysisService,
     unanalyzed: list[News],
@@ -180,10 +210,14 @@ async def _run_phase2(
         item_result = "irrelevant"
         classifier_direction: str | None = None
         classifier_confidence: float | None = None
+        outcome = None
         try:
-            classification = await analysis_svc.classify_and_persist(
+            outcome = await analysis_svc.classify_and_persist(
                 news_item, tick_id
             )
+            if outcome.error is not None:
+                item_result = "error"
+            classification = outcome.classification
             if (
                 classification is not None
                 and classification.asset is not None
@@ -208,12 +242,14 @@ async def _run_phase2(
                     )
                 )
         except Exception:
+            # DB failures past the service's retry budget bubble up here
+            # (LLM-tier failures are returned as Outcome.fail and don't raise).
             logger.exception(
                 "analysis failed for news_id=%d - skipping", news_item.id
             )
             item_result = "error"
         finally:
-            filter_outcome = analysis_svc.last_filter_outcome
+            filter_outcome = outcome.filter if outcome is not None else None
             progress.finish_item(
                 item_result,
                 asset=item_asset,
@@ -303,7 +339,7 @@ async def _run_phase2_synth(
                 if len(closes) >= _SYNTH_SMA_PERIOD
                 else None
             )
-            synthesis = await analysis_svc.synthesize_for_asset(
+            synth_outcome = await analysis_svc.synthesize_for_asset(
                 tick_id=tick_id,
                 asset=asset,
                 classified_items=items,
@@ -312,6 +348,7 @@ async def _run_phase2_synth(
                 rsi=rsi_val,
                 sma=sma_val,
             )
+            synthesis = synth_outcome.synthesis
             if synthesis is not None and synthesis.direction in ("BUY", "SELL"):
                 conf = float(synthesis.confidence or 0)
                 news_pack = [

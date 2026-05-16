@@ -12,7 +12,12 @@ from decimal import Decimal
 import httpx
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from src.analysis import repo
 from src.analysis.schemas import Direction, TradeSignal
 from src.analysis.services import AnalysisServiceImpl
@@ -67,9 +72,11 @@ def _signal() -> TradeSignal:
     )
 
 
-def _make_svc(session: AsyncSession) -> AnalysisServiceImpl:
+def _make_svc(engine: AsyncEngine) -> AnalysisServiceImpl:
     return AnalysisServiceImpl(
-        session=session,
+        sessionmaker=async_sessionmaker(
+            bind=engine, expire_on_commit=False, autoflush=False
+        ),
         http=httpx.AsyncClient(),
         ollama_url="http://localhost:11434",
         qwen_model="qwen2.5:3b-instruct",
@@ -90,7 +97,7 @@ async def test_list_unprocessed_excludes_processed_and_mark_stamps(
         await session.commit()
 
     async with AsyncSession(test_engine) as session:
-        svc = _make_svc(session)
+        svc = _make_svc(test_engine)
         unprocessed = await svc.list_unprocessed_signals(session)
         assert len(unprocessed) == 2
         assert all(s.processed_at is None for s in unprocessed)
@@ -98,7 +105,7 @@ async def test_list_unprocessed_excludes_processed_and_mark_stamps(
         await svc.mark_signal_processed(session, unprocessed[0].id)
 
     async with AsyncSession(test_engine) as session:
-        svc = _make_svc(session)
+        svc = _make_svc(test_engine)
         remaining = await svc.list_unprocessed_signals(session)
 
     assert len(remaining) == 1

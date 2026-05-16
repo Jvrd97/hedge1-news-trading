@@ -16,7 +16,12 @@ import pytest_asyncio
 import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from src.analysis.models import LLMCall, NewsClassification, Signal
 from src.analysis.repo import today_cost_usd
 from src.analysis.services import AnalysisServiceImpl
@@ -125,12 +130,14 @@ async def _insert_news(
 
 
 def _make_svc(
-    session: AsyncSession,
+    engine: AsyncEngine,
     http: httpx.AsyncClient,
     **overrides: object,
 ) -> AnalysisServiceImpl:
     defaults: dict[str, object] = {
-        "session": session,
+        "sessionmaker": async_sessionmaker(
+            bind=engine, expire_on_commit=False, autoflush=False
+        ),
         "http": http,
         "ollama_url": OLLAMA_URL,
         "qwen_model": "qwen2.5:3b-instruct",
@@ -160,7 +167,8 @@ async def test_relevant_news_produces_classification_only(test_engine: AsyncEngi
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is not None
     assert result.asset == "US500"
@@ -192,7 +200,8 @@ async def test_irrelevant_news_writes_only_filter_row(test_engine: AsyncEngine) 
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is None
 
@@ -223,7 +232,8 @@ async def test_qwen_down_falls_back_to_openai_filter(test_engine: AsyncEngine) -
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is None
 
@@ -248,7 +258,8 @@ async def test_filter_both_down_fail_closed(test_engine: AsyncEngine) -> None:
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is None
 
@@ -275,7 +286,8 @@ async def test_classifier_none_writes_classification_no_signal(test_engine: Asyn
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is not None
     assert result.asset is None
@@ -309,7 +321,8 @@ async def test_classifier_hallucinated_asset_collapses_to_none(test_engine: Asyn
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        result = await _make_svc(session, http).classify_and_persist(news)
+        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
+        result = outcome.classification
 
     assert result is not None
     assert result.asset is None
@@ -342,7 +355,7 @@ async def test_per_asset_classification_for_gold(test_engine: AsyncEngine) -> No
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        await _make_svc(session, http).classify_and_persist(news)
+        await _make_svc(test_engine, http).classify_and_persist(news)
 
     async with AsyncSession(test_engine) as session:
         classifications = list(
@@ -369,12 +382,13 @@ async def test_idempotency_skips_already_classified(test_engine: AsyncEngine) ->
     async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
         news = await session.get(News, news_id)
         assert news is not None
-        svc = _make_svc(session, http)
+        svc = _make_svc(test_engine, http)
         first = await svc.classify_and_persist(news)
         second = await svc.classify_and_persist(news)
 
-    assert first is not None
-    assert second is None
+    assert first.classification is not None
+    # Idempotent skip: classification is None (the row already existed).
+    assert second.classification is None
 
     async with AsyncSession(test_engine) as session:
         classifications = list((await session.execute(select(NewsClassification))).scalars())
@@ -447,7 +461,7 @@ async def test_capture_path_persists_qwen_confidence_and_raw_response(
         async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
             news = await session.get(News, news_id)
             assert news is not None
-            await _make_svc(session, http).classify_and_persist(news)
+            await _make_svc(test_engine, http).classify_and_persist(news)
     finally:
         svc_logger.removeHandler(capture)
         svc_logger.setLevel(original_level)

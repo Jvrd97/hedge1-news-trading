@@ -13,6 +13,12 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
+from src.analysis.adapters.openai import (
+    _CLASSIFIER_MODEL,
+    _FILTER_MODEL,
+    _SYNTHESIZER_MODEL,
+)
+from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
 from src.analysis.repo import (
     LLMCallWithNews,
     PeriodStats,
@@ -29,32 +35,46 @@ from src.analysis.schemas import (
     ClassifiedNewsItem,
     Direction,
     FilterOutcome,
+    Outcome,
     Period,
     SignalDTO,
     Synthesis,
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl
+from src.shared.clients.capital_com.repo import get_tradeable_epics
 
 if TYPE_CHECKING:
     from decimal import Decimal
 
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from src.news.models import News
     from src.prices.schemas import Candle
     from src.shared.dto.quote import Quote
 
 
-class AnalysisService(Protocol):
-    # Side-channel: filter-stage telemetry from the most recent
-    # `classify_and_persist` call, for the orchestrator's progress feed.
-    # None when no call has run yet or the news was already classified.
-    last_filter_outcome: FilterOutcome | None
+class OpenAIModels(Protocol):
+    filter: str
+    classifier: str
+    synthesizer: str
 
+
+class _OpenAIModelsDTO:
+    filter = _FILTER_MODEL
+    classifier = _CLASSIFIER_MODEL
+    synthesizer = _SYNTHESIZER_MODEL
+
+
+def get_openai_models() -> OpenAIModels:
+    """Names of OpenAI models used per pipeline stage. Read-only for diagnostics."""
+    return _OpenAIModelsDTO()
+
+
+class AnalysisService(Protocol):
     async def classify_and_persist(
         self, news: News, tick_id: int | None = None
-    ) -> Classification | None: ...
+    ) -> Outcome: ...
 
     async def synthesize_for_asset(
         self,
@@ -66,7 +86,7 @@ class AnalysisService(Protocol):
         bars: list[Candle],
         rsi: Decimal | None,
         sma: Decimal | None,
-    ) -> Synthesis | None: ...
+    ) -> Outcome: ...
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
@@ -79,7 +99,7 @@ class AnalysisService(Protocol):
 
 @asynccontextmanager
 async def analysis_service_cm(
-    session: AsyncSession,
+    sessionmaker: async_sessionmaker[AsyncSession],
     http: httpx.AsyncClient,
     *,
     ollama_url: str,
@@ -89,8 +109,15 @@ async def analysis_service_cm(
     openai_api_key: str | None,
     classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
+    """Build the service against a sessionmaker (hard cutover from
+    AsyncSession in slice 1 of analysis-async-parallelization).
+
+    The service opens one AsyncSession per per-unit coroutine internally,
+    so callers MUST pass a `async_sessionmaker[AsyncSession]` rather than
+    a single session.
+    """
     yield AnalysisServiceImpl(
-        session=session,
+        sessionmaker=sessionmaker,
         http=http,
         ollama_url=ollama_url,
         qwen_model=qwen_model,
@@ -109,8 +136,6 @@ async def get_classifier_assets(session: AsyncSession) -> tuple[str, ...]:
     this set, so toggling `tradeable` flags on the dashboard takes effect on
     the next tick with no code change.
     """
-    from src.shared.clients.capital_com.repo import get_tradeable_epics
-
     rows = await get_tradeable_epics(session)
     return tuple(row.epic for row in rows)
 
@@ -156,6 +181,9 @@ __all__ = [
     "Direction",
     "FilterOutcome",
     "LLMCallWithNews",
+    "LLMTimeoutError",
+    "LLMValidationError",
+    "Outcome",
     "Period",
     "PeriodStats",
     "SignalDTO",
@@ -165,6 +193,7 @@ __all__ = [
     "analysis_service_cm",
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
+    "get_openai_models",
     "list_analyzed_news_ids",
     "list_calls_by_period",
     "list_recent_analysis",

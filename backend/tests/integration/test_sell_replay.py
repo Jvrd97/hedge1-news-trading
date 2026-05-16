@@ -15,7 +15,12 @@ import pytest_asyncio
 import respx
 from pydantic import SecretStr
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from src.analysis.api import analysis_service_cm
 from src.execution.enums import TradeStatus
 from src.execution.models import Trade
@@ -168,7 +173,9 @@ async def test_sell_signal_opens_a_short_trade(
         CapitalClient.create(settings) as capital,
         AsyncSession(test_engine, expire_on_commit=False) as session,
         analysis_service_cm(
-            session,
+            async_sessionmaker(
+                bind=test_engine, expire_on_commit=False, autoflush=False
+            ),
             httpx.AsyncClient(),
             ollama_url="http://localhost:11434",
             qwen_model="qwen2.5:3b-instruct",

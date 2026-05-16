@@ -16,8 +16,12 @@ import httpx
 import pytest_asyncio
 import respx
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from src.analysis.models import AssetSynthesis, Signal
 from src.analysis.schemas import ClassifiedNewsItem
 from src.analysis.services import AnalysisServiceImpl
@@ -145,9 +149,11 @@ def _bars(n: int = 24) -> list[Candle]:
     ]
 
 
-def _make_svc(session: AsyncSession, http: httpx.AsyncClient) -> AnalysisServiceImpl:
+def _make_svc(engine: AsyncEngine, http: httpx.AsyncClient) -> AnalysisServiceImpl:
     return AnalysisServiceImpl(
-        session=session,
+        sessionmaker=async_sessionmaker(
+            bind=engine, expire_on_commit=False, autoflush=False
+        ),
         http=http,
         ollama_url="http://localhost:11434",
         qwen_model="qwen2.5:3b-instruct",
@@ -186,8 +192,8 @@ async def test_synth_buy_writes_asset_synthesis_and_signal(
         return_value=httpx.Response(200, json=_synth_payload(direction="BUY"))
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        synth = await _make_svc(session, http).synthesize_for_asset(
+    async with httpx.AsyncClient() as http:
+        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
             tick_id=tick_id,
             asset="US500",
             classified_items=_items([news_id]),
@@ -196,6 +202,7 @@ async def test_synth_buy_writes_asset_synthesis_and_signal(
             rsi=Decimal("55"),
             sma=Decimal("5400"),
         )
+    synth = outcome.synthesis
 
     assert synth is not None
     assert synth.direction == "BUY"
@@ -228,8 +235,8 @@ async def test_synth_none_writes_synthesis_without_signal(
         return_value=httpx.Response(200, json=_synth_payload(direction="NONE"))
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        synth = await _make_svc(session, http).synthesize_for_asset(
+    async with httpx.AsyncClient() as http:
+        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
             tick_id=tick_id,
             asset="GOLD",
             classified_items=_items([news_id]),
@@ -238,6 +245,7 @@ async def test_synth_none_writes_synthesis_without_signal(
             rsi=None,
             sma=None,
         )
+    synth = outcome.synthesis
 
     assert synth is not None
     assert synth.direction == "NONE"
@@ -256,8 +264,8 @@ async def test_synth_empty_pack_returns_none(test_engine: AsyncEngine) -> None: 
     """Empty classified-items list short-circuits without an LLM call."""
     tick_id = await _seed_tick(test_engine)
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        synth = await _make_svc(session, http).synthesize_for_asset(
+    async with httpx.AsyncClient() as http:
+        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
             tick_id=tick_id,
             asset="US500",
             classified_items=[],
@@ -267,7 +275,7 @@ async def test_synth_empty_pack_returns_none(test_engine: AsyncEngine) -> None: 
             sma=None,
         )
 
-    assert synth is None
+    assert outcome.synthesis is None
     async with AsyncSession(test_engine) as session:
         assert (await session.execute(select(AssetSynthesis))).scalars().all() == []
 
@@ -284,8 +292,8 @@ async def test_synth_idempotent_per_tick_asset(
         return_value=httpx.Response(200, json=_synth_payload(direction="BUY"))
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        svc = _make_svc(session, http)
+    async with httpx.AsyncClient() as http:
+        svc = _make_svc(test_engine, http)
         first = await svc.synthesize_for_asset(
             tick_id=tick_id,
             asset="US500",
@@ -305,8 +313,8 @@ async def test_synth_idempotent_per_tick_asset(
             sma=None,
         )
 
-    assert first is not None
-    assert second is not None
+    assert first.synthesis is not None
+    assert second.synthesis is not None
 
     async with AsyncSession(test_engine) as session:
         synths = list((await session.execute(select(AssetSynthesis))).scalars())
@@ -330,8 +338,8 @@ async def test_synth_fail_closed_when_openai_down(
         return_value=httpx.Response(500, text="Internal Server Error")
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        synth = await _make_svc(session, http).synthesize_for_asset(
+    async with httpx.AsyncClient() as http:
+        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
             tick_id=tick_id,
             asset="US500",
             classified_items=_items([news_id]),
@@ -341,7 +349,9 @@ async def test_synth_fail_closed_when_openai_down(
             sma=None,
         )
 
-    assert synth is None
+    assert outcome.synthesis is None
+    # Fail-closed surfaces an error reason in band.
+    assert outcome.error is not None
     async with AsyncSession(test_engine) as session:
         assert (await session.execute(select(AssetSynthesis))).scalars().all() == []
         assert (await session.execute(select(Signal))).scalars().all() == []
@@ -374,8 +384,8 @@ async def test_synth_buy_with_missing_prices_collapses_to_none(
     }
     respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=bad_body))
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        synth = await _make_svc(session, http).synthesize_for_asset(
+    async with httpx.AsyncClient() as http:
+        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
             tick_id=tick_id,
             asset="OIL_CRUDE",
             classified_items=_items([news_id]),
@@ -384,6 +394,7 @@ async def test_synth_buy_with_missing_prices_collapses_to_none(
             rsi=None,
             sma=None,
         )
+    synth = outcome.synthesis
 
     assert synth is not None
     assert synth.direction == "NONE"
