@@ -6,7 +6,7 @@ Boundary: testcontainers Postgres + respx-mocked Capital.com + ASGITransport Fas
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -63,6 +63,17 @@ async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-ar
 async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
     async with test_engine.begin() as conn:
         await conn.execute(text("DELETE FROM prices"))
+        # Backfill now reads the watch list from capital_com_epics rather
+        # than a hardcoded tuple. Reset the whitelist to exactly the three
+        # epics this suite mocks — other suites leave rows behind (EURUSD etc.)
+        # and a stray row would trigger an unmocked Capital.com request.
+        await conn.execute(text("DELETE FROM capital_com_epics"))
+        await conn.execute(
+            text(
+                "INSERT INTO capital_com_epics (epic, tradeable) VALUES"
+                " ('US500', true), ('GOLD', true), ('OIL_CRUDE', true)"
+            )
+        )
     yield
     async with test_engine.begin() as conn:
         await conn.execute(text("DELETE FROM prices"))
@@ -126,7 +137,8 @@ async def test_upsert_same_epic_ts_twice_keeps_one_row_with_refreshed_values(
 ) -> None:
     first = Candle(
         epic="US500",
-        ts=date(2026, 5, 14),
+        ts=datetime(2026, 5, 14, tzinfo=UTC),
+        resolution="DAY",
         open=Decimal("100"),
         high=Decimal("110"),
         low=Decimal("90"),
@@ -135,7 +147,8 @@ async def test_upsert_same_epic_ts_twice_keeps_one_row_with_refreshed_values(
     )
     refreshed = Candle(
         epic="US500",
-        ts=date(2026, 5, 14),
+        ts=datetime(2026, 5, 14, tzinfo=UTC),
+        resolution="DAY",
         open=Decimal("200"),
         high=Decimal("210"),
         low=Decimal("190"),
@@ -185,10 +198,15 @@ async def test_history_endpoint_returns_candle_dtos(
     assert response.status_code == 200
     body = response.json()
     assert len(body) == _BARS_PER_EPIC
-    # oldest first
-    assert [c["ts"] for c in body] == ["2026-05-12", "2026-05-13", "2026-05-14"]
+    # oldest first; ts is ISO 8601 datetime with UTC offset
+    assert [c["ts"] for c in body] == [
+        "2026-05-12T00:00:00+00:00",
+        "2026-05-13T00:00:00+00:00",
+        "2026-05-14T00:00:00+00:00",
+    ]
     first = body[0]
     assert first["epic"] == "US500"
+    assert first["resolution"] == "DAY"
     # mid of bid 5400 / ask 5402
     assert first["open"] == "5401.0000"
     assert first["close"] == "5451.0000"
@@ -236,3 +254,91 @@ async def test_backfill_endpoint_persists_and_reports_per_epic_counts(
         "written": {epic: _BARS_PER_EPIC for epic in _TRACKED_EPICS}
     }
     assert await _row_count(test_engine) == _BARS_PER_EPIC * len(_TRACKED_EPICS)
+
+
+# ── intraday (HOUR resolution) ───────────────────────────────────────────────
+
+
+@respx.mock
+async def test_hour_and_day_backfill_coexist_without_unique_violation(
+    test_engine: AsyncEngine,
+) -> None:
+    """UNIQUE(epic, ts, resolution) lets us store HOUR and DAY bars for the
+    same epic/ts pair side by side."""
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        await svc.backfill(resolution="DAY")
+        await svc.backfill(resolution="HOUR")
+
+    # Each backfill writes _BARS_PER_EPIC rows per epic; HOUR rows have a
+    # different resolution so they coexist with DAY rows.
+    assert await _row_count(test_engine) == 2 * _BARS_PER_EPIC * len(_TRACKED_EPICS)
+
+
+@respx.mock
+async def test_get_history_filters_by_resolution_and_respects_limit(
+    test_engine: AsyncEngine,
+) -> None:
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        await svc.backfill(resolution="DAY")
+        await svc.backfill(resolution="HOUR")
+        hour_recent = await svc.get_history("US500", resolution="HOUR", limit=2)
+        hour_all = await svc.get_history("US500", resolution="HOUR")
+        day_all = await svc.get_history("US500", resolution="DAY")
+
+    assert len(hour_recent) == 2
+    # limit returns the most recent N in chronological order
+    assert [c.ts for c in hour_recent] == [
+        datetime(2026, 5, 13, tzinfo=UTC),
+        datetime(2026, 5, 14, tzinfo=UTC),
+    ]
+    assert all(c.resolution == "HOUR" for c in hour_all)
+    assert all(c.resolution == "DAY" for c in day_all)
+    assert len(hour_all) == _BARS_PER_EPIC
+    assert len(day_all) == _BARS_PER_EPIC
+
+
+@respx.mock
+async def test_history_endpoint_serves_intraday_with_resolution_query(
+    test_engine: AsyncEngine, database_url: str
+) -> None:
+    _mock_capital()
+
+    async with (
+        CapitalClient.create(_settings()) as capital,
+        AsyncSession(test_engine, expire_on_commit=False) as session,
+        prices_service_cm(session, capital) as svc,
+    ):
+        await svc.backfill(resolution="HOUR")
+
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/api/prices/US500/history", params={"resolution": "HOUR", "limit": 2}
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 2
+    assert all(c["resolution"] == "HOUR" for c in body)
+    # most recent 2, oldest first
+    assert [c["ts"] for c in body] == [
+        "2026-05-13T00:00:00+00:00",
+        "2026-05-14T00:00:00+00:00",
+    ]

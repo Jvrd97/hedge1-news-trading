@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from src.prices.adapters import to_candles
@@ -24,12 +24,13 @@ _RAW_ONE_BAR = {
 
 def test_to_candles_converts_each_bid_ask_pair_to_its_midpoint() -> None:
     bars = PricesResponseRaw.model_validate(_RAW_ONE_BAR).prices
-    candles = to_candles("US500", bars)
+    candles = to_candles("US500", bars, resolution="DAY")
 
     assert len(candles) == 1
     candle = candles[0]
     assert candle.epic == "US500"
-    assert candle.ts == date(2026, 5, 10)
+    assert candle.ts == datetime(2026, 5, 10, 0, 0, 0, tzinfo=UTC)
+    assert candle.resolution == "DAY"
     assert candle.open == Decimal("5401.0")
     assert candle.high == Decimal("5451.0")
     assert candle.low == Decimal("5391.0")
@@ -50,7 +51,7 @@ def test_to_candles_maps_missing_volume_to_none() -> None:
         ]
     }
     bars = PricesResponseRaw.model_validate(raw).prices
-    candles = to_candles("GOLD", bars)
+    candles = to_candles("GOLD", bars, resolution="DAY")
 
     assert candles[0].volume is None
     assert candles[0].open == Decimal("2")
@@ -71,7 +72,29 @@ def test_to_candles_preserves_bar_order_and_epic() -> None:
         ]
     }
     bars = PricesResponseRaw.model_validate(raw).prices
-    candles = to_candles("OIL_CRUDE", bars)
+    candles = to_candles("OIL_CRUDE", bars, resolution="DAY")
 
-    assert [c.ts for c in candles] == [date(2026, 5, d) for d in (10, 11, 12)]
+    assert [c.ts for c in candles] == [
+        datetime(2026, 5, d, 0, 0, 0, tzinfo=UTC) for d in (10, 11, 12)
+    ]
     assert all(c.epic == "OIL_CRUDE" for c in candles)
+
+
+def test_to_candles_keeps_intraday_time_component_for_hour_resolution() -> None:
+    raw = {
+        "prices": [
+            {
+                "snapshotTimeUTC": "2026-05-10T14:00:00",
+                "openPrice": {"bid": "100", "ask": "102"},
+                "highPrice": {"bid": "100", "ask": "102"},
+                "lowPrice": {"bid": "100", "ask": "102"},
+                "closePrice": {"bid": "100", "ask": "102"},
+                "lastTradedVolume": "1",
+            }
+        ]
+    }
+    bars = PricesResponseRaw.model_validate(raw).prices
+    candles = to_candles("US500", bars, resolution="HOUR")
+
+    assert candles[0].ts == datetime(2026, 5, 10, 14, 0, 0, tzinfo=UTC)
+    assert candles[0].resolution == "HOUR"
