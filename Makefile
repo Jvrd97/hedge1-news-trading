@@ -93,7 +93,14 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 	git pull --ff-only origin main
 	$(COMPOSE) up -d --build --remove-orphans
 	$(COMPOSE) exec -T hedge1-web alembic upgrade head
-	-$(MAKE) load-epics  # leading "-" tolerates 429 from Capital.com without failing deploy
+	@count=$$($(COMPOSE) exec -T postgres psql -U hedge1 -d hedge1 -tAc "SELECT count(*) FROM capital_com_epics" 2>/dev/null || echo 0); \
+		echo "  capital_com_epics rows: $$count"; \
+		if [ "$$count" = "0" ]; then \
+			echo "  → empty table — running load-epics"; \
+			$(MAKE) load-epics || echo "  ⚠ load-epics failed (continuing deploy)"; \
+		else \
+			echo "  → table populated, skipping load-epics (run 'make load-epics' manually to refresh)"; \
+		fi
 	@sleep 3
 	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 
