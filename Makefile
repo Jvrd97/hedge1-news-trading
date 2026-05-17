@@ -12,6 +12,7 @@ ENV_FILE ?= $(shell \
 	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
+
 .PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod
 
 help:  ## Show this help.
@@ -91,5 +92,5 @@ update-prod:  ## Pull main + rebuild containers + run migrations + smoke test (r
 	$(COMPOSE) exec -T hedge1-web alembic upgrade head
 	@sleep 3
 	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
-	$(MAKE) up
+
 
