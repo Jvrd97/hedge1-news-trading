@@ -12,7 +12,7 @@ ENV_FILE ?= $(shell \
 	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev
+.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -85,6 +85,9 @@ redeploy:  ## Rebuild + recreate both web and frontend.
 clean:  ## Stop and remove volumes (DESTROYS database).
 	$(COMPOSE) down -v
 
-update-prod:
-	git pull origin main && \
-	$(MAKE) redeploy
+update-prod:  ## Pull main + rebuild containers + run migrations + smoke test (run ON THE SERVER).
+	git pull --ff-only origin main
+	$(COMPOSE) up -d --build --remove-orphans
+	$(COMPOSE) exec -T hedge1-web alembic upgrade head
+	@sleep 3
+	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
