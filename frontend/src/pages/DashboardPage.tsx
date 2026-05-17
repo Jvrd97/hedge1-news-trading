@@ -45,6 +45,7 @@ interface PnlBuckets {
   wins: number;
   losses: number;
   open: number;
+  closed: number;
   byStatus: Record<string, number>;
 }
 
@@ -54,14 +55,20 @@ function bucketizeTrades(trades: Trade[]): PnlBuckets {
     wins: 0,
     losses: 0,
     open: 0,
+    closed: 0,
     byStatus: {},
   };
   for (const t of trades) {
-    buckets.byStatus[t.status] = (buckets.byStatus[t.status] ?? 0) + 1;
+    // Bucket label: CLOSED if closed_at is set, otherwise the raw FSM status.
+    // The donut should distinguish stop-lossed/take-profited rows from still-
+    // open CONFIRMED rows — they're functionally different.
+    const bucketKey = t.closed_at !== null ? "CLOSED" : t.status;
+    buckets.byStatus[bucketKey] = (buckets.byStatus[bucketKey] ?? 0) + 1;
     if (t.closed_at === null) {
-      buckets.open += 1;
+      if (t.status !== "FAILED") buckets.open += 1;
       continue;
     }
+    buckets.closed += 1;
     if (t.closed_price === null) continue;
     const entry = Number(t.entry_price_estimate);
     const exit = Number(t.closed_price);
@@ -80,6 +87,7 @@ const STATUS_COLORS: Record<string, string> = {
   SENT: "#60a5fa",
   CONFIRMED: "#34d399",
   FAILED: "#f87171",
+  CLOSED: "#94a3b8",
 };
 
 const DECISION_COLORS: Record<string, string> = {
@@ -236,7 +244,9 @@ function TradesCard() {
       <CardHeader className="pb-3">
         <CardTitle className="text-base">Trades · realized P&L</CardTitle>
         <CardDescription className="text-xs">
-          {isLoading ? "Loading…" : `${data?.length ?? 0} total · ${buckets.open} open`}
+          {isLoading
+            ? "Loading…"
+            : `${data?.length ?? 0} total · ${buckets.open} open · ${buckets.closed} closed`}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-center justify-around gap-4">

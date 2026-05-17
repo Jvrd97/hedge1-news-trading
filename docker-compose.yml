@@ -130,6 +130,45 @@ services:
       timeout: 3s
       retries: 3
 
+  # Reconciles broker-side trade closures (stop-loss, take-profit, manual)
+  # back into our `trades` table every 60s by invoking the stateless CLI
+  # command `hedge1-cli reconcile-trades`. Per ADR-0010 the CLI is the only
+  # entrypoint — this container is just a thin shell loop around it so the
+  # cadence lives in compose rather than in-process.
+  hedge1-reconciler:
+    image: hedge1:local
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
+      CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
+      CAPITAL_COM_PASSWORD: ${CAPITAL_COM_PASSWORD:-}
+      CAPITAL_COM_BASE_URL: ${CAPITAL_COM_BASE_URL:-https://demo-api-capital.backend-capital.com}
+      CAPITAL_COM_MODE: ${CAPITAL_COM_MODE:-demo}
+      LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
+      ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
+      RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}
+    entrypoint: []
+    command:
+      - "sh"
+      - "-c"
+      - |
+        while true; do
+          python -m src.cli.main reconcile-trades || true
+          sleep "${RECONCILE_INTERVAL_SECONDS:-60}"
+        done
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
   frontend:
     build:
       context: ./frontend/

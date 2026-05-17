@@ -19,6 +19,7 @@ from src.execution.asset_mapping import (
 )
 from src.execution.enums import AssetCode
 from src.execution.executor import ExecutionServiceImpl
+from src.execution.reconciler import ReconcileResult, reconcile_open_trades
 from src.execution.schemas import TradeDTO, TradeIntentDTO
 
 if TYPE_CHECKING:
@@ -88,11 +89,13 @@ __all__ = [
     "AssetCode",
     "CapitalEpic",
     "ExecutionService",
+    "ReconcileResult",
     "TradeDTO",
     "TradeIntentDTO",
     "UnsupportedAssetError",
     "create_trade_intent",
     "execution_service_cm",
     "list_recent_trades",
+    "reconcile_open_trades",
     "resolve_epic",
 ]

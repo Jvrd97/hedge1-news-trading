@@ -6,6 +6,7 @@ boundaries (ADR-0011: each external call gets its own short transaction).
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -147,3 +148,44 @@ async def list_recent_trades(session: AsyncSession, limit: int = 50) -> list[Tra
     stmt = select(Trade).order_by(Trade.created_at.desc()).limit(limit)
     result = await session.execute(stmt)
     return list(result.scalars())
+
+
+async def list_trades_pending_close_check(session: AsyncSession) -> list[Trade]:
+    """CONFIRMED trades that have a broker deal id and aren't yet marked closed.
+
+    These are the candidates the reconciler diffs against the broker's open
+    positions list — any whose deal id is no longer open server-side has been
+    closed (stop-loss / take-profit / manual) and needs its close recorded.
+    """
+    stmt = (
+        select(Trade)
+        .where(
+            Trade.status == TradeStatus.CONFIRMED.value,
+            Trade.closed_at.is_(None),
+            Trade.broker_order_id.is_not(None),
+        )
+        .order_by(Trade.created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars())
+
+
+async def mark_trade_closed(
+    session: AsyncSession,
+    *,
+    trade_id: int,
+    closed_at: datetime,
+    closed_price: Decimal,
+) -> Trade | None:
+    """UPDATE one trade with its broker-side close. Returns the refreshed row.
+
+    Idempotent: only matches rows where `closed_at IS NULL`, so a concurrent
+    reconciler run that already closed the row results in a no-op (None return).
+    """
+    trade = await session.get(Trade, trade_id)
+    if trade is None or trade.closed_at is not None:
+        return trade
+    trade.closed_at = closed_at
+    trade.closed_price = closed_price
+    await session.flush()
+    return trade

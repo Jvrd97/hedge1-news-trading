@@ -14,9 +14,11 @@ from src.shared.clients.capital_com.models import CapitalComEpic
 from src.shared.clients.capital_com.schemas import (
     Account,
     AccountPreferences,
+    ActivityEntry,
     ConfirmsResponse,
     DealingRules,
     MarketDetails,
+    OpenPosition,
     PlaceOrderResponse,
     PriceBarRaw,
 )
@@ -24,6 +26,7 @@ from src.shared.clients.capital_com.schemas import (
 __all__ = [
     "Account",
     "AccountPreferences",
+    "ActivityEntry",
     "CapitalAuthError",
     "CapitalClient",
     "CapitalComEpic",
@@ -34,6 +37,7 @@ __all__ = [
     "DealingRules",
     "IncompatibleAccountConfig",
     "MarketDetails",
+    "OpenPosition",
     "PlaceOrderResponse",
     "PriceBarRaw",
 ]

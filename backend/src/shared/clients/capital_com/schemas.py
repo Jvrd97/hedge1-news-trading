@@ -187,3 +187,96 @@ class PricesResponseRaw(_CapitalModel):
     """`/prices/{epic}` narrowed to the bar list — used by `get_price_history`."""
 
     prices: list[PriceBarRaw]
+
+
+# ── Open positions (GET /api/v1/positions) ──────────────────────────────────
+
+
+class _OpenPositionPositionBlockRaw(_CapitalModel):
+    deal_id: str = Field(alias="dealId")
+    direction: str
+    size: Decimal
+    level: Decimal | None = None  # open level — present on real positions
+
+
+class _OpenPositionMarketBlockRaw(_CapitalModel):
+    epic: str
+
+
+class _OpenPositionRaw(_CapitalModel):
+    position: _OpenPositionPositionBlockRaw
+    market: _OpenPositionMarketBlockRaw
+
+
+class OpenPositionsResponseRaw(_CapitalModel):
+    positions: list[_OpenPositionRaw]
+
+
+@dataclass(frozen=True)
+class OpenPosition:
+    """Flattened broker open-position view — what `reconcile_open_trades` cares about."""
+
+    deal_id: str
+    epic: str
+    direction: str
+    size: Decimal
+
+
+# ── Account activity (GET /api/v1/history/activity) ─────────────────────────
+
+
+class _ActivityDetailsRaw(_CapitalModel):
+    """The `details` block returned when `/history/activity?detailed=true` is
+    requested. Only the fields the reconciler uses are declared (rest ignored).
+
+    `working_order_id` is the bridge from our stored `broker_order_id` (which
+    is the *working order's* dealId returned by `/confirms`) to the *position's*
+    dealId carried at the top level of an activity row.
+    """
+
+    deal_reference: str | None = Field(default=None, alias="dealReference")
+    working_order_id: str | None = Field(default=None, alias="workingOrderId")
+    level: Decimal | None = None
+    size: Decimal | None = None
+    direction: str | None = None
+
+
+class ActivityEntryRaw(_CapitalModel):
+    """One row in `/history/activity?detailed=true`.
+
+    A position OPEN is `type=POSITION, status=ACCEPTED, source=USER`; a CLOSE
+    is `type=POSITION, status=ACCEPTED, source in {SL,TP,USER}` with a later
+    timestamp and the opposite `details.direction`. Capital.com does NOT emit
+    `status=CLOSED` — closes are also `ACCEPTED`. `dealId` is the position
+    id and is the SAME for open and subsequent close.
+    """
+
+    date_utc: datetime = Field(alias="dateUTC")
+    epic: str | None = None
+    deal_id: str | None = Field(default=None, alias="dealId")
+    type: str | None = None
+    status: str | None = None
+    source: str | None = None
+    details: _ActivityDetailsRaw | None = None
+
+
+class ActivityResponseRaw(_CapitalModel):
+    activities: list[ActivityEntryRaw]
+
+
+@dataclass(frozen=True)
+class ActivityEntry:
+    """Flattened activity entry. `details.*` fields are surfaced inline when
+    the caller passed `detailed=true`; absent rows have these as None."""
+
+    date_utc: datetime
+    deal_id: str | None
+    epic: str | None
+    type: str | None
+    status: str | None
+    source: str | None
+    deal_reference: str | None
+    working_order_id: str | None
+    level: Decimal | None
+    size: Decimal | None
+    direction: str | None

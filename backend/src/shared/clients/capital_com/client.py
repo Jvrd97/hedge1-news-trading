@@ -38,12 +38,16 @@ from src.shared.clients.capital_com.schemas import (
     AccountPreferences,
     AccountPreferencesRaw,
     AccountsResponse,
+    ActivityEntry,
+    ActivityResponseRaw,
     ConfirmsResponse,
     ConfirmsResponseRaw,
     DealingRules,
     MarketDetails,
     MarketDetailsRaw,
     MarketSnapshotResponseRaw,
+    OpenPosition,
+    OpenPositionsResponseRaw,
     PlaceOrderResponse,
     PlaceOrderResponseRaw,
     PriceBarRaw,
@@ -61,8 +65,17 @@ _POSITIONS_PATH = "/api/v1/positions"
 _CONFIRMS_PATH = "/api/v1/confirms"
 _PRICES_PATH = "/api/v1/prices"
 _MARKET_NAV_PATH = "/api/v1/marketnavigation"
+_ACTIVITY_PATH = "/api/v1/history/activity"
 # Capital.com nests instruments deep; hard cap prevents pathological loops.
 _MAX_NAV_DEPTH = 12
+
+
+def _format_capital_dt(dt: datetime) -> str:
+    """Capital.com `/history/activity` expects naive ISO-8601 (no `Z`, no offset).
+    We always send UTC. A naive input is treated as already-UTC."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
 
 class CapitalClient:
@@ -253,6 +266,61 @@ class CapitalClient:
             deal_status=raw.deal_status,
             reason=raw.reason,
         )
+
+    async def get_open_positions(self) -> list[OpenPosition]:
+        """List broker-side open positions. Used by the reconciler to detect
+        server-side closures (SL/TP/manual): any DB trade with a `broker_order_id`
+        whose `dealId` is no longer in this list has been closed at the broker."""
+        response = await self._authed_get(_POSITIONS_PATH)
+        parsed = OpenPositionsResponseRaw.model_validate(response.json())
+        return [
+            OpenPosition(
+                deal_id=item.position.deal_id,
+                epic=item.market.epic,
+                direction=item.position.direction,
+                size=item.position.size,
+            )
+            for item in parsed.positions
+        ]
+
+    async def get_account_activity(
+        self,
+        *,
+        from_dt: datetime,
+        to_dt: datetime | None = None,
+    ) -> list[ActivityEntry]:
+        """Account activity history, newest first as returned by the broker.
+
+        The reconciler scans this for `type=POSITION, status=CLOSED` entries to
+        recover the close price and timestamp of a position that disappeared
+        from `/positions`. `from_dt` is required (Capital.com rejects an
+        unbounded request); pass the open-time of the oldest trade you need to
+        reconcile, minus a small safety margin.
+        """
+        # `detailed=true` is required for `details.workingOrderId` and the
+        # close `level`/`direction` we need to reconcile a close back into the DB.
+        params = [("from", _format_capital_dt(from_dt)), ("detailed", "true")]
+        if to_dt is not None:
+            params.append(("to", _format_capital_dt(to_dt)))
+        query = "&".join(f"{k}={v}" for k, v in params)
+        response = await self._authed_get(f"{_ACTIVITY_PATH}?{query}")
+        parsed = ActivityResponseRaw.model_validate(response.json())
+        return [
+            ActivityEntry(
+                date_utc=row.date_utc,
+                deal_id=row.deal_id,
+                epic=row.epic,
+                type=row.type,
+                status=row.status,
+                source=row.source,
+                deal_reference=row.details.deal_reference if row.details else None,
+                working_order_id=row.details.working_order_id if row.details else None,
+                level=row.details.level if row.details else None,
+                size=row.details.size if row.details else None,
+                direction=row.details.direction if row.details else None,
+            )
+            for row in parsed.activities
+        ]
 
     async def get_price_history(
         self,

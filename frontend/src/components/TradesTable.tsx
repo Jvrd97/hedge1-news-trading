@@ -145,7 +145,7 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
               )}
             </TableCell>
             <TableCell>
-              <StatusBadge status={trade.status} />
+              <StatusBadge status={trade.status} closed={isClosed} />
             </TableCell>
             <TableCell
               className="font-mono text-xs text-muted-foreground"
