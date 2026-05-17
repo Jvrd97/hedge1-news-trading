@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from src.dashboard.router import router as dashboard_router
 from src.health.router import router as health_router
 from src.prices.api import router as prices_router
+from src.shared.clients.capital_com.api import router as epics_router
 from src.shared.http_logging import HttpAccessLogMiddleware
 from src.shared.logging import configure_logging
 
@@ -31,7 +32,8 @@ def create_app() -> FastAPI:
     app.include_router(health_router, prefix="/api")
     app.include_router(dashboard_router, prefix="/api")
     app.include_router(prices_router, prefix="/api")
-    
+    app.include_router(epics_router, prefix="/api")
+
     dist_dir = Path(os.getenv(FRONTEND_DIST_ENV, DEFAULT_FRONTEND_DIST))
     if dist_dir.is_dir():
         app.mount("/", StaticFiles(directory=dist_dir, html=True), name="frontend")

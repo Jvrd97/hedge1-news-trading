@@ -52,7 +52,7 @@ function SummaryBlock({ stats }: { stats: LlmPeriodStats }) {
       </div>
       <div>
         <p className="text-xs text-muted-foreground">
-          Qwen confidence (min / avg / max)
+          Filter confidence (min / avg / max)
         </p>
         <p className="text-lg font-mono">
           {fmtConfidence(stats.qwen_confidence_min)} /{" "}
@@ -104,7 +104,7 @@ export function AiPage() {
   const canLoadMore = (calls?.length ?? 0) >= limit;
 
   return (
-    <main className="min-h-dvh bg-background text-foreground p-8">
+    <main className="min-h-dvh bg-background text-foreground p-3 sm:p-6 md:p-8">
       <Card className="w-full max-w-6xl mx-auto">
         <CardHeader>
           <div className="flex items-center justify-between">

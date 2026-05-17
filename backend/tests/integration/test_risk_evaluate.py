@@ -137,6 +137,14 @@ async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[typ
     async with test_engine.begin() as conn:
         for stmt in statements:
             await conn.execute(text(stmt))
+        # Risk now validates signal.asset against capital_com_epics — seed the
+        # epic that fixture signals use so the gate passes.
+        await conn.execute(
+            text(
+                "INSERT INTO capital_com_epics (epic, tradeable) VALUES ('US500', true)"
+                " ON CONFLICT (epic) DO UPDATE SET tradeable = EXCLUDED.tradeable"
+            )
+        )
     yield
     async with test_engine.begin() as conn:
         for stmt in statements:
@@ -220,7 +228,7 @@ async def test_happy_path_persists_a_trade_intent(test_engine: AsyncEngine) -> N
 
     assert intent is not None
     assert intent.signal_id == signal_id
-    assert intent.asset == "SPY"
+    assert intent.asset == "US500"
     assert intent.direction == "BUY"
     assert intent.size > Decimal("0")
 

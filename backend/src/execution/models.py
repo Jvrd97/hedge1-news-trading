@@ -36,8 +36,8 @@ class TradeIntent(Base):
     signal_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("signals.id"), nullable=False, unique=True
     )
-    asset: Mapped[str] = mapped_column(String(8), nullable=False)
-    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    asset: Mapped[str] = mapped_column(String(50), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
     size: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     take_profit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     stop_loss_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
@@ -56,8 +56,8 @@ class Trade(Base):
     intent_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("trade_intents.id"), nullable=False, unique=True
     )
-    asset: Mapped[str] = mapped_column(String(8), nullable=False)
-    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    asset: Mapped[str] = mapped_column(String(50), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
     size: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     entry_price_estimate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     take_profit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)

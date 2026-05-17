@@ -21,6 +21,8 @@ import src.portfolio.models  # noqa: F401 — register AccountSnapshot with Base
 import src.analysis.models  # noqa: F401 — register LLMCall / Signal with Base.metadata
 import src.execution.models  # noqa: F401 — register TradeIntent / Trade with Base.metadata
 import src.prices.models  # noqa: F401 — register Price with Base.metadata
+import src.shared.clients.capital_com.models  # noqa: F401 — register CapitalComMarket with Base.metadata
+import src.orchestrator.models  # noqa: F401 — register OrchestratorRun with Base.metadata
 
 config = context.config
 

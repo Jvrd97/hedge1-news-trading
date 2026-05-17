@@ -29,7 +29,7 @@ export function AccountPage() {
   const syncError = syncMutation.error?.message;
 
   return (
-    <main className="min-h-dvh bg-background text-foreground p-8">
+    <main className="min-h-dvh bg-background text-foreground p-3 sm:p-6 md:p-8">
       <Card className="w-full max-w-5xl mx-auto">
         <CardHeader>
           <div className="flex items-center justify-between">

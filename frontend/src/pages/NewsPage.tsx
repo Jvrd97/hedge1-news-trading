@@ -23,12 +23,12 @@ export function NewsPage() {
   const lastFetch = fetchMutation.data;
 
   return (
-    <main className="min-h-dvh bg-background text-foreground p-8">
+    <main className="min-h-dvh bg-background text-foreground p-3 sm:p-6 md:p-8">
       <Card className="w-full max-w-5xl mx-auto">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle>hedge1 — news</CardTitle>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {statusBadge()}
               <Button
                 size="sm"

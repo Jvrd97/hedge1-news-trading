@@ -76,7 +76,7 @@ The dump is mostly about a new frontend "tickers" page showing long daily-candle
 - **Scope**: medium
 - **Needs /grill-me**: yes (provider swap touches analysis/ ingestion; may need ADR)
 - **Blocks**: none
-- **Blocked by**: none
+- **Blocked by**: nonew
 
 **Already decided** (from dump):
 - GDELT is being dropped — works poorly, has limitations.

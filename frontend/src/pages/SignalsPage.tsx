@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { PipelineLogsPanel } from "@/components/PipelineLogsPanel";
 import { PipelineProgress } from "@/components/PipelineProgress";
 import { SignalsTable } from "@/components/SignalsTable";
 import {
@@ -23,6 +24,14 @@ export function SignalsPage() {
   const { data, isLoading, isError, dataUpdatedAt } = useSignalsQuery(50);
   const pipelineMutation = useRunPipelineMutation();
   const { data: progress } = usePipelineProgressQuery();
+  const [logsOpen, setLogsOpen] = useState<boolean>(() => {
+    const stored = localStorage.getItem("signals:logsOpen");
+    return stored === null ? true : stored === "1";
+  });
+
+  useEffect(() => {
+    localStorage.setItem("signals:logsOpen", logsOpen ? "1" : "0");
+  }, [logsOpen]);
 
   const running = progress?.running ?? false;
   const wasRunning = useRef(false);
@@ -52,37 +61,57 @@ export function SignalsPage() {
     (pipelineMutation.isError ? "failed to start pipeline" : null);
 
   return (
-    <main className="min-h-dvh bg-background text-foreground p-8">
-      <Card className="w-full max-w-5xl mx-auto">
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle>hedge1 — signals</CardTitle>
-            <div className="flex items-center gap-2">
-              {statusBadge()}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => pipelineMutation.mutate()}
-                disabled={running || pipelineMutation.isPending}
-                title="Trigger one full pipeline cycle: GDELT → Qwen → GPT"
-              >
-                {running ? "Running…" : "Run pipeline"}
-              </Button>
+    <main className="min-h-dvh bg-background text-foreground p-3 sm:p-6 md:p-8">
+      <div
+        className={`grid grid-cols-1 gap-4 w-full max-w-[1600px] mx-auto ${
+          logsOpen ? "xl:grid-cols-[minmax(0,1fr)_440px]" : ""
+        }`}
+      >
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <CardTitle>hedge1 — signals</CardTitle>
+              <div className="flex items-center gap-2">
+                {statusBadge()}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setLogsOpen((v) => !v)}
+                  title={logsOpen ? "Hide pipeline logs" : "Show pipeline logs"}
+                  aria-expanded={logsOpen}
+                >
+                  {logsOpen ? "Hide logs" : "Show logs"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => pipelineMutation.mutate()}
+                  disabled={running || pipelineMutation.isPending}
+                  title="Trigger one full pipeline cycle: GDELT → Qwen → GPT"
+                >
+                  {running ? "Running…" : "Run pipeline"}
+                </Button>
+              </div>
             </div>
+            <CardDescription>
+              LLM analysis pipeline · auto-refreshes every 30 s
+              {lastUpdated ? ` · last updated ${lastUpdated}` : ""}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {progress ? <PipelineProgress progress={progress} /> : null}
+            <SignalsTable items={data ?? []} />
+            {triggerError ? (
+              <p className="text-sm text-destructive font-mono">{triggerError}</p>
+            ) : null}
+          </CardContent>
+        </Card>
+        {logsOpen ? (
+          <div className="xl:sticky xl:top-16 xl:self-start xl:h-[calc(100dvh-6rem)]">
+            <PipelineLogsPanel />
           </div>
-          <CardDescription>
-            LLM analysis pipeline · auto-refreshes every 30 s
-            {lastUpdated ? ` · last updated ${lastUpdated}` : ""}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {progress ? <PipelineProgress progress={progress} /> : null}
-          <SignalsTable items={data ?? []} />
-          {triggerError ? (
-            <p className="text-sm text-destructive font-mono">{triggerError}</p>
-          ) : null}
-        </CardContent>
-      </Card>
+        ) : null}
+      </div>
     </main>
   );
 }

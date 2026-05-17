@@ -2,10 +2,26 @@ import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
 
+export interface QwenConfig {
+  model: string;
+  ollama_url: string;
+  relevance_threshold: number;
+}
+
+export interface OpenAIConfig {
+  filter_model: string;
+  classifier_model: string;
+  synthesizer_model: string;
+  daily_budget_usd: number;
+  key_present: boolean;
+}
+
 export interface LlmHealth {
   ollama: "ok" | "down" | "model_missing";
   qwen_model: string | null;
   openai: "configured" | "missing";
+  qwen_config: QwenConfig;
+  openai_config: OpenAIConfig;
 }
 
 export function useLlmHealthQuery() {

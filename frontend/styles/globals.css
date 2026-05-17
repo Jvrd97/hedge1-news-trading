@@ -116,5 +116,24 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Honour iOS notch / Android gesture bars so the standalone PWA doesn't
+       paint under system chrome. Top inset is handled by the fixed Nav; the
+       rest of the app respects bottom/left/right. */
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    /* Prevent rubber-band horizontal scroll on touch devices when individual
+       tables overflow — each table opts into its own horizontal scroll via
+       `overflow-x-auto`. */
+    overflow-x: hidden;
+  }
+  /* iOS Safari likes to zoom on focus when an input's computed font-size is
+     under 16px. Lock all form inputs to 16px on touch displays only. */
+  @media (hover: none) and (pointer: coarse) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
 }

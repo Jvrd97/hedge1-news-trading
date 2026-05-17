@@ -11,14 +11,11 @@ from enum import StrEnum
 
 
 class AssetCode(StrEnum):
-    """The v1 asset universe. Only SPY is mapped to a Capital.com epic in slice #1."""
+    """The v1 asset universe — the three CFDs the classifier picks between."""
 
-    SPY = "SPY"
-    QQQ = "QQQ"
-    IWM = "IWM"
-    DIA = "DIA"
-    GLD = "GLD"
-    TLT = "TLT"
+    US500 = "US500"
+    GOLD = "GOLD"
+    OIL_CRUDE = "OIL_CRUDE"
 
 
 class Direction(StrEnum):

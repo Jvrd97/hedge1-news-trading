@@ -43,9 +43,6 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
-      QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
       DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
       CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
       CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
@@ -81,9 +78,6 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
-      QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
       DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
       CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
       CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
@@ -110,14 +104,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      ollama:
-        condition: service_started
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      QWEN_MODEL: ${QWEN_MODEL:-qwen2.5:3b-instruct}
       QWEN_RELEVANCE_THRESHOLD: ${QWEN_RELEVANCE_THRESHOLD:-0.6}
       DAILY_LLM_BUDGET_USD: ${DAILY_LLM_BUDGET_USD:-1.0}
       CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
@@ -155,25 +145,11 @@ services:
     volumes:
       - ./frontend/src:/app/src
       - ./frontend/styles:/app/styles
+      - ./frontend/public:/app/public
       - /app/node_modules
     depends_on:
       hedge1-web:
         condition: service_healthy
 
-  ollama:
-    image: ollama/ollama:latest
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    environment:
-      OLLAMA_HOST: 0.0.0.0:11434
-    volumes:
-      - ollama_data:/root/.ollama
-    # Pull qwen:3.5b on startup (comment out if you want manual control)
-    # entrypoint: /bin/sh
-    # command: -c "ollama serve &/PID=$$! && sleep 2 && ollama pull qwen:3.5b && wait $$PID"
-
-
 volumes:
   postgres_data:
-  ollama_data:

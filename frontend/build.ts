@@ -135,6 +135,20 @@ const result = await Bun.build({
   ...cliConfig,
 });
 
+// Copy ./public/* into dist/ so the PWA manifest, service worker, and icons
+// land at their site-root URLs alongside the bundled SPA. Done after the
+// build so Bun's hashed asset emission doesn't conflict with our fixed names.
+const publicDir = path.join(process.cwd(), "public");
+if (existsSync(publicDir)) {
+  const publicFiles = [...new Bun.Glob("**/*").scanSync({ cwd: publicDir, onlyFiles: true })];
+  for (const rel of publicFiles) {
+    const src = path.join(publicDir, rel);
+    const dest = path.join(outdir, rel);
+    await Bun.write(dest, Bun.file(src));
+  }
+  console.log(`📦 Copied ${publicFiles.length} public asset(s) to ${outdir}`);
+}
+
 const end = performance.now();
 
 const outputTable = result.outputs.map(output => ({

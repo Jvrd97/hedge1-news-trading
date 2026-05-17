@@ -20,7 +20,7 @@ export function HealthPage() {
   };
 
   return (
-    <main className="min-h-dvh bg-background text-foreground flex items-center justify-center p-8">
+    <main className="min-h-dvh bg-background text-foreground flex items-center justify-center p-4 sm:p-8">
       <Card className="w-full max-w-md">
         <CardHeader>
           <div className="flex items-center justify-between">

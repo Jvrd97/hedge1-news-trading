@@ -15,18 +15,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis.api import Direction, SignalDTO
 from src.execution.api import (
-    TRACER_ASSET,
-    AssetCode,
     ExecutionService,
     TradeIntentDTO,
     create_trade_intent,
-    resolve_epic,
 )
 from src.portfolio.api import PortfolioService
 from src.shared.clients.capital_com import CapitalClient, DealingRules
+from src.shared.clients.capital_com.repo import get_tradeable_epics
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
+
+# Temporary global notional multiplier. A €1000 demo balance x max_position_pct
+# x confidence is too small to clear most epics' `min_deal_size` (indices and
+# OIL_CRUDE need ≥ 1 contract). Until each row in `capital_com_epics` carries
+# its own size multiplier (planned next), we apply a flat 100x to notional so
+# trades can actually open in demo. This effectively assumes ~100x leverage —
+# fine for demo, MUST go before live trading is enabled.
+# TODO(epic-sizing): replace with capital_com_epics.size_multiplier column.
+_DEMO_NOTIONAL_MULTIPLIER: Decimal = Decimal("100")
 
 
 @dataclass(frozen=True)
@@ -86,7 +93,7 @@ def _compute_size(
     """
     if mid_price <= 0 or deal_size_step <= 0:
         return Decimal("0")
-    notional = equity * max_position_pct * confidence
+    notional = equity * max_position_pct * confidence * _DEMO_NOTIONAL_MULTIPLIER
     raw_size = notional / mid_price
     steps = (raw_size / deal_size_step).to_integral_value(rounding=ROUND_DOWN)
     return steps * deal_size_step
@@ -119,11 +126,21 @@ class RiskServiceImpl:
         if signal.direction is Direction.NONE:
             return None
 
-        # slice #1 is single-asset — every signal is, in practice, about SPY.
-        asset = TRACER_ASSET
-        if await self._execution.has_active_trade_for_asset(asset.value):
+        # `signal.asset` is the Capital.com epic the LLM picked from the
+        # tradeable-epics whitelist (see analysis/adapters/openai.py system
+        # prompt). Validate it against the DB — the LLM can still hallucinate.
+        epic = signal.asset
+        tradeable_rows = await get_tradeable_epics(self._session)
+        tradeable = {row.epic for row in tradeable_rows}
+        if epic not in tradeable:
+            logger.warning(
+                "risk_skip_untradeable_epic signal_id=%d epic=%s", signal.id, epic
+            )
+            return None
+
+        if await self._execution.has_active_trade_for_asset(epic):
             logger.info(
-                "risk_skip_active_trade asset=%s signal_id=%d", asset.value, signal.id
+                "risk_skip_active_trade epic=%s signal_id=%d", epic, signal.id
             )
             return None
 
@@ -134,7 +151,7 @@ class RiskServiceImpl:
             logger.warning("risk_skip_missing_prices signal_id=%d", signal.id)
             return None
 
-        inputs = await self._gather_inputs(asset)
+        inputs = await self._gather_inputs(epic)
 
         if not _tp_sl_on_correct_side(signal.direction, entry, take_profit, stop_loss):
             logger.warning(
@@ -169,7 +186,7 @@ class RiskServiceImpl:
         intent = await create_trade_intent(
             self._session,
             signal_id=signal.id,
-            asset=asset.value,
+            asset=epic,
             direction=signal.direction.value,
             size=size,
             take_profit_price=take_profit,
@@ -184,9 +201,8 @@ class RiskServiceImpl:
         )
         return intent
 
-    async def _gather_inputs(self, asset: AssetCode) -> RiskInputs:
-        """Collect equity, a fresh quote, and dealing rules for one asset."""
-        epic = resolve_epic(asset).epic
+    async def _gather_inputs(self, epic: str) -> RiskInputs:
+        """Collect equity, a fresh quote, and dealing rules for one epic."""
         snapshot = await self._portfolio.snapshot_account()
         quote = await self._capital.get_quote(epic)
         market = await self._capital.get_market_details(epic)

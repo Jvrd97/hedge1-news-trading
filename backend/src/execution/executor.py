@@ -15,8 +15,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.execution import repo
-from src.execution.asset_mapping import resolve_epic
-from src.execution.enums import AssetCode, TradeEvent, TradeStatus
+from src.execution.enums import TradeEvent, TradeStatus
 from src.execution.models import Trade
 from src.execution.schemas import TradeDTO, TradeIntentDTO
 from src.shared.clients.capital_com import (
@@ -118,7 +117,9 @@ class ExecutionServiceImpl:
         return repo.to_trade_dto(trade)
 
     async def _drive(self, trade: Trade, intent: TradeIntentDTO) -> TradeDTO:
-        epic = resolve_epic(AssetCode(intent.asset)).epic
+        # `intent.asset` is the Capital.com epic chosen upstream from the
+        # tradeable-epics whitelist; no enum resolution needed.
+        epic = intent.asset
 
         # TX2: place the order, then transition based on the broker's response.
         try:

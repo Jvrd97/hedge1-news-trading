@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <title>Hedge1 — offline</title>
+    <style>
+      :root { color-scheme: dark; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: #0a0a0a;
+        color: #e5e5e5;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .wrap {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 24px;
+        text-align: center;
+      }
+      h1 { font-size: 20px; color: #22c55e; margin: 0; }
+      p { margin: 0; color: #a3a3a3; max-width: 32ch; line-height: 1.4; }
+      button {
+        margin-top: 16px;
+        background: #22c55e;
+        color: #0a0a0a;
+        border: 0;
+        padding: 10px 18px;
+        border-radius: 8px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>hedge1 — offline</h1>
+      <p>No network. Hedge1 needs a live connection to the trading backend.</p>
+      <button onclick="location.reload()">Retry</button>
+    </div>
+  </body>
+</html>

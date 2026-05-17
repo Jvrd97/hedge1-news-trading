@@ -11,6 +11,7 @@ RUN bun install --frozen-lockfile
 COPY tsconfig.json bunfig.toml components.json build.ts ./
 COPY styles ./styles
 COPY src ./src
+COPY public ./public
 RUN bun run build
 
 FROM scratch AS dist

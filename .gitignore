@@ -29,7 +29,10 @@ frontend/dist/
 ops/.env
 secrets/
 credentials.*
-
+issues/
+.claude/
+knowledge/
+docs/
 # Build outputs
 backend/dist/
 backend/build/

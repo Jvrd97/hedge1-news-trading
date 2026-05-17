@@ -1,9 +1,8 @@
 """Maps the internal asset universe to Capital.com epics.
 
-Slice #1 is a single-asset tracer: only SPY is mapped (to the `US500` epic,
-user-confirmed). Other `AssetCode` members exist in the enum but resolving them
-raises `UnsupportedAssetError` until slice #7 wires multi-asset execution. This
-file is hand-edited — there is no auto-discovery.
+The classifier (analysis/) picks one of these epics per news item. Risk consumes
+`signal.asset` as the epic string directly; this module exposes `resolve_epic`
+for downstream consumers that need price decimals or other epic metadata.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from src.execution.enums import AssetCode
 
 
 class UnsupportedAssetError(Exception):
-    """Raised when an asset has no Capital.com epic mapping yet."""
+    """Raised when an asset has no Capital.com epic mapping."""
 
 
 @dataclass(frozen=True)
@@ -25,15 +24,11 @@ class CapitalEpic:
     price_decimals: int
 
 
-# slice #1 maps only SPY. US500 epic + 1 price decimal are user-confirmed.
 ASSET_TO_CAPITAL: dict[AssetCode, CapitalEpic] = {
-    AssetCode.SPY: CapitalEpic(epic="US500", price_decimals=1),
+    AssetCode.US500: CapitalEpic(epic="US500", price_decimals=1),
+    AssetCode.GOLD: CapitalEpic(epic="GOLD", price_decimals=2),
+    AssetCode.OIL_CRUDE: CapitalEpic(epic="OIL_CRUDE", price_decimals=2),
 }
-
-# The single asset the slice #1 tracer trades. The orchestrator analyses all news
-# against the SPY quote, so every signal it produces is, in practice, about SPY;
-# multi-asset resolution from `signal.asset` is slice #7.
-TRACER_ASSET: AssetCode = AssetCode.SPY
 
 
 def resolve_epic(asset: AssetCode) -> CapitalEpic:
@@ -42,5 +37,5 @@ def resolve_epic(asset: AssetCode) -> CapitalEpic:
         return ASSET_TO_CAPITAL[asset]
     except KeyError as exc:
         raise UnsupportedAssetError(
-            f"No Capital.com epic mapped for asset {asset!r} (slice #1 maps only SPY)."
+            f"No Capital.com epic mapped for asset {asset!r}."
         ) from exc

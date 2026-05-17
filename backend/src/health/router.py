@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.analysis.api import get_openai_models
 from src.health.api import HealthStatus
 from src.health.services import HealthServiceImpl
 from src.shared.config import Settings, get_settings
@@ -15,12 +16,28 @@ from src.shared.db.session import get_session
 router = APIRouter(tags=["health"])
 
 
+class QwenConfig(BaseModel):
+    model: str
+    ollama_url: str
+    relevance_threshold: float
+
+
+class OpenAIConfig(BaseModel):
+    filter_model: str
+    classifier_model: str
+    synthesizer_model: str
+    daily_budget_usd: float
+    key_present: bool
+
+
 class LlmHealth(BaseModel):
     """Status of LLM dependencies. `ollama` checks reachability + model availability."""
 
     ollama: str  # "ok" | "down" | "model_missing"
     qwen_model: str | None
     openai: str  # "configured" | "missing"
+    qwen_config: QwenConfig
+    openai_config: OpenAIConfig
 
 
 @router.get("/health", response_model=HealthStatus)
@@ -52,4 +69,21 @@ async def get_llm_health(settings: Settings = Depends(get_settings)) -> LlmHealt
         qwen_status = "down"
 
     openai_status = "configured" if settings.openai_api_key else "missing"
-    return LlmHealth(ollama=qwen_status, qwen_model=matched_model, openai=openai_status)
+    openai_models = get_openai_models()
+    return LlmHealth(
+        ollama=qwen_status,
+        qwen_model=matched_model,
+        openai=openai_status,
+        qwen_config=QwenConfig(
+            model=settings.qwen_model,
+            ollama_url=settings.ollama_url,
+            relevance_threshold=settings.qwen_relevance_threshold,
+        ),
+        openai_config=OpenAIConfig(
+            filter_model=openai_models.filter,
+            classifier_model=openai_models.classifier,
+            synthesizer_model=openai_models.synthesizer,
+            daily_budget_usd=settings.daily_llm_budget_usd,
+            key_present=bool(settings.openai_api_key),
+        ),
+    )

@@ -12,6 +12,14 @@ from src.portfolio.schemas import AccountSnapshotDTO
 
 
 class NewsDTO(BaseModel):
+    """One news row enriched for the News tab.
+
+    `full_text` is the scraped article body — may be `None` when the scraper
+    couldn't reach the source (paywall, redirect, blocked domain). `processed`
+    is True when at least one LLM call references this news_id, i.e. the
+    pipeline has already evaluated it.
+    """
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -21,6 +29,8 @@ class NewsDTO(BaseModel):
     source: str
     published_at: datetime
     fetched_at: datetime
+    full_text: str | None = None
+    processed: bool = False
 
 
 class SignalDTO(BaseModel):

@@ -69,11 +69,13 @@ class CurrentApiClient:
         self, http: httpx.AsyncClient
     ) -> list[dict[str, Any]]:
         """Run both keyword queries in parallel, return the merged list."""
-        oil, gold = await asyncio.gather(
+        oil, gold, bitcoin, economy = await asyncio.gather(
             self._fetch_keyword(http, _OIL_KEYWORDS, "oil"),
             self._fetch_keyword(http, _GOLD_KEYWORDS, "gold"),
+            self._fetch_keyword(http, "bitcoin", "bitcoin"),
+            self._fetch_keyword(http, "economics in usa", "economy"),
         )
-        return [*oil, *gold]
+        return [*oil, *gold, *bitcoin, *economy]
 
     # Legacy single-keyword accessors retained so existing tests / cassettes
     # that call them keep working. New callers should use `fetch_all`.
@@ -84,6 +86,14 @@ class CurrentApiClient:
     async def get_news_gold(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=30.0) as client:
             return await self._fetch_keyword(client, _GOLD_KEYWORDS, "gold")
+
+    async def get_news_bitcoin(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            return await self._fetch_keyword(client, "bitcoin", "bitcoin")
+    
+    async def get_news_economy(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            return await self._fetch_keyword(client, "economics in usa", "economy")
 
     async def save_to_db(
         self,

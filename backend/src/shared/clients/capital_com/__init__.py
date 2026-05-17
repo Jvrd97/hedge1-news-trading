@@ -10,6 +10,7 @@ from src.shared.clients.capital_com.errors import (
     CapitalTransportError,
     IncompatibleAccountConfig,
 )
+from src.shared.clients.capital_com.models import CapitalComEpic
 from src.shared.clients.capital_com.schemas import (
     Account,
     AccountPreferences,
@@ -25,6 +26,7 @@ __all__ = [
     "AccountPreferences",
     "CapitalAuthError",
     "CapitalClient",
+    "CapitalComEpic",
     "CapitalError",
     "CapitalRejectedError",
     "CapitalTransportError",

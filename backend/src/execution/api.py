@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from src.execution import repo
 from src.execution.asset_mapping import (
-    TRACER_ASSET,
     CapitalEpic,
     UnsupportedAssetError,
     resolve_epic,
@@ -86,7 +85,6 @@ async def list_recent_trades(
 # Asset-mapping surface re-exported here so other modules (risk) reach it via
 # `execution.api` only, per ADR-0003 — never `execution.asset_mapping` directly.
 __all__ = [
-    "TRACER_ASSET",
     "AssetCode",
     "CapitalEpic",
     "ExecutionService",

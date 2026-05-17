@@ -47,3 +47,12 @@ async def list_recent(session: AsyncSession, limit: int = 50) -> list[News]:
     stmt = select(News).order_by(News.published_at.desc()).limit(limit)
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+async def update_checkbox(session: AsyncSession, news_id: int, checked: bool) -> None:
+    stmt = select(News).where(News.id == news_id).with_for_update()
+    result = await session.execute(stmt)
+    news_item = result.scalar_one_or_none()
+    if news_item is None:
+        raise ValueError(f"News item with id '{news_id}' not found")
+    news_item.checked = checked
+    await session.commit()

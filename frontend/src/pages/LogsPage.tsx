@@ -60,6 +60,35 @@ export function LogsPage() {
   const [autoscroll, setAutoscroll] = useState(true);
   const { data, isLoading, isError, dataUpdatedAt } = useLogsQuery({ level });
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyAll = async () => {
+    if (!data || data.length === 0) return;
+    const text = data
+      .map(entry => {
+        const extrasKeys = Object.keys(entry.extras).filter(k => k !== "color_message");
+        const extras = extrasKeys.length > 0
+          ? " " + extrasKeys.map(k => `${k}=${JSON.stringify(entry.extras[k])}`).join(" ")
+          : "";
+        return `${entry.timestamp} ${entry.level} ${entry.logger} ${entry.message}${extras}`;
+      })
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard API unavailable (e.g. non-HTTPS context) — fall back
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  };
 
   useEffect(() => {
     if (autoscroll) {
@@ -78,7 +107,7 @@ export function LogsPage() {
     : null;
 
   return (
-    <main className="min-h-dvh bg-background text-foreground p-8">
+    <main className="min-h-dvh bg-background text-foreground p-3 sm:p-6 md:p-8">
       <Card className="w-full max-w-6xl mx-auto">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -104,6 +133,15 @@ export function LogsPage() {
                 title="Scroll to newest entry on update"
               >
                 {autoscroll ? "Autoscroll on" : "Autoscroll off"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleCopyAll}
+                disabled={!data || data.length === 0}
+                title="Copy all visible log entries to clipboard"
+              >
+                {copied ? "Copied!" : "Copy all"}
               </Button>
             </div>
           </div>
