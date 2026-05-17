@@ -134,6 +134,11 @@ def _make_svc(sm: Any) -> AnalysisServiceImpl:
     )
 
 
+@pytest.mark.skip(
+    reason="Qwen primary filter path is temporarily disabled in services._run_filter "
+    "(routes straight to gpt-4o-mini while Ollama endpoint is unresponsive). "
+    "Re-enable this test when the qwen primary path is restored."
+)
 async def test_qwen_path_skips_check_and_reserve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

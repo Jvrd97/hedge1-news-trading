@@ -523,47 +523,14 @@ class AnalysisServiceImpl:
         Propagates LLM-tier and DB exceptions to the caller (the error
         matrix lives in `classify_and_persist`).
         """
-        qwen_result = await self._qwen.filter(title, snippet, text=text)
-        if qwen_result is None:
-            logger.warning(
-                "qwen down -- falling back to gpt-4o-mini filter for news_id=%d",
-                news_id,
-            )
-            return await self._run_openai_filter_fallback(
-                session, news_id, title, snippet, text,
-                cost_tracker=cost_tracker,
-            )
-
-        is_relevant = (
-            qwen_result.relevant and qwen_result.confidence >= self._threshold
+        # Qwen temporarily disabled — Ollama endpoint is unresponsive in
+        # current env and the 30s ReadTimeout was serializing the wave through
+        # the qwen_semaphore. Route every filter call straight to gpt-4o-mini.
+        # Re-enable by restoring the qwen primary path below.
+        return await self._run_openai_filter_fallback(
+            session, news_id, title, snippet, text,
+            cost_tracker=cost_tracker,
         )
-        decision = "relevant" if is_relevant else "irrelevant"
-        await repo.record_llm_call(
-            session,
-            news_id=news_id,
-            model=self._qwen.model,
-            decision=decision,
-            prompt_tokens=qwen_result.prompt_tokens,
-            completion_tokens=qwen_result.completion_tokens,
-            qwen_confidence=Decimal(str(qwen_result.confidence)),
-            raw_response={
-                "relevant": qwen_result.relevant,
-                "confidence": qwen_result.confidence,
-            },
-        )
-        await session.commit()
-        outcome = FilterOutcome(
-            decision=decision,
-            model=self._qwen.model,
-            confidence=float(qwen_result.confidence),
-        )
-        logger.info(
-            "qwen filter: news=%r decision=%s confidence=%.4f",
-            title,
-            decision,
-            qwen_result.confidence,
-        )
-        return outcome, is_relevant
 
     async def _run_openai_filter_fallback(
         self,

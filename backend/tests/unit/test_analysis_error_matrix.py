@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from src.analysis import repo
+from src.analysis.adapters.openai import OpenAIFilterResult
 from src.analysis.exceptions import LLMTimeoutError
 from src.analysis.models import NewsClassification
 from src.analysis.schemas import Classification, Outcome
@@ -123,8 +124,9 @@ class _FakeQwen:
 
 
 class _FakeOpenAI:
-    """Stand-in for OpenAIClient. `classify_news` is the only thing the
-    classifier code path exercises here; behavior is parameterized."""
+    """Stand-in for OpenAIClient. Exposes `classify_relevance` (the filter
+    path now routes straight to gpt-4o-mini while qwen is disabled) and
+    `classify_news` (stage-1 classifier); behavior is parameterized."""
 
     def __init__(
         self,
@@ -134,6 +136,22 @@ class _FakeOpenAI:
     ) -> None:
         self._classify_result = classify_result
         self._classify_raises = classify_raises
+
+    async def classify_relevance(
+        self,
+        title: str,
+        snippet: str,
+        text: str,
+        *,
+        cost_tracker: object | None = None,
+    ) -> OpenAIFilterResult:
+        return OpenAIFilterResult(
+            relevant=True,
+            confidence=0.9,
+            prompt_tokens=10,
+            completion_tokens=1,
+            cost_usd=Decimal("0"),
+        )
 
     async def classify_news(
         self,

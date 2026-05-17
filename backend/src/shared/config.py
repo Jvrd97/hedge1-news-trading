@@ -75,7 +75,7 @@ class Settings(BaseSettings):
         description="Maximum fraction of account equity to risk per trade (e.g. 0.02 = 2%).",
     )
     analysis_openai_concurrency: int = Field(
-        default=8,
+        default=16,
         description=(
             "Max in-flight OpenAI calls (filter fallback + classifier + "
             "synthesizer) during the parallel analysis wave."
