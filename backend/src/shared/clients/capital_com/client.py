@@ -357,7 +357,7 @@ class CapitalClient:
             if depth > _MAX_NAV_DEPTH:
                 return
             path = _MARKET_NAV_PATH if node_id is None else f"{_MARKET_NAV_PATH}/{node_id}"
-            response = await self._authed_get(path)
+            response = await self._get_with_429_retry(path)
             payload = response.json()
             for market in payload.get("markets") or []:
                 epic = market.get("epic")
@@ -369,10 +369,34 @@ class CapitalClient:
                 if not isinstance(child_id, str) or child_id in seen_nodes:
                     continue
                 seen_nodes.add(child_id)
+                # Capital.com throttles ~10 req/s — cheap delay keeps the
+                # marketnavigation walk under the limit without backoff.
+                await asyncio.sleep(0.15)
                 await walk(child_id, depth + 1)
 
         await walk(None, 0)
         return list(epics.items())
+
+    async def _get_with_429_retry(
+        self, path: str, *, max_retries: int = 3
+    ) -> httpx.Response:
+        """`_authed_get` with explicit 429 backoff for the marketnavigation walk.
+
+        Capital.com surfaces 429 as `CapitalTransportError`; catch it and retry
+        with exponential backoff so a single overshoot doesn't abort the whole
+        tree walk.
+        """
+        delay = 1.0
+        for attempt in range(max_retries):
+            try:
+                return await self._authed_get(path)
+            except CapitalTransportError as exc:
+                if "HTTP 429" not in str(exc) or attempt == max_retries - 1:
+                    raise
+                await asyncio.sleep(delay)
+                delay *= 2
+        # Unreachable — loop either returns or raises.
+        raise CapitalTransportError(f"Capital.com {path} 429 retry exhausted")
 
     async def _fetch_market(self, epic: str) -> dict[str, object]:
         """Raw `/markets/{epic}` JSON. Callers validate only the slice they need —

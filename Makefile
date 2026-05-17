@@ -93,7 +93,7 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 	git pull --ff-only origin main
 	$(COMPOSE) up -d --build --remove-orphans
 	$(COMPOSE) exec -T hedge1-web alembic upgrade head
-	$(MAKE) load-epics
+	-$(MAKE) load-epics  # leading "-" tolerates 429 from Capital.com without failing deploy
 	@sleep 3
 	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 

@@ -13,6 +13,8 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.shared.clients.capital_com import repo
+from src.shared.clients.capital_com.epics import refresh_all_epics
+from src.shared.clients.capital_com.errors import CapitalTransportError
 from src.shared.db.session import get_session
 
 
@@ -29,6 +31,10 @@ class EpicDTO(BaseModel):
 
 class EpicPatch(BaseModel):
     tradeable: bool
+
+
+class RefreshResult(BaseModel):
+    fetched: int
 
 
 router = APIRouter(tags=["epics"], prefix="/epics")
@@ -62,4 +68,20 @@ async def update_epic(
     return EpicDTO.from_row(row)
 
 
-__all__ = ["EpicDTO", "EpicPatch", "router"]
+@router.post("/refresh", response_model=RefreshResult)
+async def refresh_epics() -> RefreshResult:
+    """Walk Capital.com marketnavigation and upsert new epics into the table.
+    Idempotent — `tradeable` flags on existing rows are preserved. Blocks the
+    request for ~10-30s while the walk runs; clients should show a spinner.
+    """
+    try:
+        count = await refresh_all_epics()
+    except CapitalTransportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Capital.com refused: {exc}",
+        ) from exc
+    return RefreshResult(fetched=count)
+
+
+__all__ = ["EpicDTO", "EpicPatch", "RefreshResult", "router"]

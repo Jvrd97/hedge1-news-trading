@@ -1,4 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useIsFetching,
+  useIsMutating,
+} from "@tanstack/react-query";
 import { useEffect, useState, useCallback, useRef } from "react";
 
 import { useLlmHealthQuery, type LlmHealth } from "@/api/llm";
@@ -300,6 +305,31 @@ function Nav({ current }: { current: Route }) {
   );
 }
 
+/** Thin progress strip pinned above the Nav. Visible whenever any React Query
+ * is fetching or any mutation is in flight (pull-to-refresh, page load,
+ * "Fetch epics" button, etc.). Sits above the notch safe-area inset. */
+function GlobalLoadingBar() {
+  const fetching = useIsFetching();
+  const mutating = useIsMutating();
+  const active = fetching + mutating > 0;
+  return (
+    <div
+      aria-hidden
+      className="fixed left-0 right-0 z-30 pointer-events-none"
+      style={{ top: "env(safe-area-inset-top)", height: "2px" }}
+    >
+      <div
+        className={[
+          "h-full bg-primary transition-opacity duration-200",
+          active
+            ? "opacity-100 animate-[pulse_1s_ease-in-out_infinite]"
+            : "opacity-0",
+        ].join(" ")}
+      />
+    </div>
+  );
+}
+
 export function App() {
   const [route, setRoute] = useState<Route>(getRoute);
 
@@ -348,6 +378,7 @@ export function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <GlobalLoadingBar />
       <Nav current={route} />
       {/* Top padding tracks the nav row + safe-area inset on mobile/desktop. */}
       <div

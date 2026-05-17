@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 
-import { useEpicsQuery, useSetEpicTradeableMutation, type Epic } from "@/api/epics";
+import {
+  useEpicsQuery,
+  useRefreshEpicsMutation,
+  useSetEpicTradeableMutation,
+  type Epic,
+} from "@/api/epics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +31,7 @@ function filterEpics(epics: Epic[], filter: Filter, search: string): Epic[] {
 export function EpicsPage() {
   const { data, isLoading, isError, error } = useEpicsQuery();
   const mutation = useSetEpicTradeableMutation();
+  const refresh = useRefreshEpicsMutation();
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
 
@@ -37,12 +43,25 @@ export function EpicsPage() {
     <div className="px-6 py-4 space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle>Capital.com Epics</CardTitle>
-          <CardDescription>
-            {isLoading
-              ? "Loading…"
-              : `${tradeableCount} of ${epics.length} marked tradeable. Click an epic to toggle.`}
-          </CardDescription>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <CardTitle>Capital.com Epics</CardTitle>
+              <CardDescription>
+                {isLoading
+                  ? "Loading…"
+                  : `${tradeableCount} of ${epics.length} marked tradeable. Click an epic to toggle.`}
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => refresh.mutate()}
+              disabled={refresh.isPending}
+              title="Fetch all epics from Capital.com (fallback if auto-load failed)"
+            >
+              {refresh.isPending ? "Fetching…" : "Fetch from Capital.com"}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex items-center gap-2 flex-wrap">
@@ -73,6 +92,18 @@ export function EpicsPage() {
             <p className="text-destructive text-sm">
               Update failed:{" "}
               {mutation.error instanceof Error ? mutation.error.message : "unknown error"}
+            </p>
+          ) : null}
+          {refresh.isError ? (
+            <p className="text-destructive text-sm">
+              Refresh failed:{" "}
+              {refresh.error instanceof Error ? refresh.error.message : "unknown error"}
+              {" "}— Capital.com may have rate-limited the walk. Try again in a few seconds.
+            </p>
+          ) : null}
+          {refresh.isSuccess && refresh.data ? (
+            <p className="text-muted-foreground text-sm">
+              Fetched {refresh.data.fetched} epics from Capital.com.
             </p>
           ) : null}
 

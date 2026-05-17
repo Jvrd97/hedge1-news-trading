@@ -34,3 +34,14 @@ export function useSetEpicTradeableMutation() {
     },
   });
 }
+
+export function useRefreshEpicsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<{ fetched: number }, Error>({
+    mutationFn: () =>
+      apiFetch<{ fetched: number }>("/api/epics/refresh", { method: "POST" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["epics"] });
+    },
+  });
+}
