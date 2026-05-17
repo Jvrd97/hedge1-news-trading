@@ -311,11 +311,49 @@ export function App() {
     return () => window.removeEventListener("hashchange", handleHashChange);
   }, [handleHashChange]);
 
+  // Pull-to-refresh for iOS PWA standalone mode (native gesture is suppressed
+  // when launched from Home Screen). Triggers full reload when user pulls
+  // down >90px from the top of the page.
+  useEffect(() => {
+    let startY = 0;
+    let pulling = false;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (window.scrollY <= 0) {
+        startY = e.touches[0].clientY;
+        pulling = true;
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pulling) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy > 90) {
+        pulling = false;
+        window.location.reload();
+      }
+    };
+    const onTouchEnd = () => {
+      pulling = false;
+    };
+
+    document.addEventListener("touchstart", onTouchStart, { passive: true });
+    document.addEventListener("touchmove", onTouchMove, { passive: true });
+    document.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      document.removeEventListener("touchstart", onTouchStart);
+      document.removeEventListener("touchmove", onTouchMove);
+      document.removeEventListener("touchend", onTouchEnd);
+    };
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <Nav current={route} />
       {/* Top padding tracks the nav row + safe-area inset on mobile/desktop. */}
-      <div className="pt-14 md:pt-12">
+      <div
+        className="pt-14 md:pt-12"
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 3.5rem)" }}
+      >
         {route === "dashboard" ? (
           <DashboardPage />
         ) : route === "news" ? (
