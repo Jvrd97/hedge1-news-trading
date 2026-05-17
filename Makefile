@@ -13,7 +13,7 @@ ENV_FILE ?= $(shell \
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod
+.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,10 +86,14 @@ redeploy:  ## Rebuild + recreate both web and frontend.
 clean:  ## Stop and remove volumes (DESTROYS database).
 	$(COMPOSE) down -v
 
-update-prod:  ## Pull main + rebuild containers + run migrations + smoke test (run ON THE SERVER).
+load-epics:  ## Fetch all Capital.com epics + upsert into capital_com_epics (idempotent).
+	$(COMPOSE) exec -T hedge1-web python -m src.shared.clients.capital_com.epics
+
+update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON THE SERVER).
 	git pull --ff-only origin main
 	$(COMPOSE) up -d --build --remove-orphans
 	$(COMPOSE) exec -T hedge1-web alembic upgrade head
+	$(MAKE) load-epics
 	@sleep 3
 	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 
