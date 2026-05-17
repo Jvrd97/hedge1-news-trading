@@ -26,7 +26,7 @@ export function SignalsPage() {
   const { data: progress } = usePipelineProgressQuery();
   const [logsOpen, setLogsOpen] = useState<boolean>(() => {
     const stored = localStorage.getItem("signals:logsOpen");
-    return stored === null ? true : stored === "1";
+    return stored === "1";
   });
 
   useEffect(() => {
@@ -107,9 +107,25 @@ export function SignalsPage() {
           </CardContent>
         </Card>
         {logsOpen ? (
-          <div className="xl:sticky xl:top-16 xl:self-start xl:h-[calc(100dvh-6rem)]">
-            <PipelineLogsPanel />
-          </div>
+          <>
+            {/* backdrop only on small screens — tap to close */}
+            <div
+              className="fixed inset-0 z-40 bg-black/40 xl:hidden"
+              onClick={() => setLogsOpen(false)}
+              aria-hidden
+            />
+            <div
+              className={
+                "fixed top-0 right-0 z-50 h-dvh w-[88vw] max-w-[440px] " +
+                "border-l bg-background shadow-2xl p-3 overflow-auto " +
+                "xl:static xl:z-auto xl:w-auto xl:max-w-none xl:border-0 " +
+                "xl:shadow-none xl:p-0 xl:overflow-visible " +
+                "xl:sticky xl:top-16 xl:self-start xl:h-[calc(100dvh-6rem)]"
+              }
+            >
+              <PipelineLogsPanel />
+            </div>
+          </>
         ) : null}
       </div>
     </main>

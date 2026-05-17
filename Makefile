@@ -84,3 +84,7 @@ redeploy:  ## Rebuild + recreate both web and frontend.
 
 clean:  ## Stop and remove volumes (DESTROYS database).
 	$(COMPOSE) down -v
+
+update-prod:
+	git pull origin main && \
+	$(MAKE) redeploy

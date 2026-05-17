@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 # trade itself but before reconcile fires.
 _ACTIVITY_LOOKBACK_PADDING = timedelta(minutes=5)
 
+# Capital.com `/history/activity` caps a single request to a 24h window
+# (`error.invalid.daterange` for wider). Stay safely under that to support
+# trades older than a day.
+_ACTIVITY_CHUNK = timedelta(hours=23, minutes=55)
+
 
 @dataclass(frozen=True)
 class ReconcileResult:
@@ -72,7 +77,9 @@ async def reconcile_open_trades(
     #  (2) to find the close `level` + timestamp for trades that ARE closed.
     # Fetch once, covering the oldest pending trade with a safety margin.
     oldest_pending = min(t.created_at for t in pending) - _ACTIVITY_LOOKBACK_PADDING
-    activity = await capital.get_account_activity(from_dt=oldest_pending)
+    activity = await _fetch_activity_chunked(
+        capital, from_dt=_as_utc(oldest_pending)
+    )
     position_events = [
         e for e in activity if e.type == "POSITION" and e.status == "ACCEPTED"
     ]
@@ -141,6 +148,30 @@ async def reconcile_open_trades(
     return ReconcileResult(
         checked=len(pending), closed=closed_count, unresolved=unresolved
     )
+
+
+async def _fetch_activity_chunked(
+    capital: CapitalClient,
+    *,
+    from_dt: datetime,
+) -> list[ActivityEntry]:
+    """Walk `/history/activity` in 24h chunks from `from_dt` to now.
+
+    Capital.com rejects single requests spanning >24h (`error.invalid.daterange`),
+    so when the oldest pending trade is older than a day we issue multiple
+    sequential requests and concatenate.
+    """
+    now = datetime.now(UTC)
+    all_entries: list[ActivityEntry] = []
+    cursor = from_dt
+    while cursor < now:
+        chunk_end = min(cursor + _ACTIVITY_CHUNK, now)
+        entries = await capital.get_account_activity(
+            from_dt=cursor, to_dt=chunk_end
+        )
+        all_entries.extend(entries)
+        cursor = chunk_end
+    return all_entries
 
 
 def _find_close_for_trade(
