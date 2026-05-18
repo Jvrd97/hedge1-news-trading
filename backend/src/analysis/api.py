@@ -17,6 +17,7 @@ from src.analysis.adapters.openai import (
     _CLASSIFIER_MODEL,
     _FILTER_MODEL,
     _SYNTHESIZER_MODEL,
+    OpenAIClient,
 )
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import (
@@ -49,6 +50,7 @@ from src.analysis.schemas import (
 )
 from src.analysis.services import AnalysisServiceImpl
 from src.shared.clients.capital_com.repo import get_tradeable_epics
+from src.shared.config import get_settings
 
 if TYPE_CHECKING:
     from decimal import Decimal
@@ -174,6 +176,21 @@ async def get_classifier_assets(session: AsyncSession) -> tuple[str, ...]:
     return tuple(row.epic for row in rows)
 
 
+async def suggest_keywords_for_epic(epic: str) -> str:
+    """Cross-module entry point for admin "suggest keywords" UI action.
+
+    Routes the call through `analysis/` (ADR-0013/0015 — only this module
+    talks to OpenAI). Spins up its own httpx client; not part of the trading
+    hot path. Raises on misconfiguration or API failure.
+    """
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise RuntimeError("OpenAI API key is not configured")
+    async with httpx.AsyncClient() as http:
+        client = OpenAIClient(http, settings.openai_api_key)
+        return await client.suggest_keywords_for_epic(epic)
+
+
 async def save_signal(
     session: AsyncSession,
     news_id: int,
@@ -236,4 +253,5 @@ __all__ = [
     "list_recent_analysis",
     "period_stats",
     "save_signal",
+    "suggest_keywords_for_epic",
 ]

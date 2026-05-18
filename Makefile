@@ -18,8 +18,8 @@ COMPOSE  := docker compose --env-file $(ENV_FILE)
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-up:  ## Start postgres + ollama + hedge1-web + frontend (detached). Migrations run automatically.
-	$(COMPOSE) up -d postgres ollama hedge1-web frontend
+up:  ## Start postgres + hedge1-web + frontend (detached). Migrations run automatically.
+	$(COMPOSE) up -d postgres hedge1-web frontend
 
 dev:  ## Run src.web.main:app locally with --reload (needs postgres on localhost:5432 + $(ENV_FILE)).
 	@test -f $(ENV_FILE) || { echo "ENV_FILE=$(ENV_FILE) not found — pass ENV_FILE=path/to/.env"; exit 1; }

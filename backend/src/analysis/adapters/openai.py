@@ -557,3 +557,53 @@ class OpenAIClient:
         except Exception as exc:
             logger.warning("openai filter fallback failed — fail-closed: %s", exc)
             return None
+
+    async def suggest_keywords_for_epic(self, epic: str) -> str:
+        """Ask gpt-5.5 for a comma-separated keyword string suitable for
+        feeding to Currents API's `keywords` query param. Returns the raw
+        string. Raises on API failure — this is an interactive admin call,
+        not part of the trading hot path, so we surface errors to the UI.
+        """
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        system = (
+            "You generate search keywords for the Currents News API. Given a"
+            " Capital.com epic (a tradeable instrument code), return a short"
+            " comma-separated list of 3-6 English keywords/phrases that"
+            " maximize recall of news articles likely to move that instrument"
+            " over the next 1-24 hours. Prefer the instrument's common name,"
+            " its ticker, the underlying asset, and 1-2 macro drivers."
+            " No prose, no quotes, no explanations."
+        )
+        payload: dict[str, object] = {
+            "model": _SYNTHESIZER_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": f"Epic: {epic}"},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "keywords_suggestion",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {"keywords": {"type": "string"}},
+                        "required": ["keywords"],
+                    },
+                },
+            },
+        }
+        async with openai_semaphore():
+            resp = await self._http.post(
+                _CHAT_URL, headers=headers, json=payload, timeout=30.0
+            )
+        resp.raise_for_status()
+        data = resp.json()
+        parsed = json.loads(data["choices"][0]["message"]["content"])
+        return str(parsed["keywords"]).strip()

@@ -1,7 +1,8 @@
 """FastAPI router for the Capital.com epics admin UI.
 
-Read-only listing plus a single mutation: flip the `tradeable` flag for one
-epic. Population of the table is handled offline by the `epics` loader script
+Read-only listing plus mutations: flip `tradeable`, edit news-search `keyword`,
+and request an LLM-suggested keyword string for one epic. Population of the
+table is handled offline by the `epics` loader script
 (`python -m src.shared.clients.capital_com.epics`); this router never reaches
 out to Capital.com itself.
 """
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.analysis.api import suggest_keywords_for_epic
 from src.shared.clients.capital_com import repo
 from src.shared.clients.capital_com.epics import refresh_all_epics
 from src.shared.clients.capital_com.errors import CapitalTransportError
@@ -21,20 +23,28 @@ from src.shared.db.session import get_session
 class EpicDTO(BaseModel):
     epic: str
     tradeable: bool
+    keyword: str | None = None
 
     @classmethod
     def from_row(cls, row: object) -> EpicDTO:
-        # `row` is a CapitalComEpic ORM instance; kept loosely typed to avoid
-        # leaking the model into the API layer's public signature.
-        return cls(epic=row.epic, tradeable=row.tradeable)  # type: ignore[attr-defined]
+        return cls(
+            epic=row.epic,  # type: ignore[attr-defined]
+            tradeable=row.tradeable,  # type: ignore[attr-defined]
+            keyword=row.keyword,  # type: ignore[attr-defined]
+        )
 
 
 class EpicPatch(BaseModel):
-    tradeable: bool
+    tradeable: bool | None = None
+    keyword: str | None = None
 
 
 class RefreshResult(BaseModel):
     fetched: int
+
+
+class KeywordSuggestion(BaseModel):
+    keyword: str
 
 
 router = APIRouter(tags=["epics"], prefix="/epics")
@@ -54,17 +64,18 @@ async def update_epic(
     body: EpicPatch,
     session: AsyncSession = Depends(get_session),
 ) -> EpicDTO:
-    """Toggle `tradeable` for one epic. 404 if the epic is not in the table."""
+    """Update `tradeable` and/or `keyword` for one epic. 404 if not found."""
+    if body.tradeable is None and body.keyword is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one of `tradeable` or `keyword` must be provided",
+        )
     try:
-        await repo.set_epic_tradeable(session, epic, body.tradeable)
+        row = await repo.update_epic(
+            session, epic, tradeable=body.tradeable, keyword=body.keyword
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    row = await repo.get_epic_by_name(session, epic)
-    if row is None:  # defensive: row vanished between write and read
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Epic '{epic}' not found",
-        )
     return EpicDTO.from_row(row)
 
 
@@ -84,4 +95,31 @@ async def refresh_epics() -> RefreshResult:
     return RefreshResult(fetched=count)
 
 
-__all__ = ["EpicDTO", "EpicPatch", "RefreshResult", "router"]
+@router.post("/{epic}/suggest-keywords", response_model=KeywordSuggestion)
+async def suggest_keywords(epic: str) -> KeywordSuggestion:
+    """Ask the LLM for a Currents-API-friendly keyword string for one epic.
+
+    Does not persist — the UI shows the result, the user edits if they want,
+    then PATCHes the epic to save. Routes through `analysis/` per ADR-0013.
+    """
+    try:
+        keyword = await suggest_keywords_for_epic(epic)
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"LLM call failed: {exc}",
+        ) from exc
+    return KeywordSuggestion(keyword=keyword)
+
+
+__all__ = [
+    "EpicDTO",
+    "EpicPatch",
+    "KeywordSuggestion",
+    "RefreshResult",
+    "router",
+]

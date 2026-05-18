@@ -5,6 +5,7 @@ import { apiFetch } from "./client";
 export interface Epic {
   epic: string;
   tradeable: boolean;
+  keyword: string | null;
 }
 
 export function useEpicsQuery() {
@@ -15,20 +16,25 @@ export function useEpicsQuery() {
   });
 }
 
-interface SetTradeableInput {
+interface UpdateEpicInput {
   epic: string;
-  tradeable: boolean;
+  tradeable?: boolean;
+  keyword?: string;
 }
 
-export function useSetEpicTradeableMutation() {
+export function useUpdateEpicMutation() {
   const queryClient = useQueryClient();
-  return useMutation<Epic, Error, SetTradeableInput>({
-    mutationFn: ({ epic, tradeable }) =>
-      apiFetch<Epic>(`/api/epics/${encodeURIComponent(epic)}`, {
+  return useMutation<Epic, Error, UpdateEpicInput>({
+    mutationFn: ({ epic, tradeable, keyword }) => {
+      const body: Record<string, unknown> = {};
+      if (tradeable !== undefined) body.tradeable = tradeable;
+      if (keyword !== undefined) body.keyword = keyword;
+      return apiFetch<Epic>(`/api/epics/${encodeURIComponent(epic)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tradeable }),
-      }),
+        body: JSON.stringify(body),
+      });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["epics"] });
     },
@@ -43,5 +49,15 @@ export function useRefreshEpicsMutation() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["epics"] });
     },
+  });
+}
+
+export function useSuggestKeywordsMutation() {
+  return useMutation<{ keyword: string }, Error, { epic: string }>({
+    mutationFn: ({ epic }) =>
+      apiFetch<{ keyword: string }>(
+        `/api/epics/${encodeURIComponent(epic)}/suggest-keywords`,
+        { method: "POST" },
+      ),
   });
 }

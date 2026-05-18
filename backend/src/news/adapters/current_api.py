@@ -13,14 +13,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from src.news.concurrency import api_semaphore
 from src.news.models import News
 from src.news.parser import NewsParser
+from src.shared.clients.capital_com.repo import get_tradeable_epics
 from src.shared.config import get_settings
 from src.shared.db.session import get_sessionmaker
 
 logger = logging.getLogger(__name__)
 
 _SEARCH_URL = "https://api.currentsapi.services/v1/search"
-_OIL_KEYWORDS = "oil, american wars, oil price, oil market"
-_GOLD_KEYWORDS = "gold or XAU, price of gold, gold price, gold market"
 
 
 class CurrentApiNotConfiguredError(RuntimeError):
@@ -65,35 +64,38 @@ class CurrentApiClient:
         logger.info("currents_api fetched %d %s articles", len(news_items), label)
         return news_items
 
-    async def fetch_all(
-        self, http: httpx.AsyncClient
-    ) -> list[dict[str, Any]]:
-        """Run both keyword queries in parallel, return the merged list."""
-        oil, gold, bitcoin, economy = await asyncio.gather(
-            self._fetch_keyword(http, _OIL_KEYWORDS, "oil"),
-            self._fetch_keyword(http, _GOLD_KEYWORDS, "gold"),
-            self._fetch_keyword(http, "bitcoin", "bitcoin"),
-            self._fetch_keyword(http, "economics in usa", "economy"),
-        )
-        return [*oil, *gold, *bitcoin, *economy]
+    async def fetch_all(self, http: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """Fan out one Currents query per tradeable epic, return the merged list.
 
-    # Legacy single-keyword accessors retained so existing tests / cassettes
-    # that call them keep working. New callers should use `fetch_all`.
-    async def get_news_oil(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await self._fetch_keyword(client, _OIL_KEYWORDS, "oil")
+        Keywords are read live from `capital_com_epics.keyword` for rows with
+        `tradeable=true`. Epics without a keyword string are skipped with a
+        warning — the admin UI is the place to fill them in (manually or via
+        the AI suggester). Queries run in parallel under `api_semaphore`.
+        """
+        session_factory = get_sessionmaker()
+        async with session_factory() as session:
+            tradeable = await get_tradeable_epics(session)
+        if not tradeable:
+            logger.warning("currents_api fetch_all: no tradeable epics")
+            return []
 
-    async def get_news_gold(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await self._fetch_keyword(client, _GOLD_KEYWORDS, "gold")
-
-    async def get_news_bitcoin(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await self._fetch_keyword(client, "bitcoin", "bitcoin")
-    
-    async def get_news_economy(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await self._fetch_keyword(client, "economics in usa", "economy")
+        tasks: list[asyncio.Task[list[dict[str, Any]]]] = []
+        for epic_row in tradeable:
+            if not epic_row.keyword:
+                logger.warning(
+                    "currents_api fetch_all: epic %s has no keyword set — skipping",
+                    epic_row.epic,
+                )
+                continue
+            tasks.append(
+                asyncio.create_task(
+                    self._fetch_keyword(http, epic_row.keyword, epic_row.epic)
+                )
+            )
+        if not tasks:
+            return []
+        batches = await asyncio.gather(*tasks)
+        return [item for batch in batches for item in batch]
 
     async def save_to_db(
         self,
