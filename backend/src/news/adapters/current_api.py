@@ -45,14 +45,14 @@ class CurrentApiClient:
         self.headers: dict[str, str] = {"Authorization": api_key}
         self.limit = limit
 
-    async def _fetch_keyword(
-        self, http: httpx.AsyncClient, keywords: str, label: str
+    async def _fetch_single(
+        self, http: httpx.AsyncClient, keyword: str, label: str
     ) -> list[dict[str, Any]]:
         async with api_semaphore():
             response = await http.get(
                 _SEARCH_URL,
                 params={
-                    "keywords": keywords,
+                    "keywords": keyword,
                     "language": "en",
                     "page_size": self.limit,
                 },
@@ -61,8 +61,33 @@ class CurrentApiClient:
             )
             response.raise_for_status()
         news_items: list[dict[str, Any]] = response.json().get("news", [])
-        logger.info("currents_api fetched %d %s articles", len(news_items), label)
+        logger.info(
+            "currents_api fetched %d articles for %s kw=%r",
+            len(news_items), label, keyword,
+        )
         return news_items
+
+    async def _fetch_keyword(
+        self, http: httpx.AsyncClient, keywords: str, label: str
+    ) -> list[dict[str, Any]]:
+        """Currents API treats commas as AND, not OR — so a 6-word keyword
+        string returns 0 articles unless every word appears in the same piece.
+        We do the OR ourselves: split by comma, fire one request per term in
+        parallel, merge results. Dedup happens downstream in `save_to_db` via
+        `url_hash`.
+        """
+        terms = [t.strip() for t in keywords.split(",") if t.strip()]
+        if not terms:
+            return []
+        batches = await asyncio.gather(
+            *(self._fetch_single(http, term, label) for term in terms)
+        )
+        merged = [item for batch in batches for item in batch]
+        logger.info(
+            "currents_api %s total %d articles across %d terms",
+            label, len(merged), len(terms),
+        )
+        return merged
 
     async def fetch_all(self, http: httpx.AsyncClient) -> list[dict[str, Any]]:
         """Fan out one Currents query per tradeable epic, return the merged list.
