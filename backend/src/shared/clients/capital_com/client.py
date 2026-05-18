@@ -234,7 +234,14 @@ class CapitalClient:
         stop_level: Decimal,
         limit_level: Decimal,
     ) -> PlaceOrderResponse:
-        """POST a market order with absolute stop/limit levels. Returns the dealReference.
+        """POST a market order with absolute stop/profit levels. Returns the dealReference.
+
+        Capital.com REST naming: `stopLevel` = stop-loss, `profitLevel` = take-profit
+        (for OPEN positions). `limitLevel` is a working-order field for the entry
+        price of a pending order, NOT take-profit — sending it on a market POST
+        is silently ignored by the broker, which is why TP used to never appear.
+        We keep the kwarg name `limit_level` for backwards compatibility with
+        callers; on the wire it goes out as `profitLevel`.
 
         Raises `CapitalRejectedError` on a 4xx business rejection,
         `CapitalTransportError` on 5xx / network failure.
@@ -244,7 +251,7 @@ class CapitalClient:
             "direction": direction,
             "size": float(size),
             "stopLevel": float(stop_level),
-            "limitLevel": float(limit_level),
+            "profitLevel": float(limit_level),
             "guaranteedStop": False,
         }
         response = await self._authed_post(_POSITIONS_PATH, body)
