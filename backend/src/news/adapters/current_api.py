@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 _SEARCH_URL = "https://api.currentsapi.services/v1/search"
 
 
+def _strip_nul(s: str) -> str:
+    """Postgres TEXT rejects 0x00 bytes — scraped HTML occasionally contains
+    them (broken pages, embedded binary). Strip silently on the way in.
+    """
+    return s.replace("\x00", "")
+
+
 class CurrentApiNotConfiguredError(RuntimeError):
     """Raised when Currents API access is requested without an API key."""
 
@@ -214,11 +221,11 @@ class CurrentApiClient:
             {
                 "uuid_from_elements": p["uuid_from_elements"],
                 "url_hash": p["url_hash"],
-                "url": p["url"],
-                "title": p["title"],
-                "snippet": p["description"],
-                "full_text": body if body else None,
-                "source": p["source"],
+                "url": _strip_nul(p["url"]),
+                "title": _strip_nul(p["title"]),
+                "snippet": _strip_nul(p["description"]),
+                "full_text": _strip_nul(body) if body else None,
+                "source": _strip_nul(p["source"]),
                 "published_at": self.parse_published_datetime(p["published"]),
                 "fetched_at": now,
             }
