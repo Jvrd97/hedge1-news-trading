@@ -53,23 +53,42 @@ COST_PER_COMPLETION_TOKEN_GPT55: Decimal = Decimal("0.000015")
 # the whole page, and this keeps token cost bounded.
 _FILTER_TEXT_LIMIT = 6000
 
-_FILTER_SYSTEM_PROMPT = (
-    "You are a trading relevance filter. The system trades three CFDs: US500"
-    " (S&P 500 index), GOLD (spot XAU/USD) and OIL_CRUDE (WTI). Decide whether"
-    " the news could plausibly move ANY of these in the next 1-24 hours. These"
-    " are global markets — non-US news IS relevant when it affects supply,"
-    " demand or risk premium.\n"
-    "RELEVANT: Fed/ECB/BoJ policy, rates, inflation, employment, GDP, PMI;"
-    " S&P large-cap earnings; gold demand/supply anywhere (India/China imports,"
-    " central-bank buying, miners like Barrick/Newmont, ETF flows); oil supply/"
-    "demand (OPEC+, US shale, China demand, sanctions, inventories, refinery"
-    " outages); geopolitics moving safe-haven or commodity premiums (Middle"
-    " East, Russia/Ukraine, US-China trade, tariffs); USD strength/weakness.\n"
-    "IRRELEVANT: sports, celebrity, entertainment, local crime, weather,"
-    " lifestyle, local infrastructure unrelated to global supply, tech product"
-    " reviews unrelated to mega-cap earnings.\n"
-    "Be permissive — when in doubt return relevant with moderate confidence."
-)
+def _build_filter_system_prompt(assets: tuple[str, ...]) -> str:
+    """Generated per-call from the live tradeable-epics set
+    (capital_com_epics.tradeable=true). The hardcoded variant was filtering
+    against US500/GOLD/OIL_CRUDE only, which silently marked news about other
+    tradeable instruments (AAPL/BTCUSD/SPY/etc.) as irrelevant.
+    """
+    asset_list = ", ".join(assets) if assets else "(none configured)"
+    return (
+        "You are a trading relevance filter. The system trades these"
+        f" instruments: {asset_list}. Decide whether the news could plausibly"
+        " move ANY of these in the next 1-24 hours. These are global markets"
+        " — non-US news IS relevant when it affects supply, demand or risk"
+        " premium for any listed instrument.\n"
+        "RELEVANT examples (apply only to instruments actually in the list"
+        " above): Fed/ECB/BoJ policy, rates, inflation, employment, GDP, PMI;"
+        " earnings or guidance for any listed single-name stock or its direct"
+        " peers/suppliers/customers; index-level moves and macro flows for"
+        " listed index ETFs (SPY, QQQ, etc.); commodity supply/demand for"
+        " listed commodity instruments (oil, gold, etc.) including OPEC+,"
+        " inventories, central-bank buying, ETF flows, miners; crypto market"
+        " structure / regulation / ETF flows / large liquidations for listed"
+        " crypto instruments; geopolitics moving safe-haven or commodity"
+        " premiums (Middle East, Russia/Ukraine, US-China trade, tariffs,"
+        " sanctions); USD strength/weakness; sector news for industries the"
+        " listed names operate in.\n"
+        "IRRELEVANT: sports, celebrity, entertainment, local crime, weather,"
+        " lifestyle, local infrastructure unrelated to global supply; product"
+        " or earnings news about companies NOT in the list and NOT plausibly"
+        " moving any listed instrument.\n"
+        "Be permissive — when in doubt return relevant with moderate"
+        " confidence. If the news is about a company that is a direct"
+        " competitor, supplier, or customer of a listed name, lean relevant."
+    )
+
+
+
 _FILTER_USER_TEMPLATE = "Title: {title}\n\nSnippet: {snippet}\n\nText: {text}"
 
 _FILTER_JSON_SCHEMA: dict[str, object] = {
@@ -531,13 +550,16 @@ class OpenAIClient:
         snippet: str,
         text: str,
         *,
+        assets: tuple[str, ...],
         cost_tracker: CostTracker | None = None,
     ) -> OpenAIFilterResult | None:
         """gpt-4o-mini relevance filter (sole filter tier — Qwen removed).
+        `assets` is the live tradeable-epics set; the system prompt is built
+        from it so the filter knows what universe to judge relevance against.
         Returns None on any API error (fail-closed) so the caller can decide
         what to do."""
         if self._api_key is None:
-            logger.warning("openai filter fallback unavailable — no API key")
+            logger.warning("openai filter unavailable — no API key")
             return None
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -546,7 +568,7 @@ class OpenAIClient:
         payload: dict[str, object] = {
             "model": _FILTER_MODEL,
             "messages": [
-                {"role": "system", "content": _FILTER_SYSTEM_PROMPT},
+                {"role": "system", "content": _build_filter_system_prompt(assets)},
                 {
                     "role": "user",
                     "content": _FILTER_USER_TEMPLATE.format(

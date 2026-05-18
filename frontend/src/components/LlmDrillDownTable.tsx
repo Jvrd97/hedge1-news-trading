@@ -23,16 +23,10 @@ const DECISION_VARIANT: Record<
   signal: "success",
   irrelevant: "outline",
   none: "outline",
-  qwen_down_fail_closed: "destructive",
   filter_down_fail_closed: "destructive",
   openai_error: "destructive",
   budget_exceeded: "destructive",
 };
-
-// gpt-4o-mini is used exclusively as the ADR-0013 relevance-filter fallback
-// (the strong signal call uses gpt-4o); flag those rows so a fallback run is
-// obvious at a glance.
-const FALLBACK_FILTER_MODEL = "gpt-4o-mini";
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {
@@ -146,16 +140,7 @@ export function LlmDrillDownTable({ calls }: LlmDrillDownTableProps) {
                     {call.news_title || call.news_url}
                   </a>
                 </TableCell>
-                <TableCell className="text-xs font-mono">
-                  <span className="flex items-center gap-1">
-                    {call.model}
-                    {call.model === FALLBACK_FILTER_MODEL ? (
-                      <Badge variant="outline" className="text-[10px]">
-                        fallback
-                      </Badge>
-                    ) : null}
-                  </span>
-                </TableCell>
+                <TableCell className="text-xs font-mono">{call.model}</TableCell>
                 <TableCell>
                   <Badge variant={DECISION_VARIANT[call.decision] ?? "secondary"}>
                     {call.decision}

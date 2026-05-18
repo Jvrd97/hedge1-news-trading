@@ -521,7 +521,9 @@ class AnalysisServiceImpl:
         matrix lives in `classify_and_persist`).
         """
         result = await self._openai.classify_relevance(
-            title, snippet, text, cost_tracker=cost_tracker
+            title, snippet, text,
+            assets=self._classifier_assets,
+            cost_tracker=cost_tracker,
         )
         if result is None:
             await repo.record_llm_call(
@@ -564,7 +566,7 @@ class AnalysisServiceImpl:
             confidence=float(result.confidence),
         )
         logger.info(
-            "openai filter fallback: news=%r decision=%s confidence=%.4f",
+            "openai filter: news=%r decision=%s confidence=%.4f",
             title,
             decision,
             result.confidence,
