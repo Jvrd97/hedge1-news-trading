@@ -59,13 +59,19 @@ function bucketizeTrades(trades: Trade[]): PnlBuckets {
     byStatus: {},
   };
   for (const t of trades) {
-    // Bucket label: CLOSED if closed_at is set, otherwise the raw FSM status.
-    // The donut should distinguish stop-lossed/take-profited rows from still-
-    // open CONFIRMED rows — they're functionally different.
-    const bucketKey = t.closed_at !== null ? "CLOSED" : t.status;
+    // Bucket label: FAILED rows stay FAILED even if closed_at is set (broker
+    // rejection still writes the rejection time). Otherwise CLOSED if
+    // closed_at is set, else the raw FSM status.
+    const bucketKey =
+      t.status === "FAILED"
+        ? "FAILED"
+        : t.closed_at !== null
+          ? "CLOSED"
+          : t.status;
     buckets.byStatus[bucketKey] = (buckets.byStatus[bucketKey] ?? 0) + 1;
+    if (t.status === "FAILED") continue;
     if (t.closed_at === null) {
-      if (t.status !== "FAILED") buckets.open += 1;
+      buckets.open += 1;
       continue;
     }
     buckets.closed += 1;

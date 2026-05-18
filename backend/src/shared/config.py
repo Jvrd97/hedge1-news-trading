@@ -19,14 +19,12 @@ class Settings(BaseSettings):
     )
     log_level: str = Field(default="INFO")
     current_api_key: str | None = Field(default=None, description="Currents API key.")
-    qwen_model: str = Field(default="qwen2.5:3b", description="Qwen model name for analysis.")
-    qwen_relevance_threshold: float = Field(
+    filter_relevance_threshold: float = Field(
         default=0.6,
-        description="Minimum relevance score from Qwen for a news item to be considered a signal.",
-    )
-    ollama_url: str = Field(
-        default="http://localhost:11434",
-        description="Base URL for Ollama LLM hosting.",
+        description=(
+            "Minimum relevance confidence for a news item to pass the"
+            " filter into stage-1 classification."
+        ),
     )
     capital_com_api_key: str | None = Field(
         default=None,
@@ -75,24 +73,18 @@ class Settings(BaseSettings):
         description="Maximum fraction of account equity to risk per trade (e.g. 0.02 = 2%).",
     )
     analysis_openai_concurrency: int = Field(
-        default=16,
+        default=5,
         description=(
-            "Max in-flight OpenAI calls (filter fallback + classifier + "
-            "synthesizer) during the parallel analysis wave."
-        ),
-    )
-    analysis_qwen_concurrency: int = Field(
-        default=4,
-        description=(
-            "Max in-flight Qwen filter calls during the parallel analysis wave. "
-            "Ollama is typically a single local process, so this defaults lower."
+            "Max in-flight OpenAI calls (filter + classifier + synthesizer) "
+            "during the parallel analysis wave. Kept low to avoid OpenAI "
+            "rate-limit (429) cascades — every 429 collapses to fail-closed."
         ),
     )
     # Engine pool sizing. SQLAlchemy defaults are 5 + 10 overflow which the
     # parallel analysis wave exhausts the moment a tick has more unanalyzed
     # news than the pool can hold (each per-news coroutine opens its own
     # session). Bumped to comfortably exceed
-    # analysis_openai_concurrency + analysis_qwen_concurrency + dashboard
+    # analysis_openai_concurrency + dashboard
     # request load with headroom.
     db_pool_size: int = Field(
         default=20,

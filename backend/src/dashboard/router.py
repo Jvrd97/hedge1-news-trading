@@ -223,11 +223,11 @@ async def get_llm_stats(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> PeriodStatsDTO:
-    """Decision counts + qwen-confidence min/avg/max + borderline count for a window."""
+    """Decision counts + filter-confidence min/avg/max + borderline count for a window."""
     stats = await period_stats(
         session,
         _parse_period(period),
-        threshold=settings.qwen_relevance_threshold,
+        threshold=settings.filter_relevance_threshold,
     )
     return PeriodStatsDTO.from_row(stats)
 

@@ -36,7 +36,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
-from src.analysis.adapters.qwen import QwenClient
 from src.analysis.concurrency import db_semaphore
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
@@ -65,18 +64,15 @@ class AnalysisServiceImpl:
         *,
         sessionmaker: async_sessionmaker[AsyncSession],
         http: httpx.AsyncClient,
-        ollama_url: str,
-        qwen_model: str,
-        qwen_threshold: float,
+        filter_threshold: float,
         daily_budget_usd: Decimal,
         openai_api_key: str | None,
         classifier_assets: tuple[str, ...],
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
-        self._qwen = QwenClient(http, ollama_url, qwen_model)
         self._openai = OpenAIClient(http, openai_api_key)
-        self._threshold = qwen_threshold
+        self._threshold = filter_threshold
         # `daily_budget_usd` is retained for the CostTracker hook in slice 4.
         self._budget = daily_budget_usd
         # Live tradeable-epics snapshot taken by the orchestrator at tick start.
@@ -505,7 +501,7 @@ class AnalysisServiceImpl:
         )
         return Outcome.ok(synthesis=replace(synthesis, signal_id=signal_id))
 
-    # ── filter (qwen primary + openai fallback per ADR-0013) ──────────────
+    # ── filter (openai-only — Qwen tier removed) ──────────────────────────
 
     async def _run_filter(
         self,
@@ -517,35 +513,12 @@ class AnalysisServiceImpl:
         *,
         cost_tracker: CostTracker | None = None,
     ) -> tuple[FilterOutcome, bool]:
-        """Run the relevance filter on `session`. Returns
-        (filter_outcome, passed). Commits the llm_calls row on `session`.
+        """gpt-4o-mini relevance filter. Returns (filter_outcome, passed).
+        Commits the llm_calls row on `session`. Fail-closed (returns
+        (filter_outcome, False)) if OpenAI is down or rate-limited.
 
         Propagates LLM-tier and DB exceptions to the caller (the error
         matrix lives in `classify_and_persist`).
-        """
-        # Qwen temporarily disabled — Ollama endpoint is unresponsive in
-        # current env and the 30s ReadTimeout was serializing the wave through
-        # the qwen_semaphore. Route every filter call straight to gpt-4o-mini.
-        # Re-enable by restoring the qwen primary path below.
-        return await self._run_openai_filter_fallback(
-            session, news_id, title, snippet, text,
-            cost_tracker=cost_tracker,
-        )
-
-    async def _run_openai_filter_fallback(
-        self,
-        session: AsyncSession,
-        news_id: int,
-        title: str,
-        snippet: str,
-        text: str,
-        *,
-        cost_tracker: CostTracker | None = None,
-    ) -> tuple[FilterOutcome, bool]:
-        """ADR-0013 fallback tier — gpt-4o-mini relevance filter.
-
-        Commits the llm_calls row on `session`. Fail-closed (returns
-        (filter_outcome, False)) if this tier is also down.
         """
         result = await self._openai.classify_relevance(
             title, snippet, text, cost_tracker=cost_tracker
@@ -564,8 +537,7 @@ class AnalysisServiceImpl:
                 confidence=None,
             )
             logger.warning(
-                "qwen + openai filter both down -- fail-closed for news_id=%d",
-                news_id,
+                "openai filter down -- fail-closed for news_id=%d", news_id,
             )
             return outcome, False
 

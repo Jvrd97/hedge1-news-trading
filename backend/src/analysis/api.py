@@ -138,15 +138,12 @@ async def analysis_service_cm(
     sessionmaker: async_sessionmaker[AsyncSession],
     http: httpx.AsyncClient,
     *,
-    ollama_url: str,
-    qwen_model: str,
-    qwen_threshold: float,
+    filter_threshold: float,
     daily_budget_usd: Decimal,
     openai_api_key: str | None,
     classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
-    """Build the service against a sessionmaker (hard cutover from
-    AsyncSession in slice 1 of analysis-async-parallelization).
+    """Build the service against a sessionmaker.
 
     The service opens one AsyncSession per per-unit coroutine internally,
     so callers MUST pass a `async_sessionmaker[AsyncSession]` rather than
@@ -155,9 +152,7 @@ async def analysis_service_cm(
     yield AnalysisServiceImpl(
         sessionmaker=sessionmaker,
         http=http,
-        ollama_url=ollama_url,
-        qwen_model=qwen_model,
-        qwen_threshold=qwen_threshold,
+        filter_threshold=filter_threshold,
         daily_budget_usd=daily_budget_usd,
         openai_api_key=openai_api_key,
         classifier_assets=classifier_assets,

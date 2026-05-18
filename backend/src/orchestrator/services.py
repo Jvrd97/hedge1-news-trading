@@ -125,9 +125,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 async with analysis_service_cm(
                     analysis_sessionmaker,
                     http,
-                    ollama_url=settings.ollama_url,
-                    qwen_model=settings.qwen_model,
-                    qwen_threshold=settings.qwen_relevance_threshold,
+                    filter_threshold=settings.filter_relevance_threshold,
                     daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
                     openai_api_key=settings.openai_api_key,
                     classifier_assets=classifier_assets,

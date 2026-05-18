@@ -8,6 +8,7 @@ risk/execution can act on it once the synthesizer wires in prices.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 _CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
-# ADR-0013 fallback tier: a cheap remote relevance filter for when Qwen is down.
+# Sole filter tier — the Qwen primary was removed (unreliable in current env).
 _FILTER_MODEL = "gpt-4o-mini"
 
 # Stage-1 classifier (per /grill-me 2026-05-16). Cheap routing model — the
@@ -49,7 +50,7 @@ COST_PER_PROMPT_TOKEN_GPT55: Decimal = Decimal("0.000005")
 COST_PER_COMPLETION_TOKEN_GPT55: Decimal = Decimal("0.000015")
 
 # Trim the article body before the filter call — relevance needs the gist, not
-# the whole page, and this keeps the fallback cheap.
+# the whole page, and this keeps token cost bounded.
 _FILTER_TEXT_LIMIT = 6000
 
 _FILTER_SYSTEM_PROMPT = (
@@ -241,6 +242,40 @@ class OpenAIFilterResult:
     cost_usd: Decimal
 
 
+_RATE_LIMIT_RETRIES = 3
+_RATE_LIMIT_BACKOFF_S = (1.0, 3.0, 8.0)
+
+
+async def _post_with_429_retry(
+    http: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str],
+    json: dict[str, object],
+    timeout: float,  # noqa: ASYNC109 - this is httpx.post's per-request timeout, not asyncio
+) -> httpx.Response:
+    """POST with exponential backoff on 429. The default openai_semaphore
+    bound (5) keeps in-flight low, but bursts can still hit per-minute
+    rate-limits — without a retry every burst becomes fail-closed for a
+    bunch of news items at once."""
+    last_resp: httpx.Response | None = None
+    for attempt in range(_RATE_LIMIT_RETRIES + 1):
+        resp = await http.post(url, headers=headers, json=json, timeout=timeout)
+        if resp.status_code != 429:
+            return resp
+        last_resp = resp
+        if attempt == _RATE_LIMIT_RETRIES:
+            break
+        delay = _RATE_LIMIT_BACKOFF_S[min(attempt, len(_RATE_LIMIT_BACKOFF_S) - 1)]
+        logger.warning(
+            "openai 429 rate-limit — retry %d/%d after %.1fs",
+            attempt + 1, _RATE_LIMIT_RETRIES, delay,
+        )
+        await asyncio.sleep(delay)
+    assert last_resp is not None
+    return last_resp
+
+
 class OpenAIClient:
     def __init__(self, http: httpx.AsyncClient, api_key: str | None) -> None:
         self._http = http
@@ -298,8 +333,8 @@ class OpenAIClient:
                 # swallowed by the fail-closed except below.
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
-                resp = await self._http.post(
-                    _CHAT_URL, headers=headers, json=payload, timeout=30.0
+                resp = await _post_with_429_retry(
+                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -409,8 +444,8 @@ class OpenAIClient:
             async with openai_semaphore():
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
-                resp = await self._http.post(
-                    _CHAT_URL, headers=headers, json=payload, timeout=60.0
+                resp = await _post_with_429_retry(
+                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=60.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -498,9 +533,9 @@ class OpenAIClient:
         *,
         cost_tracker: CostTracker | None = None,
     ) -> OpenAIFilterResult | None:
-        """gpt-4o-mini relevance filter — the ADR-0013 fallback for when Qwen is
-        unavailable. Returns None on any API error (fail-closed, mirroring
-        QwenClient.filter) so the caller can decide what to do."""
+        """gpt-4o-mini relevance filter (sole filter tier — Qwen removed).
+        Returns None on any API error (fail-closed) so the caller can decide
+        what to do."""
         if self._api_key is None:
             logger.warning("openai filter fallback unavailable — no API key")
             return None
@@ -530,8 +565,8 @@ class OpenAIClient:
             async with openai_semaphore():
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
-                resp = await self._http.post(
-                    _CHAT_URL, headers=headers, json=payload, timeout=30.0
+                resp = await _post_with_429_retry(
+                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -600,8 +635,8 @@ class OpenAIClient:
             },
         }
         async with openai_semaphore():
-            resp = await self._http.post(
-                _CHAT_URL, headers=headers, json=payload, timeout=30.0
+            resp = await _post_with_429_retry(
+                self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
             )
         resp.raise_for_status()
         data = resp.json()

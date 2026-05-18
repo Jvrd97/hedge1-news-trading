@@ -162,24 +162,15 @@ function ClickableBadge({
   );
 }
 
-function qwenRows(data: LlmHealth): ConfigRow[] {
-  return [
-    { label: "model", value: data.qwen_config.model },
-    { label: "loaded", value: data.qwen_model ?? "—" },
-    { label: "ollama url", value: data.qwen_config.ollama_url },
-    {
-      label: "relevance ≥",
-      value: data.qwen_config.relevance_threshold.toFixed(2),
-    },
-    { label: "ollama status", value: data.ollama },
-  ];
-}
-
 function openaiRows(data: LlmHealth): ConfigRow[] {
   return [
     { label: "filter", value: data.openai_config.filter_model },
     { label: "classifier", value: data.openai_config.classifier_model },
     { label: "synthesizer", value: data.openai_config.synthesizer_model },
+    {
+      label: "relevance ≥",
+      value: data.openai_config.relevance_threshold.toFixed(2),
+    },
     {
       label: "daily budget",
       value: `$${data.openai_config.daily_budget_usd.toFixed(2)}`,
@@ -193,31 +184,15 @@ function LlmStatusBadges() {
   if (isLoading) return <Badge variant="secondary">llm…</Badge>;
   if (isError || !data) return <Badge variant="destructive">llm:off</Badge>;
 
-  const ollamaVariant: BadgeVariant =
-    data.ollama === "ok" ? "success" : data.ollama === "model_missing" ? "secondary" : "destructive";
   const openaiVariant: BadgeVariant = data.openai === "configured" ? "success" : "destructive";
 
-  const ollamaLabel =
-    data.ollama === "ok" && data.qwen_model
-      ? `qwen:${data.qwen_model.split(":")[1] ?? "ok"}`
-      : `qwen:${data.ollama}`;
-
   return (
-    <>
-      <ClickableBadge
-        variant={ollamaVariant}
-        label={ollamaLabel}
-        title={data.qwen_model ?? "model not loaded"}
-        popoverTitle="Qwen / Ollama config"
-        rows={qwenRows(data)}
-      />
-      <ClickableBadge
-        variant={openaiVariant}
-        label={`gpt:${data.openai}`}
-        popoverTitle="OpenAI config"
-        rows={openaiRows(data)}
-      />
-    </>
+    <ClickableBadge
+      variant={openaiVariant}
+      label={`gpt:${data.openai}`}
+      popoverTitle="OpenAI config"
+      rows={openaiRows(data)}
+    />
   );
 }
 
