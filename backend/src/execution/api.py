@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
@@ -21,7 +22,7 @@ from src.execution.enums import AssetCode
 from src.execution.executor import ExecutionServiceImpl
 from src.execution.reconciler import ReconcileResult, reconcile_open_trades
 from src.execution.repo import PnlBucket, PnlGrain, RunExecutionStats
-from src.execution.schemas import TradeDTO, TradeIntentDTO
+from src.execution.schemas import TradeDTO, TradeIntentDTO, TradeMarkerDTO
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,12 +77,49 @@ async def create_trade_intent(
     return repo.to_intent_dto(row)
 
 
-async def list_recent_trades(
-    session: AsyncSession, limit: int = 50
-) -> list[TradeDTO]:
+async def list_recent_trades(session: AsyncSession, limit: int = 50) -> list[TradeDTO]:
     """Read-only accessor for the dashboard — most recent trades, newest first."""
     rows = await repo.list_recent_trades(session, limit)
     return [repo.to_trade_dto(row) for row in rows]
+
+
+async def list_trade_markers_for_asset_window(
+    session: AsyncSession,
+    asset: str,
+    from_dt: datetime,
+    to_dt: datetime,
+) -> list[TradeMarkerDTO]:
+    """Chart-marker DTOs for `asset` with entry inside `[from_dt, to_dt]`.
+
+    Joins `trades` with `trade_intents` so the dashboard never reads either
+    table directly (ADR-0003). The dashboard composes these with
+    `analysis.synthesis_ids_by_signal_ids` to attach the synthesis link.
+    """
+    rows = await repo.list_trades_for_asset_window(session, asset, from_dt, to_dt)
+    return [
+        TradeMarkerDTO(
+            trade_id=trade.id,
+            intent_id=trade.intent_id,
+            signal_id=signal_id,
+            asset=trade.asset,
+            direction=trade.direction,
+            entry_ts=trade.created_at,
+            entry_price=trade.entry_price_estimate,
+            exit_ts=trade.closed_at,
+            exit_price=trade.closed_price,
+        )
+        for trade, signal_id in rows
+    ]
+
+
+async def get_trade_for_signal_id(session: AsyncSession, signal_id: int) -> TradeDTO | None:
+    """The trade (if any) produced from `signal_id`.
+
+    Used by the chart decision endpoint to attach a trade outcome to a
+    synthesis. Returns None when the signal never produced an executed trade.
+    """
+    row = await repo.get_trade_for_signal_id(session, signal_id)
+    return None if row is None else repo.to_trade_dto(row)
 
 
 async def execution_stats_for_signal_ids(
@@ -95,9 +133,7 @@ async def execution_stats_for_signal_ids(
     return await repo.execution_stats_for_signal_ids(session, signal_ids)
 
 
-async def realized_pnl_by_period(
-    session: AsyncSession, grain: PnlGrain
-) -> list[PnlBucket]:
+async def realized_pnl_by_period(session: AsyncSession, grain: PnlGrain) -> list[PnlBucket]:
     """Realized P&L bucketed by 'month' or 'year', oldest first.
 
     Cross-module accessor for the dashboard P&L card (ADR-0003) — the
@@ -119,11 +155,14 @@ __all__ = [
     "RunExecutionStats",
     "TradeDTO",
     "TradeIntentDTO",
+    "TradeMarkerDTO",
     "UnsupportedAssetError",
     "create_trade_intent",
     "execution_service_cm",
     "execution_stats_for_signal_ids",
+    "get_trade_for_signal_id",
     "list_recent_trades",
+    "list_trade_markers_for_asset_window",
     "realized_pnl_by_period",
     "reconcile_open_trades",
     "resolve_epic",

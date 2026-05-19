@@ -84,6 +84,7 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
           <TableHead className="w-28">Status</TableHead>
           <TableHead className="w-28">Deal ID</TableHead>
           <TableHead>Failure reason</TableHead>
+          <TableHead className="w-12">Chart</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -159,6 +160,16 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
                   {trade.failure_reason}
                 </span>
               ) : null}
+            </TableCell>
+            <TableCell>
+              <a
+                href={`#/chart/${encodeURIComponent(trade.asset)}`}
+                title="Open chart"
+                aria-label={`Open chart for ${trade.asset}`}
+                className="inline-flex items-center justify-center px-2 py-1 rounded text-sm hover:bg-accent"
+              >
+                📈
+              </a>
             </TableCell>
           </TableRow>
           );

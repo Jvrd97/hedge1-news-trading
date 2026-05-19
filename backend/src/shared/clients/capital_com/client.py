@@ -345,6 +345,31 @@ class CapitalClient:
         path = f"{_PRICES_PATH}/{epic}?resolution={resolution}&max={max_bars}"
         response = await self._authed_get(path)
         return PricesResponseRaw.model_validate(response.json()).prices
+
+    async def get_price_history_window(
+        self,
+        epic: str,
+        *,
+        resolution: str,
+        from_dt: datetime,
+        to_dt: datetime,
+    ) -> list[PriceBarRaw]:
+        """Fetch OHLC bars for one instrument within a `[from_dt, to_dt]` window.
+
+        Distinct from `get_price_history` (which is bar-count-bounded): this
+        variant uses the broker's `from`/`to` query parameters, which is what
+        the chart-context endpoints need. Capital.com expects naive ISO-8601
+        (no `Z`, no offset) for these params; we send UTC.
+        """
+        params = [
+            ("resolution", resolution),
+            ("from", _format_capital_dt(from_dt)),
+            ("to", _format_capital_dt(to_dt)),
+        ]
+        query = "&".join(f"{k}={v}" for k, v in params)
+        response = await self._authed_get(f"{_PRICES_PATH}/{epic}?{query}")
+        return PricesResponseRaw.model_validate(response.json()).prices
+
     # ── internals ───────────────────────────────────────────────────────────
 
     async def get_all_epics(self) -> list[tuple[str, bool]]:
@@ -384,9 +409,7 @@ class CapitalClient:
         await walk(None, 0)
         return list(epics.items())
 
-    async def _get_with_429_retry(
-        self, path: str, *, max_retries: int = 3
-    ) -> httpx.Response:
+    async def _get_with_429_retry(self, path: str, *, max_retries: int = 3) -> httpx.Response:
         """`_authed_get` with explicit 429 backoff for the marketnavigation walk.
 
         Capital.com surfaces 429 as `CapitalTransportError`; catch it and retry

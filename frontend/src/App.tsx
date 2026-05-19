@@ -10,6 +10,7 @@ import { useLlmHealthQuery, type LlmHealth } from "@/api/llm";
 import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
 import { AiPage } from "@/pages/AiPage";
+import { ChartPage } from "@/pages/ChartPage";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { DockerLogsPage } from "@/pages/DockerLogsPage";
 import { EpicsPage } from "@/pages/EpicsPage";
@@ -44,7 +45,13 @@ type Route =
   | "ai"
   | "account"
   | "logs"
-  | "docker";
+  | "docker"
+  | "chart";
+
+interface ChartRouteParams {
+  asset: string;
+  aroundRunId: number | null;
+}
 
 const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
   { key: "dashboard", label: "Dashboard" },
@@ -64,10 +71,24 @@ const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
 function getRoute(): Route {
   const hash = window.location.hash;
   if (hash === "" || hash === "#/") return "dashboard";
+  if (hash.startsWith("#/chart/")) return "chart";
   for (const r of ROUTES) {
     if (hash === `#/${r.key}`) return r.key;
   }
   return "dashboard";
+}
+
+function parseChartParams(): ChartRouteParams {
+  // Hash shape: `#/chart/<asset>?around=<run_id>`
+  const hash = window.location.hash;
+  const rest = hash.slice("#/chart/".length);
+  const [assetPart, queryPart = ""] = rest.split("?");
+  const asset = decodeURIComponent(assetPart ?? "");
+  const params = new URLSearchParams(queryPart);
+  const aroundRaw = params.get("around");
+  const aroundRunId =
+    aroundRaw !== null && /^\d+$/.test(aroundRaw) ? Number(aroundRaw) : null;
+  return { asset, aroundRunId };
 }
 
 function currentLabel(route: Route): string {
@@ -363,7 +384,17 @@ export function App() {
         className="pt-14 md:pt-12"
         style={{ paddingTop: "calc(env(safe-area-inset-top) + 3.5rem)" }}
       >
-        {route === "dashboard" ? (
+        {route === "chart" ? (
+          (() => {
+            const params = parseChartParams();
+            return (
+              <ChartPage
+                asset={params.asset}
+                aroundRunId={params.aroundRunId}
+              />
+            );
+          })()
+        ) : route === "dashboard" ? (
           <DashboardPage />
         ) : route === "news" ? (
           <NewsPage />

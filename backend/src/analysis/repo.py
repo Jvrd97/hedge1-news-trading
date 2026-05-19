@@ -137,9 +137,7 @@ async def has_analysis(session: AsyncSession, news_id: int) -> bool:
     return result.scalar() is not None
 
 
-async def list_analyzed_news_ids(
-    session: AsyncSession, news_ids: list[int]
-) -> set[int]:
+async def list_analyzed_news_ids(session: AsyncSession, news_ids: list[int]) -> set[int]:
     """Subset of `news_ids` that already have >=1 `llm_calls` row.
 
     "Analyzed" is keyed on news_id (not news_id+epic): one LLM call marks the
@@ -148,11 +146,7 @@ async def list_analyzed_news_ids(
     """
     if not news_ids:
         return set()
-    stmt = (
-        select(LLMCall.news_id)
-        .where(LLMCall.news_id.in_(news_ids))
-        .distinct()
-    )
+    stmt = select(LLMCall.news_id).where(LLMCall.news_id.in_(news_ids)).distinct()
     result = await session.execute(stmt)
     return {row[0] for row in result.all()}
 
@@ -212,9 +206,7 @@ async def insert_signal(
                 else None
             ),
             stop_loss_price=(
-                Decimal(str(signal.stop_loss_price))
-                if signal.stop_loss_price is not None
-                else None
+                Decimal(str(signal.stop_loss_price)) if signal.stop_loss_price is not None else None
             ),
             quote_fetched_at=signal.quote_fetched_at,
             reasoning=signal.reasoning,
@@ -317,9 +309,7 @@ async def persist_synthesis(
 
 async def has_classification(session: AsyncSession, news_id: int) -> bool:
     """True if `news_id` already has a NewsClassification row."""
-    stmt = select(NewsClassification.id).where(
-        NewsClassification.news_id == news_id
-    ).limit(1)
+    stmt = select(NewsClassification.id).where(NewsClassification.news_id == news_id).limit(1)
     result = await session.execute(stmt)
     return result.scalar() is not None
 
@@ -332,9 +322,7 @@ async def get_classification_by_news_id(
     Used by the service-layer error matrix to recover a value after an
     IntegrityError on `news_classifications.news_id` (idempotency race).
     """
-    stmt = select(NewsClassification).where(
-        NewsClassification.news_id == news_id
-    ).limit(1)
+    stmt = select(NewsClassification).where(NewsClassification.news_id == news_id).limit(1)
     result = await session.execute(stmt)
     row = result.scalar_one_or_none()
     if row is None:
@@ -360,15 +348,10 @@ async def today_cost_usd(session: AsyncSession) -> Decimal:
     return Decimal(str(val)) if val is not None else Decimal("0")
 
 
-async def list_unprocessed_signals(
-    session: AsyncSession, limit: int = 50
-) -> list[SignalDTO]:
+async def list_unprocessed_signals(session: AsyncSession, limit: int = 50) -> list[SignalDTO]:
     """Signals not yet consumed by Phase 3 (processed_at IS NULL), oldest first."""
     stmt = (
-        select(Signal)
-        .where(Signal.processed_at.is_(None))
-        .order_by(Signal.created_at)
-        .limit(limit)
+        select(Signal).where(Signal.processed_at.is_(None)).order_by(Signal.created_at).limit(limit)
     )
     result = await session.execute(stmt)
     return [_to_dto(sig) for sig in result.scalars()]
@@ -377,9 +360,7 @@ async def list_unprocessed_signals(
 async def mark_signal_processed(session: AsyncSession, signal_id: int) -> None:
     """Stamp `processed_at` so the signal is excluded from future Phase 3 pulls."""
     await session.execute(
-        update(Signal)
-        .where(Signal.id == signal_id)
-        .values(processed_at=datetime.now(UTC))
+        update(Signal).where(Signal.id == signal_id).values(processed_at=datetime.now(UTC))
     )
 
 
@@ -423,9 +404,7 @@ async def list_calls_by_period(
     ]
 
 
-async def period_stats(
-    session: AsyncSession, period: Period, *, threshold: float
-) -> PeriodStats:
+async def period_stats(session: AsyncSession, period: Period, *, threshold: float) -> PeriodStats:
     """Decision counts + qwen-confidence min/avg/max + borderline count for a window.
 
     `threshold` is the configured Qwen relevance threshold; a call is borderline
@@ -434,15 +413,11 @@ async def period_stats(
     window = _PERIOD_WINDOWS[period]
     # An always-true predicate when unbounded keeps every statement uniform.
     window_filter = (
-        LLMCall.created_at >= datetime.now(UTC) - window
-        if window is not None
-        else sa_true()
+        LLMCall.created_at >= datetime.now(UTC) - window if window is not None else sa_true()
     )
 
     count_rows = await session.execute(
-        select(LLMCall.decision, func.count())
-        .where(window_filter)
-        .group_by(LLMCall.decision)
+        select(LLMCall.decision, func.count()).where(window_filter).group_by(LLMCall.decision)
     )
     decision_counts: dict[str, int] = {row[0]: row[1] for row in count_rows.all()}
 
@@ -479,9 +454,7 @@ async def period_stats(
     )
 
 
-async def analysis_stats_for_run(
-    session: AsyncSession, run_id: int
-) -> RunAnalysisStats:
+async def analysis_stats_for_run(session: AsyncSession, run_id: int) -> RunAnalysisStats:
     """LLM cost + news/signal counts for one orchestrator run.
 
     Cost has two sources:
@@ -523,21 +496,16 @@ async def analysis_stats_for_run(
     )
 
 
-async def signal_ids_for_run(
-    session: AsyncSession, run_id: int
-) -> list[int]:
+async def signal_ids_for_run(session: AsyncSession, run_id: int) -> list[int]:
     """Signal ids produced by stage-2 synth during one orchestrator run.
 
     The dashboard composes this with `execution.execution_stats_for_signal_ids`
     to compute execution rate / win rate per run without crossing module
     boundaries (ADR-0003).
     """
-    stmt = (
-        select(AssetSynthesis.signal_id)
-        .where(
-            AssetSynthesis.tick_id == run_id,
-            AssetSynthesis.signal_id.is_not(None),
-        )
+    stmt = select(AssetSynthesis.signal_id).where(
+        AssetSynthesis.tick_id == run_id,
+        AssetSynthesis.signal_id.is_not(None),
     )
     result = await session.execute(stmt)
     # The WHERE filters NULL signal_ids out, but the column type is nullable
@@ -545,9 +513,7 @@ async def signal_ids_for_run(
     return [int(row) for row in result.scalars() if row is not None]
 
 
-def _signal_with_news_row(
-    sig: Signal, title: str, url: str
-) -> SignalWithNews:
+def _signal_with_news_row(sig: Signal, title: str, url: str) -> SignalWithNews:
     return SignalWithNews(
         id=sig.id,
         news_id=sig.news_id,
@@ -602,6 +568,80 @@ async def list_signals_by_epic(
     )
     result = await session.execute(stmt)
     return [_signal_with_news_row(sig, title, url) for sig, title, url in result.all()]
+
+
+@dataclass(frozen=True)
+class SynthesisDetail:
+    """One `asset_synthesis` row joined with its (optional) linked `signals` row.
+
+    Handed across the module boundary (ADR-0003) so the dashboard never reads
+    either table directly. `signal_id` is NULL when the synthesizer returned
+    NONE; in that case all signal-side fields below are NULL too.
+    """
+
+    synthesis_id: int
+    tick_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    model: str
+    created_at: datetime
+    signal_id: int | None
+    signal_take_profit_price: Decimal | None
+    signal_stop_loss_price: Decimal | None
+    signal_take_profit_pct: Decimal | None
+    signal_stop_loss_pct: Decimal | None
+    signal_entry_price_estimate: Decimal | None
+    signal_reasoning: str | None
+
+
+async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> SynthesisDetail | None:
+    """Fetch one `asset_synthesis` row joined with its linked `signals` row."""
+    stmt = (
+        select(AssetSynthesis, Signal)
+        .join(Signal, Signal.id == AssetSynthesis.signal_id, isouter=True)
+        .where(AssetSynthesis.id == synthesis_id)
+    )
+    result = await session.execute(stmt)
+    row = result.first()
+    if row is None:
+        return None
+    syn, sig = row
+    return SynthesisDetail(
+        synthesis_id=syn.id,
+        tick_id=syn.tick_id,
+        asset=syn.asset,
+        direction=syn.direction,
+        confidence=syn.confidence,
+        rationale=syn.rationale,
+        model=syn.model,
+        created_at=syn.created_at,
+        signal_id=syn.signal_id,
+        signal_take_profit_price=sig.take_profit_price if sig else None,
+        signal_stop_loss_price=sig.stop_loss_price if sig else None,
+        signal_take_profit_pct=sig.take_profit_pct if sig else None,
+        signal_stop_loss_pct=sig.stop_loss_pct if sig else None,
+        signal_entry_price_estimate=sig.entry_price_estimate if sig else None,
+        signal_reasoning=sig.reasoning if sig else None,
+    )
+
+
+async def synthesis_ids_by_signal_ids(
+    session: AsyncSession, signal_ids: list[int]
+) -> dict[int, int]:
+    """Map `{signal_id: synthesis_id}` for every synthesis whose signal_id ∈ input.
+
+    Used by the chart-markers endpoint to attach the originating synthesis to
+    each executed trade without exposing the `asset_synthesis` table.
+    """
+    if not signal_ids:
+        return {}
+    stmt = select(AssetSynthesis.signal_id, AssetSynthesis.id).where(
+        AssetSynthesis.signal_id.in_(signal_ids)
+    )
+    result = await session.execute(stmt)
+    return {int(sid): int(syn_id) for sid, syn_id in result.all() if sid is not None}
 
 
 async def signal_ids_by_epic(session: AsyncSession, epic: str) -> list[int]:

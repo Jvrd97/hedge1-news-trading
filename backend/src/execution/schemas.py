@@ -48,3 +48,23 @@ class TradeDTO:
     closed_at: datetime | None
     closed_price: Decimal | None
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class TradeMarkerDTO:
+    """One executed trade reduced to the fields the chart overlay needs.
+
+    `signal_id` is the originating `signals.id` (joined via `trade_intents`).
+    `entry_price` reuses `trades.entry_price_estimate` for the tracer-bullet
+    slice — slippage handling against the actual fill price is a later slice.
+    """
+
+    trade_id: int
+    intent_id: int
+    signal_id: int
+    asset: str
+    direction: str
+    entry_ts: datetime
+    entry_price: Decimal
+    exit_ts: datetime | None
+    exit_price: Decimal | None

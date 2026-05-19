@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.analysis.api import (
     Period,
     analysis_stats_for_run,
+    get_synthesis_by_id,
     list_analyzed_news_ids,
     list_calls_by_period,
     list_recent_analysis,
@@ -21,9 +22,17 @@ from src.analysis.api import (
     period_stats,
     signal_ids_by_epic,
     signal_ids_for_run,
+    synthesis_ids_by_signal_ids,
 )
 from src.dashboard.dtos import (
     AccountDTO,
+    ChartCandleDTO,
+    ChartCandlesDTO,
+    ChartDecisionDTO,
+    ChartMarkerDTO,
+    ChartMarkersDTO,
+    ChartSynthesisDTO,
+    ChartTradeOutcomeDTO,
     EpicStatsDTO,
     EquityPointDTO,
     EquitySeriesDTO,
@@ -39,7 +48,9 @@ from src.dashboard.dtos import (
 )
 from src.execution.api import (
     execution_stats_for_signal_ids,
+    get_trade_for_signal_id,
     list_recent_trades,
+    list_trade_markers_for_asset_window,
     realized_pnl_by_period,
 )
 from src.news.api import (
@@ -234,9 +245,7 @@ async def get_llm_calls(
 
     `period=all` is unbounded; `offset` advances the window for "Load more".
     """
-    rows = await list_calls_by_period(
-        session, _parse_period(period), limit=limit, offset=offset
-    )
+    rows = await list_calls_by_period(session, _parse_period(period), limit=limit, offset=offset)
     return [LLMCallWithNewsDTO.from_row(row) for row in rows]
 
 
@@ -344,9 +353,7 @@ async def get_epic_stats(
     )
 
 
-@router.get(
-    "/dashboard/epics/{epic}/signals", response_model=list[SignalDTO]
-)
+@router.get("/dashboard/epics/{epic}/signals", response_model=list[SignalDTO])
 async def get_epic_signals(
     epic: str,
     limit: int = Query(default=100, ge=1, le=500),
@@ -416,6 +423,109 @@ async def get_run_detail(
         realized=e.realized,
         execution_rate=execution_rate,
         win_rate=win_rate,
+    )
+
+
+# ── Chart endpoints (chart-tracer-executed-trade-context slice) ─────────────
+
+
+def _mid(bid: Decimal, ask: Decimal) -> Decimal:
+    """Mid price from a `{bid, ask}` Capital.com OHLC sample. Cheap arithmetic
+    mean — sufficient for the chart overlay; we don't model spread explicitly."""
+    return (bid + ask) / Decimal("2")
+
+
+@router.get("/dashboard/chart/candles", response_model=ChartCandlesDTO)
+async def get_chart_candles(
+    asset: str = Query(..., min_length=1, max_length=64),
+    from_ts: datetime = Query(..., alias="from"),
+    to_ts: datetime = Query(..., alias="to"),
+    resolution: str = Query(default="MINUTE_15"),
+    settings: Settings = Depends(get_settings),
+) -> ChartCandlesDTO:
+    """Proxy Capital.com `/prices/{epic}` for a chart window.
+
+    `asset` is treated as the Capital.com epic (the executor stores them
+    identically per executor.py). On a 4xx/5xx broker error we surface a 502
+    so the frontend can show its error state without crashing.
+    """
+    try:
+        async with CapitalClient.create(settings) as capital:
+            raw_bars = await capital.get_price_history_window(
+                asset,
+                resolution=resolution,
+                from_dt=from_ts,
+                to_dt=to_ts,
+            )
+    except CapitalAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Capital.com auth failed: {exc}",
+        ) from exc
+    except CapitalTransportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Capital.com transport error: {exc}",
+        ) from exc
+    bars = [
+        ChartCandleDTO(
+            ts=bar.snapshot_time_utc,
+            open=_mid(bar.open_price.bid, bar.open_price.ask),
+            high=_mid(bar.high_price.bid, bar.high_price.ask),
+            low=_mid(bar.low_price.bid, bar.low_price.ask),
+            close=_mid(bar.close_price.bid, bar.close_price.ask),
+        )
+        for bar in raw_bars
+    ]
+    return ChartCandlesDTO(
+        asset=asset,
+        epic=asset,
+        resolution=resolution,
+        bars=bars,
+    )
+
+
+@router.get("/dashboard/chart/markers", response_model=ChartMarkersDTO)
+async def get_chart_markers(
+    asset: str = Query(..., min_length=1, max_length=64),
+    from_ts: datetime = Query(..., alias="from"),
+    to_ts: datetime = Query(..., alias="to"),
+    session: AsyncSession = Depends(get_session),
+) -> ChartMarkersDTO:
+    """Executed-trade markers for `asset` whose entry timestamp falls in the
+    `[from, to]` window. Each marker carries its originating synthesis_id
+    (null when the synthesis is missing — should not happen for production
+    rows but the join is left-outer for safety)."""
+    markers = await list_trade_markers_for_asset_window(session, asset, from_ts, to_ts)
+    signal_ids = [m.signal_id for m in markers]
+    syn_map = await synthesis_ids_by_signal_ids(session, signal_ids)
+    return ChartMarkersDTO(
+        asset=asset,
+        markers=[ChartMarkerDTO.from_marker(m, syn_map.get(m.signal_id)) for m in markers],
+    )
+
+
+@router.get("/dashboard/chart/decision/{synthesis_id}", response_model=ChartDecisionDTO)
+async def get_chart_decision(
+    synthesis_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> ChartDecisionDTO:
+    """Side-panel payload for one synthesis: the synthesis row + linked signal
+    fields, plus the trade outcome if any. 404 when the synthesis doesn't exist."""
+    detail = await get_synthesis_by_id(session, synthesis_id)
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Synthesis {synthesis_id} not found",
+        )
+    trade_dto: ChartTradeOutcomeDTO | None = None
+    if detail.signal_id is not None:
+        trade = await get_trade_for_signal_id(session, detail.signal_id)
+        if trade is not None:
+            trade_dto = ChartTradeOutcomeDTO.from_trade(trade)
+    return ChartDecisionDTO(
+        synthesis=ChartSynthesisDTO.from_detail(detail),
+        trade=trade_dto,
     )
 
 
@@ -603,10 +713,7 @@ async def get_docker_services() -> list[DockerServiceInfo]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
-    return [
-        DockerServiceInfo(name=s.name, service=s.service, status=s.status)
-        for s in services
-    ]
+    return [DockerServiceInfo(name=s.name, service=s.service, status=s.status) for s in services]
 
 
 @router.get("/docker/logs", response_model=DockerLogsResult)
@@ -624,7 +731,5 @@ async def get_docker_logs(
     except Exception as exc:
         # docker.errors.NotFound (unknown / out-of-project container) and other
         # SDK errors collapse to 404 — the caller asked for something we won't serve.
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return DockerLogsResult(container=container, logs=logs)

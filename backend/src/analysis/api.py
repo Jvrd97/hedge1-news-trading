@@ -30,7 +30,9 @@ from src.analysis.repo import (
     PeriodStats,
     RunAnalysisStats,
     SignalWithNews,
+    SynthesisDetail,
     analysis_stats_for_run,
+    get_synthesis_detail,
     insert_signal,
     list_analyzed_news_ids,
     list_calls_by_period,
@@ -39,6 +41,9 @@ from src.analysis.repo import (
     period_stats,
     signal_ids_by_epic,
     signal_ids_for_run,
+)
+from src.analysis.repo import (
+    synthesis_ids_by_signal_ids as _synthesis_ids_by_signal_ids,
 )
 from src.analysis.schemas import (
     CLASSIFIER_ASSETS,
@@ -124,18 +129,14 @@ class AnalysisService(Protocol):
         prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
         cost_tracker: CostTracker | None = None,
         on_start: Callable[[str], None] | None = None,
-        on_complete: (
-            Callable[[str, Outcome, SynthInputs | None], None] | None
-        ) = None,
+        on_complete: (Callable[[str, Outcome, SynthInputs | None], None] | None) = None,
     ) -> dict[str, Outcome]: ...
 
     async def list_unprocessed_signals(
         self, session: AsyncSession, limit: int = 50
     ) -> list[SignalDTO]: ...
 
-    async def mark_signal_processed(
-        self, session: AsyncSession, signal_id: int
-    ) -> None: ...
+    async def mark_signal_processed(self, session: AsyncSession, signal_id: int) -> None: ...
 
 
 @asynccontextmanager
@@ -201,16 +202,31 @@ async def save_signal(
     await session.commit()
 
 
-async def list_recent_analysis(
-    session: AsyncSession, limit: int = 50
-) -> list[SignalWithNews]:
+async def list_recent_analysis(session: AsyncSession, limit: int = 50) -> list[SignalWithNews]:
     """Return signals joined with news title/url, newest first."""
     return await list_recent_signals_with_news(session, limit)
 
 
-async def filter_unanalyzed_news_ids(
-    session: AsyncSession, news_ids: list[int]
-) -> set[int]:
+async def get_synthesis_by_id(session: AsyncSession, synthesis_id: int) -> SynthesisDetail | None:
+    """Read-only accessor for the chart decision endpoint.
+
+    Returns the `asset_synthesis` row joined with its linked `signals` row,
+    or None when no synthesis with that id exists. Keeps both tables behind
+    `analysis.api` per ADR-0003.
+    """
+    return await get_synthesis_detail(session, synthesis_id)
+
+
+async def synthesis_ids_by_signal_ids(
+    session: AsyncSession, signal_ids: list[int]
+) -> dict[int, int]:
+    """Map `{signal_id: synthesis_id}` — used by the chart-markers endpoint
+    to attach each executed trade's originating synthesis without exposing
+    the `asset_synthesis` table to other modules (ADR-0003)."""
+    return await _synthesis_ids_by_signal_ids(session, signal_ids)
+
+
+async def filter_unanalyzed_news_ids(session: AsyncSession, news_ids: list[int]) -> set[int]:
     """Subset of `news_ids` with no LLM call yet — the news Phase 2 must process.
 
     Cross-module composition entry point (ADR-0003): the orchestrator owns the
@@ -244,12 +260,14 @@ __all__ = [
     "SignalWithNews",
     "SynthInputs",
     "Synthesis",
+    "SynthesisDetail",
     "TradeSignal",
     "analysis_service_cm",
     "analysis_stats_for_run",
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
     "get_openai_models",
+    "get_synthesis_by_id",
     "list_analyzed_news_ids",
     "list_calls_by_period",
     "list_recent_analysis",
@@ -259,4 +277,5 @@ __all__ = [
     "signal_ids_by_epic",
     "signal_ids_for_run",
     "suggest_keywords_for_epic",
+    "synthesis_ids_by_signal_ids",
 ]

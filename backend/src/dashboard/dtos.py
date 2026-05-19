@@ -6,8 +6,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
-from src.analysis.api import LLMCallWithNews, PeriodStats, SignalWithNews
+from src.analysis.api import (
+    LLMCallWithNews,
+    PeriodStats,
+    SignalWithNews,
+    SynthesisDetail,
+)
 from src.execution.api import TradeDTO as TradeRecord
+from src.execution.api import TradeMarkerDTO as TradeMarker
 from src.portfolio.schemas import AccountSnapshotDTO
 
 
@@ -378,3 +384,184 @@ class EquitySeriesDTO(BaseModel):
     @field_serializer("ath", "atl", "current")
     def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
         return None if value is None else str(value)
+
+
+# ── Chart endpoints (slice: chart-tracer-executed-trade-context) ─────────────
+
+
+class ChartCandleDTO(BaseModel):
+    """One OHLC bar for the chart route. Mid-price (bid+ask)/2.
+
+    Times are UTC. Prices serialize as strings to avoid float drift.
+    """
+
+    ts: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+
+    @field_serializer("open", "high", "low", "close")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class ChartCandlesDTO(BaseModel):
+    """Response of GET /api/dashboard/chart/candles.
+
+    `epic` echoes the resolved Capital.com epic so the frontend can render
+    "no data" when an asset has no mapping. `bars` is empty when the broker
+    returned no data for the window or the asset is unmapped.
+    """
+
+    asset: str
+    epic: str | None
+    resolution: str
+    bars: list[ChartCandleDTO]
+
+
+class ChartMarkerDTO(BaseModel):
+    """One executed trade reduced to chart-overlay fields."""
+
+    trade_id: int
+    intent_id: int
+    signal_id: int
+    synthesis_id: int | None
+    asset: str
+    direction: str
+    entry_ts: datetime
+    entry_price: Decimal
+    exit_ts: datetime | None
+    exit_price: Decimal | None
+
+    @field_serializer("entry_price")
+    def _entry_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+    @field_serializer("exit_price")
+    def _exit_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_marker(cls, marker: TradeMarker, synthesis_id: int | None) -> ChartMarkerDTO:
+        return cls(
+            trade_id=marker.trade_id,
+            intent_id=marker.intent_id,
+            signal_id=marker.signal_id,
+            synthesis_id=synthesis_id,
+            asset=marker.asset,
+            direction=marker.direction,
+            entry_ts=marker.entry_ts,
+            entry_price=marker.entry_price,
+            exit_ts=marker.exit_ts,
+            exit_price=marker.exit_price,
+        )
+
+
+class ChartMarkersDTO(BaseModel):
+    asset: str
+    markers: list[ChartMarkerDTO]
+
+
+class ChartSynthesisDTO(BaseModel):
+    """Synthesis row + its linked signal (TP/SL, reasoning) for the side panel."""
+
+    synthesis_id: int
+    tick_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    model: str
+    created_at: datetime
+    signal_id: int | None
+    take_profit_price: Decimal | None
+    stop_loss_price: Decimal | None
+    take_profit_pct: Decimal | None
+    stop_loss_pct: Decimal | None
+    entry_price_estimate: Decimal | None
+    reasoning: str | None
+
+    @field_serializer(
+        "confidence",
+        "take_profit_price",
+        "stop_loss_price",
+        "take_profit_pct",
+        "stop_loss_pct",
+        "entry_price_estimate",
+    )
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_detail(cls, detail: SynthesisDetail) -> ChartSynthesisDTO:
+        return cls(
+            synthesis_id=detail.synthesis_id,
+            tick_id=detail.tick_id,
+            asset=detail.asset,
+            direction=detail.direction,
+            confidence=detail.confidence,
+            rationale=detail.rationale,
+            model=detail.model,
+            created_at=detail.created_at,
+            signal_id=detail.signal_id,
+            take_profit_price=detail.signal_take_profit_price,
+            stop_loss_price=detail.signal_stop_loss_price,
+            take_profit_pct=detail.signal_take_profit_pct,
+            stop_loss_pct=detail.signal_stop_loss_pct,
+            entry_price_estimate=detail.signal_entry_price_estimate,
+            reasoning=detail.signal_reasoning,
+        )
+
+
+class ChartTradeOutcomeDTO(BaseModel):
+    """Trade outcome for the side panel — entry/exit/P&L only."""
+
+    trade_id: int
+    intent_id: int
+    status: str
+    direction: str
+    size: Decimal
+    entry_price: Decimal
+    exit_ts: datetime | None
+    exit_price: Decimal | None
+    pnl: Decimal | None
+
+    @field_serializer("size", "entry_price")
+    def _required_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+    @field_serializer("exit_price", "pnl")
+    def _opt_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_trade(cls, trade: TradeRecord) -> ChartTradeOutcomeDTO:
+        pnl: Decimal | None
+        if trade.closed_price is None:
+            pnl = None
+        else:
+            sign = Decimal("1") if trade.direction == "BUY" else Decimal("-1")
+            pnl = (trade.closed_price - trade.entry_price_estimate) * trade.size * sign
+        return cls(
+            trade_id=trade.id,
+            intent_id=trade.intent_id,
+            status=trade.status.value,
+            direction=trade.direction,
+            size=trade.size,
+            entry_price=trade.entry_price_estimate,
+            exit_ts=trade.closed_at,
+            exit_price=trade.closed_price,
+            pnl=pnl,
+        )
+
+
+class ChartDecisionDTO(BaseModel):
+    """Response of GET /api/dashboard/chart/decision/{synthesis_id}.
+
+    `trade` is null when the synthesis produced no signal (NONE direction)
+    or the signal never reached execution.
+    """
+
+    synthesis: ChartSynthesisDTO
+    trade: ChartTradeOutcomeDTO | None

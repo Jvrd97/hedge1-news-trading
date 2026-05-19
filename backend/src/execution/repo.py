@@ -55,6 +55,7 @@ class PnlBucket:
     losses: int
     closed: int
 
+
 # A trade is "active" while it occupies the partial-unique slot for its asset.
 _ACTIVE_STATUSES: tuple[str, ...] = (
     TradeStatus.PENDING.value,
@@ -189,6 +190,49 @@ async def list_recent_trades(session: AsyncSession, limit: int = 50) -> list[Tra
     return list(result.scalars())
 
 
+async def list_trades_for_asset_window(
+    session: AsyncSession,
+    asset: str,
+    from_dt: datetime,
+    to_dt: datetime,
+) -> list[tuple[Trade, int]]:
+    """Trades for `asset` whose `created_at` falls in `[from_dt, to_dt]`.
+
+    Each row is paired with the originating `signal_id` (joined via
+    `trade_intents`). Used by the chart-markers endpoint to overlay executed
+    trades on a price chart. Ordered by entry timestamp ascending.
+    """
+    stmt = (
+        select(Trade, TradeIntent.signal_id)
+        .join(TradeIntent, Trade.intent_id == TradeIntent.id)
+        .where(
+            Trade.asset == asset,
+            Trade.created_at >= from_dt,
+            Trade.created_at <= to_dt,
+        )
+        .order_by(Trade.created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return [(row.Trade, int(row.signal_id)) for row in result.all()]
+
+
+async def get_trade_for_signal_id(session: AsyncSession, signal_id: int) -> Trade | None:
+    """The single trade (if any) produced by `signal_id`.
+
+    UNIQUE(trade_intents.signal_id) + UNIQUE(trades.intent_id) guarantees at
+    most one trade per signal. Returns None when the signal never produced an
+    intent or the intent was never executed.
+    """
+    stmt = (
+        select(Trade)
+        .join(TradeIntent, Trade.intent_id == TradeIntent.id)
+        .where(TradeIntent.signal_id == signal_id)
+        .limit(1)
+    )
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
 async def list_trades_pending_close_check(session: AsyncSession) -> list[Trade]:
     """CONFIRMED trades that have a broker deal id and aren't yet marked closed.
 
@@ -253,17 +297,13 @@ async def execution_stats_for_signal_ids(
         (Trade.direction == "BUY", Decimal("1")),
         else_=Decimal("-1"),
     )
-    pnl_expr = (
-        (Trade.closed_price - Trade.entry_price_estimate) * Trade.size * direction_sign
-    )
+    pnl_expr = (Trade.closed_price - Trade.entry_price_estimate) * Trade.size * direction_sign
     is_closed = (Trade.closed_at.is_not(None)) & (Trade.closed_price.is_not(None))
     is_filled = Trade.status != TradeStatus.FAILED.value
 
     intents_count = (
         await session.execute(
-            select(func.count(TradeIntent.id)).where(
-                TradeIntent.signal_id.in_(signal_ids)
-            )
+            select(func.count(TradeIntent.id)).where(TradeIntent.signal_id.in_(signal_ids))
         )
     ).scalar_one()
 
