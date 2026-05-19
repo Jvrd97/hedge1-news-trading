@@ -36,9 +36,37 @@ export interface ChartMarker {
   exit_price: string | null;
 }
 
+export interface ChartRejectedMarker {
+  synthesis_id: number;
+  asset: string;
+  direction: string | null;
+  confidence: string | null;
+  decision_ts: string;
+}
+
 export interface ChartMarkersResponse {
   asset: string;
   markers: ChartMarker[];
+  rejected: ChartRejectedMarker[];
+}
+
+export interface ChartChainNews {
+  id: number;
+  url: string;
+  title: string;
+  source: string;
+  published_at: string;
+}
+
+export interface ChartChainClassification {
+  id: number;
+  news_id: number;
+  asset: string | null;
+  direction: string | null;
+  confidence: string | null;
+  model: string;
+  raw_response: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface ChartSynthesis {
@@ -74,6 +102,8 @@ export interface ChartTradeOutcome {
 export interface ChartDecision {
   synthesis: ChartSynthesis;
   trade: ChartTradeOutcome | null;
+  news: ChartChainNews[];
+  classifications: ChartChainClassification[];
 }
 
 export function useChartCandlesQuery(

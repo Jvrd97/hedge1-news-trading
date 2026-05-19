@@ -48,6 +48,19 @@ async def list_recent(session: AsyncSession, limit: int = 50) -> list[News]:
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
+
+async def list_by_ids(session: AsyncSession, news_ids: list[int]) -> list[News]:
+    """Hydrate news rows by id, ordered by published_at ASC.
+
+    Caller is the dashboard chain-detail endpoint — wants chronological order
+    so the rendered side panel reads top-down as the LLM saw it.
+    """
+    if not news_ids:
+        return []
+    stmt = select(News).where(News.id.in_(news_ids)).order_by(News.published_at.asc())
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
 async def update_checkbox(session: AsyncSession, news_id: int, checked: bool) -> None:
     stmt = select(News).where(News.id == news_id).with_for_update()
     result = await session.execute(stmt)

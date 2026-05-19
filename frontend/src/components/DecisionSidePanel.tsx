@@ -1,4 +1,10 @@
-import { useChartDecisionQuery } from "@/api/chart";
+import { useState } from "react";
+
+import {
+  useChartDecisionQuery,
+  type ChartChainClassification,
+  type ChartChainNews,
+} from "@/api/chart";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -20,6 +26,100 @@ interface DecisionSidePanelProps {
   /** Optional slippage info for the currently selected marker — when
    * present, the side panel shows estimate vs fill + numeric delta. */
   slippage?: SlippageContext | null;
+}
+
+function CollapsibleSection({
+  title,
+  defaultOpen,
+  children,
+}: {
+  title: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen ?? false);
+  return (
+    <section>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between text-xs uppercase tracking-wide text-muted-foreground mb-1 hover:text-foreground"
+      >
+        <span>{title}</span>
+        <span className="font-mono">{open ? "▾" : "▸"}</span>
+      </button>
+      {open ? <div className="text-sm">{children}</div> : null}
+    </section>
+  );
+}
+
+function NewsList({ items }: { items: ChartChainNews[] }) {
+  if (items.length === 0) {
+    return <p className="text-xs text-muted-foreground">No news in the chain.</p>;
+  }
+  return (
+    <ul className="space-y-2">
+      {items.map((n) => (
+        <li key={n.id} className="text-xs">
+          <a
+            href={n.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-foreground hover:underline line-clamp-2"
+          >
+            {n.title || n.url}
+          </a>
+          <div className="text-muted-foreground font-mono mt-0.5">
+            {n.source} · {formatUtc(n.published_at)}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ClassificationsList({ items }: { items: ChartChainClassification[] }) {
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const toggle = (id: number) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  if (items.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">No classifications recorded.</p>
+    );
+  }
+  return (
+    <ul className="space-y-2">
+      {items.map((c) => (
+        <li key={c.id} className="text-xs">
+          <button
+            type="button"
+            onClick={() => toggle(c.id)}
+            className="w-full flex items-center justify-between gap-2 hover:text-foreground"
+          >
+            <span className="font-mono text-muted-foreground">
+              news #{c.news_id}
+            </span>
+            <Badge variant={c.direction === null ? "secondary" : "success"}>
+              {c.asset ?? "—"} {c.direction ?? "NONE"}
+            </Badge>
+            <span className="font-mono text-muted-foreground">
+              {c.confidence === null ? "—" : Number(c.confidence).toFixed(2)}
+            </span>
+          </button>
+          {expanded.has(c.id) ? (
+            <pre className="mt-1 text-[10px] font-mono bg-background/60 rounded border border-border p-2 overflow-x-auto">
+              {JSON.stringify(c.raw_response, null, 2)}
+            </pre>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function formatSlippage(estimateStr: string, fillStr: string): string {
@@ -86,7 +186,7 @@ export function DecisionSidePanel({
     );
   }
 
-  const { synthesis, trade } = data;
+  const { synthesis, trade, news, classifications } = data;
   return (
     <Card>
       <CardHeader>
@@ -103,6 +203,15 @@ export function DecisionSidePanel({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
+        <CollapsibleSection title={`News (${news.length})`} defaultOpen={false}>
+          <NewsList items={news} />
+        </CollapsibleSection>
+        <CollapsibleSection
+          title={`Classifications (${classifications.length})`}
+          defaultOpen={false}
+        >
+          <ClassificationsList items={classifications} />
+        </CollapsibleSection>
         <section>
           <div className="text-xs uppercase tracking-wide text-muted-foreground mb-1">
             Synthesis

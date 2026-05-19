@@ -169,6 +169,7 @@ async def _seed_synthesis(
     signal_id: int | None,
     direction: str | None = "BUY",
     rationale: str = "ok",
+    created_at: datetime | None = None,
 ) -> int:
     async with engine.begin() as conn:
         row = await conn.execute(
@@ -178,7 +179,7 @@ async def _seed_synthesis(
                 " rationale, model, raw_response, latency_ms, cost_usd,"
                 " created_at)"
                 " VALUES (:t, :a, :s, :d, 0.8, :r, 'gpt', '{}'::jsonb,"
-                " 100, 0.01, now())"
+                " 100, 0.01, :ts)"
                 " RETURNING id"
             ),
             {
@@ -187,7 +188,42 @@ async def _seed_synthesis(
                 "s": signal_id,
                 "d": direction,
                 "r": rationale,
+                "ts": created_at or datetime.now(UTC),
             },
+        )
+        return int(row.scalar_one())
+
+
+async def _seed_classification(
+    engine: AsyncEngine,  # type: ignore[type-arg]
+    *,
+    news_id: int,
+    run_id: int,
+    asset: str,
+    direction: str = "BUY",
+    confidence: Decimal = Decimal("0.8"),
+) -> int:
+    """Insert one news_classification row + a matching llm_calls row (so the
+    chain accessor's join finds the classification). Returns classification id."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO llm_calls (news_id, model, decision, cost_usd,"
+                " created_at, run_id)"
+                " VALUES (:n, 'classifier', 'signal', 0.001, now(), :r)"
+            ),
+            {"n": news_id, "r": run_id},
+        )
+        row = await conn.execute(
+            text(
+                "INSERT INTO news_classifications"
+                " (news_id, asset, direction, confidence, model,"
+                " raw_response, latency_ms, cost_usd, created_at)"
+                " VALUES (:n, :a, :d, :c, 'classifier', '{}'::jsonb,"
+                " 50, 0.001, now())"
+                " RETURNING id"
+            ),
+            {"n": news_id, "a": asset, "d": direction, "c": confidence},
         )
         return int(row.scalar_one())
 
@@ -498,3 +534,135 @@ async def test_chart_decision_returns_trade_null_for_none_synthesis(
 async def test_chart_decision_404_for_unknown_id(client: AsyncClient) -> None:
     response = await client.get("/api/dashboard/chart/decision/99999")
     assert response.status_code == 404
+
+
+async def test_chart_markers_returns_rejected_syntheses_in_window(
+    client: AsyncClient, test_engine: AsyncEngine
+) -> None:
+    """NONE-direction syntheses (no signal_id) appear in the `rejected` array,
+    filtered to asset+window. Out-of-window NONEs stay out."""
+    run_id = await _seed_run(test_engine, datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    in_window = await _seed_synthesis(
+        test_engine,
+        tick_id=run_id,
+        asset="GOLD",
+        signal_id=None,
+        direction=None,
+        rationale="not actionable",
+        created_at=datetime(2026, 5, 1, 12, 30, tzinfo=UTC),
+    )
+    # Different asset — should be filtered out.
+    await _seed_synthesis(
+        test_engine,
+        tick_id=run_id,
+        asset="OIL_CRUDE",
+        signal_id=None,
+        direction=None,
+        created_at=datetime(2026, 5, 1, 12, 30, tzinfo=UTC),
+    )
+    # Outside window — should be filtered out.
+    other_run = await _seed_run(test_engine, datetime(2026, 4, 1, 12, 0, tzinfo=UTC))
+    await _seed_synthesis(
+        test_engine,
+        tick_id=other_run,
+        asset="GOLD",
+        signal_id=None,
+        direction=None,
+        created_at=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
+    )
+
+    response = await client.get(
+        "/api/dashboard/chart/markers",
+        params={
+            "asset": "GOLD",
+            "from": "2026-05-01T00:00:00+00:00",
+            "to": "2026-05-02T00:00:00+00:00",
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["markers"] == []
+    rejected = body["rejected"]
+    assert len(rejected) == 1
+    assert rejected[0]["synthesis_id"] == in_window
+    assert rejected[0]["direction"] is None
+    assert rejected[0]["asset"] == "GOLD"
+
+
+async def test_chart_decision_returns_chain_news_and_classifications(
+    client: AsyncClient, test_engine: AsyncEngine
+) -> None:
+    """Decision endpoint hydrates the news + classifications the synthesizer
+    saw. Filters on (run_id, asset) so unrelated rows in the same run don't
+    leak in."""
+    run_id = await _seed_run(test_engine, datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    n1 = await _seed_news(test_engine, 1)
+    n2 = await _seed_news(test_engine, 2)
+    # Different-asset news in the same run — must NOT leak.
+    n_other = await _seed_news(test_engine, 3)
+    s1 = await _seed_signal(test_engine, news_id=n1, asset="GOLD")
+    syn = await _seed_synthesis(
+        test_engine,
+        tick_id=run_id,
+        asset="GOLD",
+        signal_id=s1,
+        rationale="strong buy",
+    )
+    c1 = await _seed_classification(
+        test_engine, news_id=n1, run_id=run_id, asset="GOLD"
+    )
+    c2 = await _seed_classification(
+        test_engine, news_id=n2, run_id=run_id, asset="GOLD"
+    )
+    await _seed_classification(
+        test_engine, news_id=n_other, run_id=run_id, asset="OIL_CRUDE"
+    )
+
+    response = await client.get(f"/api/dashboard/chart/decision/{syn}")
+    assert response.status_code == 200
+    body = response.json()
+    assert {row["id"] for row in body["classifications"]} == {c1, c2}
+    assert {row["id"] for row in body["news"]} == {n1, n2}
+
+
+async def test_chart_decision_chain_for_none_synthesis(
+    client: AsyncClient, test_engine: AsyncEngine
+) -> None:
+    """NONE synthesis still surfaces news + classifications; `trade` is null."""
+    run_id = await _seed_run(test_engine, datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    n1 = await _seed_news(test_engine, 1)
+    syn = await _seed_synthesis(
+        test_engine, tick_id=run_id, asset="GOLD", signal_id=None, direction=None
+    )
+    await _seed_classification(
+        test_engine, news_id=n1, run_id=run_id, asset="GOLD"
+    )
+
+    response = await client.get(f"/api/dashboard/chart/decision/{syn}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["trade"] is None
+    assert body["synthesis"]["signal_id"] is None
+    assert len(body["classifications"]) == 1
+    assert len(body["news"]) == 1
+
+
+async def test_chart_decision_chain_for_signal_without_trade(
+    client: AsyncClient, test_engine: AsyncEngine
+) -> None:
+    """Synthesis produced a signal but the signal never reached execution —
+    `trade` is null, the rest of the chain is populated."""
+    run_id = await _seed_run(test_engine, datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    n1 = await _seed_news(test_engine, 1)
+    s1 = await _seed_signal(test_engine, news_id=n1, asset="GOLD")
+    syn = await _seed_synthesis(
+        test_engine, tick_id=run_id, asset="GOLD", signal_id=s1
+    )
+    await _seed_classification(test_engine, news_id=n1, run_id=run_id, asset="GOLD")
+
+    response = await client.get(f"/api/dashboard/chart/decision/{syn}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["trade"] is None
+    assert body["synthesis"]["signal_id"] == s1
+    assert len(body["classifications"]) == 1

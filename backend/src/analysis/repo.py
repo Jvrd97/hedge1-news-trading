@@ -705,6 +705,104 @@ async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> Synt
     )
 
 
+@dataclass(frozen=True)
+class RejectedSynthesisRow:
+    """Synthesis row whose verdict did NOT produce a downstream signal.
+
+    Used by the chart-markers endpoint to overlay NONE / non-actionable
+    decisions on the price chart so the operator can spot cases where the
+    system *should* have acted. `confidence` may be NULL for rows the model
+    rejected outright.
+    """
+
+    synthesis_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    decision_ts: datetime
+
+
+async def list_rejected_syntheses_for_asset_window(
+    session: AsyncSession,
+    asset: str,
+    from_dt: datetime,
+    to_dt: datetime,
+) -> list[RejectedSynthesisRow]:
+    """`asset_synthesis` rows for `asset` in `[from_dt, to_dt]` that produced no signal.
+
+    "Rejected" = the synthesizer returned NONE (signal_id IS NULL). Trades that
+    failed downstream still have a signal_id and stay out of this set; the
+    operator can find them in the executed-trades markers (FAILED status).
+    """
+    stmt = (
+        select(AssetSynthesis)
+        .where(
+            AssetSynthesis.asset == asset,
+            AssetSynthesis.signal_id.is_(None),
+            AssetSynthesis.created_at >= from_dt,
+            AssetSynthesis.created_at <= to_dt,
+        )
+        .order_by(AssetSynthesis.created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return [
+        RejectedSynthesisRow(
+            synthesis_id=row.id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            decision_ts=row.created_at,
+        )
+        for row in result.scalars()
+    ]
+
+
+@dataclass(frozen=True)
+class ChainClassification:
+    """One `news_classifications` row reduced for the chart chain panel."""
+
+    id: int
+    news_id: int
+    asset: str | None
+    direction: str | None
+    confidence: Decimal | None
+    model: str
+    raw_response: dict[str, Any]
+    created_at: datetime
+
+
+async def list_classifications_for_run_and_asset(
+    session: AsyncSession, run_id: int, asset: str
+) -> list[ChainClassification]:
+    """Classification rows whose news fed a synthesis for (run_id, asset).
+
+    Joins `news_classifications` against `llm_calls.run_id` on news_id so we
+    only return rows the synthesizer actually saw during this run. Filters
+    by classification.asset == asset (the synthesizer's lane).
+    """
+    stmt = (
+        select(NewsClassification)
+        .join(LLMCall, LLMCall.news_id == NewsClassification.news_id)
+        .where(LLMCall.run_id == run_id, NewsClassification.asset == asset)
+        .distinct()
+        .order_by(NewsClassification.created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return [
+        ChainClassification(
+            id=row.id,
+            news_id=row.news_id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            model=row.model,
+            raw_response=row.raw_response,
+            created_at=row.created_at,
+        )
+        for row in result.scalars()
+    ]
+
+
 async def entry_price_estimates_by_signal_ids(
     session: AsyncSession, signal_ids: list[int]
 ) -> dict[int, Decimal | None]:

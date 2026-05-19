@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
@@ -26,8 +27,10 @@ from src.analysis.exceptions import (
     LLMValidationError,
 )
 from src.analysis.repo import (
+    ChainClassification,
     LLMCallWithNews,
     PeriodStats,
+    RejectedSynthesisRow,
     RunAnalysisStats,
     SignalWithNews,
     SynthesisDetail,
@@ -45,6 +48,12 @@ from src.analysis.repo import (
 )
 from src.analysis.repo import (
     entry_price_estimates_by_signal_ids as _entry_price_estimates_by_signal_ids,
+)
+from src.analysis.repo import (
+    list_classifications_for_run_and_asset as _list_classifications_for_run_and_asset,
+)
+from src.analysis.repo import (
+    list_rejected_syntheses_for_asset_window as _list_rejected_syntheses_for_asset_window,
 )
 from src.analysis.repo import (
     list_syntheses_for_run as _list_syntheses_for_run,
@@ -242,6 +251,32 @@ async def synthesis_ids_by_signal_ids(
     return await _synthesis_ids_by_signal_ids(session, signal_ids)
 
 
+async def list_rejected_syntheses_for_asset_window(
+    session: AsyncSession,
+    asset: str,
+    from_dt: datetime,
+    to_dt: datetime,
+) -> list[RejectedSynthesisRow]:
+    """Syntheses for `asset` in `[from_dt, to_dt]` that produced no signal.
+
+    Used by the chart markers endpoint to overlay NONE decisions alongside
+    executed trades. Keeps the `asset_synthesis` table behind `analysis.api`
+    (ADR-0003).
+    """
+    return await _list_rejected_syntheses_for_asset_window(session, asset, from_dt, to_dt)
+
+
+async def list_classifications_for_run_and_asset(
+    session: AsyncSession, run_id: int, asset: str
+) -> list[ChainClassification]:
+    """Classifications the synthesizer saw for `(run_id, asset)`.
+
+    Powers the chart decision-chain side panel — news + classifications +
+    synthesis stacked top-to-bottom in chronological order.
+    """
+    return await _list_classifications_for_run_and_asset(session, run_id, asset)
+
+
 async def entry_price_estimates_by_signal_ids(
     session: AsyncSession, signal_ids: list[int]
 ) -> dict[int, Decimal | None]:
@@ -268,6 +303,7 @@ async def filter_unanalyzed_news_ids(session: AsyncSession, news_ids: list[int])
 __all__ = [
     "CLASSIFIER_ASSETS",
     "AnalysisService",
+    "ChainClassification",
     "Classification",
     "ClassifiedNewsItem",
     "CostTracker",
@@ -280,6 +316,7 @@ __all__ = [
     "Outcome",
     "Period",
     "PeriodStats",
+    "RejectedSynthesisRow",
     "RunAnalysisStats",
     "SignalDTO",
     "SignalWithNews",
@@ -297,7 +334,9 @@ __all__ = [
     "get_synthesis_by_id",
     "list_analyzed_news_ids",
     "list_calls_by_period",
+    "list_classifications_for_run_and_asset",
     "list_recent_analysis",
+    "list_rejected_syntheses_for_asset_window",
     "list_signals_by_epic",
     "list_syntheses_for_run",
     "period_stats",

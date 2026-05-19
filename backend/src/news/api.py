@@ -12,7 +12,7 @@ import httpx
 
 from src.news.adapters.current_api import CurrentApiClient, CurrentApiNotConfiguredError
 from src.news.models import News
-from src.news.repo import list_recent
+from src.news.repo import list_by_ids, list_recent
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ __all__ = [
     "CurrentApiNotConfiguredError",
     "News",
     "fetch_and_store_capi",
+    "list_news_by_ids",
     "list_recent_news",
 ]
 
@@ -44,3 +45,12 @@ async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
 async def list_recent_news(session: AsyncSession, limit: int = 50) -> list[News]:
     """Read recent news rows (ADR-0003 cross-module boundary)."""
     return await list_recent(session, limit)
+
+
+async def list_news_by_ids(session: AsyncSession, news_ids: list[int]) -> list[News]:
+    """Hydrate news rows by id, chronologically ascending.
+
+    Used by the dashboard chart decision-chain endpoint to render the news
+    the LLM saw without crossing into `news.repo` directly (ADR-0003).
+    """
+    return await list_by_ids(session, news_ids)

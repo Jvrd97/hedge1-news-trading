@@ -7,14 +7,17 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from src.analysis.api import (
+    ChainClassification,
     LLMCallWithNews,
     PeriodStats,
+    RejectedSynthesisRow,
     SignalWithNews,
     SynthesisDetail,
     SynthesisSummary,
 )
 from src.execution.api import TradeDTO as TradeRecord
 from src.execution.api import TradeMarkerDTO as TradeMarker
+from src.news.api import News
 from src.portfolio.schemas import AccountSnapshotDTO
 
 
@@ -482,9 +485,41 @@ class ChartMarkerDTO(BaseModel):
         )
 
 
+class ChartRejectedMarkerDTO(BaseModel):
+    """One synthesizer-NONE row plotted on the chart as a rejected decision.
+
+    Distinct shape from `ChartMarkerDTO` because there is no executed trade
+    behind it — no entry price, no SL/TP, no slippage. Lets the frontend
+    render a different glyph (◇) without inspecting nullable fields.
+    """
+
+    synthesis_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    decision_ts: datetime
+
+    @field_serializer("confidence")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_row(cls, row: RejectedSynthesisRow) -> ChartRejectedMarkerDTO:
+        return cls(
+            synthesis_id=row.synthesis_id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            decision_ts=row.decision_ts,
+        )
+
+
 class ChartMarkersDTO(BaseModel):
     asset: str
     markers: list[ChartMarkerDTO]
+    # Synthesizer-NONE rows for the same asset+window. Empty list when no
+    # rejected decisions exist; never null so the frontend can skip a check.
+    rejected: list[ChartRejectedMarkerDTO] = []
 
 
 class ChartSynthesisDTO(BaseModel):
@@ -580,15 +615,74 @@ class ChartTradeOutcomeDTO(BaseModel):
         )
 
 
+class ChartChainNewsDTO(BaseModel):
+    """One news row in the chart decision-chain panel.
+
+    Pared down from the full `NewsDTO` — the panel doesn't need scrape body
+    or processed flag; titles + source + published_at is enough context.
+    """
+
+    id: int
+    url: str
+    title: str
+    source: str
+    published_at: datetime
+
+    @classmethod
+    def from_row(cls, row: News) -> ChartChainNewsDTO:
+        return cls(
+            id=row.id,
+            url=row.url,
+            title=row.title,
+            source=row.source,
+            published_at=row.published_at,
+        )
+
+
+class ChartChainClassificationDTO(BaseModel):
+    """One `news_classifications` row for the chart decision-chain panel."""
+
+    id: int
+    news_id: int
+    asset: str | None
+    direction: str | None
+    confidence: Decimal | None
+    model: str
+    raw_response: dict[str, Any]
+    created_at: datetime
+
+    @field_serializer("confidence")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_row(cls, row: ChainClassification) -> ChartChainClassificationDTO:
+        return cls(
+            id=row.id,
+            news_id=row.news_id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            model=row.model,
+            raw_response=row.raw_response,
+            created_at=row.created_at,
+        )
+
+
 class ChartDecisionDTO(BaseModel):
     """Response of GET /api/dashboard/chart/decision/{synthesis_id}.
 
     `trade` is null when the synthesis produced no signal (NONE direction)
-    or the signal never reached execution.
+    or the signal never reached execution. `news` + `classifications` are the
+    chain the synthesizer saw for this `(run, asset)` — both can be empty
+    lists when nothing fed the synthesis (rare; possible on the very first
+    tick before classifier output landed).
     """
 
     synthesis: ChartSynthesisDTO
     trade: ChartTradeOutcomeDTO | None
+    news: list[ChartChainNewsDTO] = []
+    classifications: list[ChartChainClassificationDTO] = []
 
 
 class RunSynthesisDTO(BaseModel):

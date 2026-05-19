@@ -5,6 +5,7 @@ import {
   useChartCandlesQuery,
   useChartMarkersQuery,
   type ChartMarker,
+  type ChartRejectedMarker,
 } from "@/api/chart";
 import { DecisionSidePanel } from "@/components/DecisionSidePanel";
 import { PriceChart } from "@/components/PriceChart";
@@ -76,6 +77,11 @@ export function ChartPage({
     );
   };
 
+  const onRejectedClick = (marker: ChartRejectedMarker) => {
+    setSelectedSynthesis(marker.synthesis_id);
+    setSelectedSlippage(null);
+  };
+
   const noEpicMapping =
     candlesQuery.data !== undefined && candlesQuery.data.epic === null;
 
@@ -133,7 +139,9 @@ export function ChartPage({
               <PriceChart
                 candles={candlesQuery.data?.bars ?? []}
                 markers={markersQuery.data?.markers ?? []}
+                rejected={markersQuery.data?.rejected ?? []}
                 onMarkerClick={onMarkerClick}
+                onRejectedClick={onRejectedClick}
               />
             )}
           </div>

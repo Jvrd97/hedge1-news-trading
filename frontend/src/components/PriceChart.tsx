@@ -10,18 +10,29 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
 
-import type { ChartCandle, ChartMarker } from "@/api/chart";
+import type {
+  ChartCandle,
+  ChartMarker,
+  ChartRejectedMarker,
+} from "@/api/chart";
 
 interface PriceChartProps {
   candles: ChartCandle[];
   markers: ChartMarker[];
+  rejected: ChartRejectedMarker[];
   onMarkerClick: (marker: ChartMarker, kind: "entry" | "exit") => void;
+  onRejectedClick: (marker: ChartRejectedMarker) => void;
 }
 
+type ResolvedKind = "entry" | "exit" | "rejected";
+
 interface ResolvedMarker {
-  source: ChartMarker;
-  kind: "entry" | "exit";
+  /** Discriminator over `source` payload; lightweight-charts only emits a
+   * bar timestamp on click, so we look up the source by nearest-time match. */
+  kind: ResolvedKind;
   time: UTCTimestamp;
+  executed?: ChartMarker;
+  rejected?: ChartRejectedMarker;
 }
 
 function toCandlestickData(candles: ChartCandle[]): CandlestickData[] {
@@ -46,27 +57,44 @@ function toCandlestickData(candles: ChartCandle[]): CandlestickData[] {
     });
 }
 
-function buildMarkers(items: ChartMarker[]): ResolvedMarker[] {
+function buildMarkers(
+  items: ChartMarker[],
+  rejected: ChartRejectedMarker[],
+): ResolvedMarker[] {
   const out: ResolvedMarker[] = [];
   for (const m of items) {
     const entryMs = Date.parse(m.entry_ts);
     if (Number.isFinite(entryMs)) {
-      out.push({ source: m, kind: "entry", time: (entryMs / 1000) as UTCTimestamp });
+      out.push({ executed: m, kind: "entry", time: (entryMs / 1000) as UTCTimestamp });
     }
     if (m.exit_ts !== null) {
       const exitMs = Date.parse(m.exit_ts);
       if (Number.isFinite(exitMs)) {
-        out.push({ source: m, kind: "exit", time: (exitMs / 1000) as UTCTimestamp });
+        out.push({ executed: m, kind: "exit", time: (exitMs / 1000) as UTCTimestamp });
       }
+    }
+  }
+  for (const r of rejected) {
+    const ts = Date.parse(r.decision_ts);
+    if (Number.isFinite(ts)) {
+      out.push({ rejected: r, kind: "rejected", time: (ts / 1000) as UTCTimestamp });
     }
   }
   return out.sort((a, b) => (a.time as number) - (b.time as number));
 }
 
-export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps) {
+export function PriceChart({
+  candles,
+  markers,
+  rejected,
+  onMarkerClick,
+  onRejectedClick,
+}: PriceChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const onMarkerClickRef = useRef(onMarkerClick);
+  const onRejectedClickRef = useRef(onRejectedClick);
   onMarkerClickRef.current = onMarkerClick;
+  onRejectedClickRef.current = onRejectedClick;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -88,14 +116,26 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
     const series = chart.addSeries(CandlestickSeries);
     series.setData(toCandlestickData(candles));
 
-    const resolved = buildMarkers(markers);
+    const resolved = buildMarkers(markers, rejected);
     const seriesMarkers: SeriesMarker<UTCTimestamp>[] = resolved.map((m) => {
+      if (m.kind === "rejected") {
+        // ◇ glyph isn't natively supported — circle in amber distinguishes
+        // visually from BUY-green / SELL-red entry arrows + grey exit dots.
+        return {
+          time: m.time,
+          position: "aboveBar",
+          color: "#f59e0b",
+          shape: "circle",
+          text: `NONE #${m.rejected!.synthesis_id}`,
+        };
+      }
+      const executed = m.executed!;
       const isEntry = m.kind === "entry";
-      const isBuy = m.source.direction === "BUY";
-      const estimate = m.source.signal_entry_price_estimate;
+      const isBuy = executed.direction === "BUY";
+      const estimate = executed.signal_entry_price_estimate;
       const slippage =
         isEntry && estimate !== null
-          ? Number(m.source.entry_price) - Number(estimate)
+          ? Number(executed.entry_price) - Number(estimate)
           : null;
       const slippageLabel =
         slippage === null
@@ -103,14 +143,10 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
           : ` Δ${slippage >= 0 ? "+" : ""}${slippage.toFixed(2)}`;
       return {
         time: m.time,
-        position: isEntry
-          ? isBuy
-            ? "belowBar"
-            : "aboveBar"
-          : "inBar",
+        position: isEntry ? (isBuy ? "belowBar" : "aboveBar") : "inBar",
         color: isEntry ? (isBuy ? "#22c55e" : "#ef4444") : "#a1a1aa",
         shape: isEntry ? (isBuy ? "arrowUp" : "arrowDown") : "circle",
-        text: isEntry ? `#${m.source.trade_id}${slippageLabel}` : "exit",
+        text: isEntry ? `#${executed.trade_id}${slippageLabel}` : "exit",
       };
     });
     createSeriesMarkers(series, seriesMarkers);
@@ -156,7 +192,11 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
       }
       // Tolerance: half a 15-minute bar = 450s.
       if (best !== null && bestDelta <= 450) {
-        onMarkerClickRef.current(best.source, best.kind);
+        if (best.kind === "rejected" && best.rejected) {
+          onRejectedClickRef.current(best.rejected);
+        } else if (best.executed) {
+          onMarkerClickRef.current(best.executed, best.kind as "entry" | "exit");
+        }
       }
     };
     chart.subscribeClick(clickHandler);
@@ -167,7 +207,7 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
       chart.unsubscribeClick(clickHandler);
       chart.remove();
     };
-  }, [candles, markers]);
+  }, [candles, markers, rejected]);
 
   return <div ref={containerRef} className="h-[520px] w-full" />;
 }

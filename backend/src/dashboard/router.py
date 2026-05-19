@@ -18,7 +18,9 @@ from src.analysis.api import (
     get_synthesis_by_id,
     list_analyzed_news_ids,
     list_calls_by_period,
+    list_classifications_for_run_and_asset,
     list_recent_analysis,
+    list_rejected_syntheses_for_asset_window,
     list_signals_by_epic,
     list_syntheses_for_run,
     period_stats,
@@ -30,9 +32,12 @@ from src.dashboard.dtos import (
     AccountDTO,
     ChartCandleDTO,
     ChartCandlesDTO,
+    ChartChainClassificationDTO,
+    ChartChainNewsDTO,
     ChartDecisionDTO,
     ChartMarkerDTO,
     ChartMarkersDTO,
+    ChartRejectedMarkerDTO,
     ChartSynthesisDTO,
     ChartTradeOutcomeDTO,
     EpicStatsDTO,
@@ -59,6 +64,7 @@ from src.execution.api import (
 from src.news.api import (
     CurrentApiNotConfiguredError,
     fetch_and_store_capi,
+    list_news_by_ids,
     list_recent_news,
 )
 from src.orchestrator import progress
@@ -524,6 +530,9 @@ async def get_chart_markers(
     signal_ids = [m.signal_id for m in markers]
     syn_map = await synthesis_ids_by_signal_ids(session, signal_ids)
     estimate_map = await entry_price_estimates_by_signal_ids(session, signal_ids)
+    rejected_rows = await list_rejected_syntheses_for_asset_window(
+        session, asset, from_ts, to_ts
+    )
     return ChartMarkersDTO(
         asset=asset,
         markers=[
@@ -534,6 +543,7 @@ async def get_chart_markers(
             )
             for m in markers
         ],
+        rejected=[ChartRejectedMarkerDTO.from_row(r) for r in rejected_rows],
     )
 
 
@@ -542,8 +552,12 @@ async def get_chart_decision(
     synthesis_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> ChartDecisionDTO:
-    """Side-panel payload for one synthesis: the synthesis row + linked signal
-    fields, plus the trade outcome if any. 404 when the synthesis doesn't exist."""
+    """Side-panel chain for one synthesis.
+
+    Composes four module reads via Protocol APIs (ADR-0003): synthesis +
+    linked signal (`analysis`), trade outcome (`execution`), classifications
+    the synthesizer saw (`analysis`), and the news those classifications
+    pointed at (`news`). 404 when the synthesis doesn't exist."""
     detail = await get_synthesis_by_id(session, synthesis_id)
     if detail is None:
         raise HTTPException(
@@ -555,9 +569,18 @@ async def get_chart_decision(
         trade = await get_trade_for_signal_id(session, detail.signal_id)
         if trade is not None:
             trade_dto = ChartTradeOutcomeDTO.from_trade(trade)
+    classifications = await list_classifications_for_run_and_asset(
+        session, detail.tick_id, detail.asset
+    )
+    news_ids = sorted({c.news_id for c in classifications})
+    news_rows = await list_news_by_ids(session, news_ids)
     return ChartDecisionDTO(
         synthesis=ChartSynthesisDTO.from_detail(detail),
         trade=trade_dto,
+        news=[ChartChainNewsDTO.from_row(n) for n in news_rows],
+        classifications=[
+            ChartChainClassificationDTO.from_row(c) for c in classifications
+        ],
     )
 
 
