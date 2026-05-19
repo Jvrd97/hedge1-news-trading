@@ -21,24 +21,26 @@ from src.scheduler.main import (
 )
 
 
-def test_cron_expr_is_top_of_every_hour() -> None:
-    assert CRON_EXPR == "0 * * * *"
+def test_cron_expr_is_every_six_hours_utc_aligned() -> None:
+    # 00/06/12/18 UTC — the consilium-01 cadence.
+    assert CRON_EXPR == "0 */6 * * *"
 
 
-def test_seconds_until_next_tick_mid_hour() -> None:
-    now = datetime(2026, 5, 14, 12, 30, 0, tzinfo=UTC)
-    assert seconds_until_next_tick(now) == 1800.0
+def test_seconds_until_next_tick_between_slots() -> None:
+    # 14:30 UTC: next firing is 18:00 UTC → 3.5h = 12600s.
+    now = datetime(2026, 5, 14, 14, 30, 0, tzinfo=UTC)
+    assert seconds_until_next_tick(now) == 12600.0
 
 
-def test_seconds_until_next_tick_is_strictly_future_on_the_hour() -> None:
-    # Exactly on the hour: the next tick is the *following* hour, never 0 —
-    # otherwise a tick that finishes within the same second would re-fire.
+def test_seconds_until_next_tick_is_strictly_future_on_a_slot() -> None:
+    # Exactly on a slot boundary: next firing is +6h, never 0 — otherwise a
+    # tick that finishes within the same second would re-fire.
     now = datetime(2026, 5, 14, 12, 0, 0, tzinfo=UTC)
-    assert seconds_until_next_tick(now) == 3600.0
+    assert seconds_until_next_tick(now) == 6 * 3600.0
 
 
-def test_seconds_until_next_tick_just_before_hour() -> None:
-    now = datetime(2026, 5, 14, 12, 59, 59, tzinfo=UTC)
+def test_seconds_until_next_tick_just_before_slot() -> None:
+    now = datetime(2026, 5, 14, 17, 59, 59, tzinfo=UTC)
     assert seconds_until_next_tick(now) == 1.0
 
 

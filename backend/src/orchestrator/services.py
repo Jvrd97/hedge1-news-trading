@@ -8,6 +8,7 @@ connection (lock_conn) for the duration of the run. Data operations use a
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from decimal import Decimal
 
 import httpx
@@ -26,7 +27,7 @@ from src.analysis.api import (
     get_classifier_assets,
 )
 from src.execution.api import execution_service_cm
-from src.news.api import News, fetch_and_store_capi, list_recent_news
+from src.news.api import News, fetch_and_store_capi, fetch_news_in_window
 from src.orchestrator import progress, repo
 from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
@@ -48,9 +49,14 @@ logger = logging.getLogger(__name__)
 _ADVISORY_LOCK_KEY = 1001
 # Phase 3 pulls unprocessed signals in batches; Phase 2 is unbounded (below).
 _SIGNAL_BATCH_LIMIT = 50
-# Phase 2 processes every unanalyzed news item — no cap. This ceiling only bounds
-# how far back into the `news` table a single tick looks for candidates.
-_RECENT_NEWS_CEILING = 1000
+# Safety cap on a single tick's news window. The 6h cadence (consilium-01)
+# normally yields far fewer rows; if a backlog or fetch storm pushes past
+# this, we log `truncated_due_to_volume=true` and process only the newest
+# `_NEWS_WINDOW_HARD_CAP` items.
+_NEWS_WINDOW_HARD_CAP = 200
+# Cold-start fallback window when no prior orchestrator_runs row exists.
+# Matches the cron cadence so the first tick sees roughly one slot of news.
+_NEWS_WINDOW_FALLBACK = timedelta(hours=6)
 # Stage-2 synthesizer market-data window per asset.
 _SYNTH_BAR_RESOLUTION = "HOUR"
 _SYNTH_BAR_LIMIT = 24
@@ -61,7 +67,7 @@ _SYNTH_SMA_PERIOD = 20
 _HOURLY_REFRESH_MAX_BARS = 48
 
 
-async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: PLR0915 (linear tick driver — extracting helpers would obscure the phase order)
+async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: PLR0912, PLR0915 (linear tick driver — extracting helpers would obscure the phase order)
     """Fetch news, then run LLM analysis on unprocessed articles.
 
     Safe to call concurrently — only one process proceeds past the advisory lock.
@@ -89,6 +95,9 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 httpx.AsyncClient() as http,
             ):
                 tick_id = await repo.create_run(session)
+                current_run = await repo.get_run(session, tick_id)
+                assert current_run is not None  # just-committed row
+                window_end = current_run.started_at
 
                 # Phase 1: news ingestion. Failure here must not block phase 2 —
                 # we still want to analyse whatever's already in the news table.
@@ -99,11 +108,34 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     logger.exception("phase1_news_fetch_failed -- continuing to analysis")
 
                 # Phase 2 processes every news item still lacking an LLM call —
-                # `news` lists candidates, `analysis` filters out the analyzed
-                # ones (cross-module join composed here, not in SQL — ADR-0003).
-                news_list = await list_recent_news(
-                    session, limit=_RECENT_NEWS_CEILING
+                # `news` lists candidates inside the inter-tick window,
+                # `analysis` filters out the analyzed ones (cross-module join
+                # composed here, not in SQL — ADR-0003). Window is
+                # `[prev_run.started_at, current_run.started_at)`; cold-start
+                # falls back to `now - 6h`. End-exclusive so adjacent ticks
+                # tile without gaps or overlap.
+                prev_run = await repo.get_previous_run(session, tick_id)
+                if prev_run is not None:
+                    window_start = prev_run.started_at
+                else:
+                    window_start = window_end - _NEWS_WINDOW_FALLBACK
+                news_list = await fetch_news_in_window(
+                    session,
+                    window_start,
+                    window_end,
+                    limit=_NEWS_WINDOW_HARD_CAP,
                 )
+                if len(news_list) >= _NEWS_WINDOW_HARD_CAP:
+                    logger.warning(
+                        "news_window_truncated",
+                        extra={
+                            "tick_id": tick_id,
+                            "window_start": window_start.isoformat(),
+                            "window_end": window_end.isoformat(),
+                            "hard_cap": _NEWS_WINDOW_HARD_CAP,
+                            "truncated_due_to_volume": True,
+                        },
+                    )
                 unanalyzed_ids = await filter_unanalyzed_news_ids(
                     session, [n.id for n in news_list]
                 )

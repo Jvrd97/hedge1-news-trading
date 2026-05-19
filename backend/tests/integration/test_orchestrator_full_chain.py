@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -98,6 +99,17 @@ def configured_env(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterat
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def widen_news_window_for_cassette(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cassette `published_at` values are static March-2026 timestamps, so
+    the production 6h cold-start window would exclude them all. Stretch the
+    fallback so the cassette news fall inside the windowed read."""
+    monkeypatch.setattr(
+        "src.orchestrator.services._NEWS_WINDOW_FALLBACK",
+        timedelta(days=3650),
+    )
 
 
 @pytest.fixture(autouse=True)

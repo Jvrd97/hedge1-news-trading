@@ -23,8 +23,9 @@ from src.shared.logging import configure_logging
 
 logger = logging.getLogger(__name__)
 
-# Every hour at :00. ADR-0021: the schedule lives in code, not in config or DB.
-CRON_EXPR = "0 * * * *"
+# Every 6 hours UTC-aligned at 00/06/12/18 (consilium-01). ADR-0021: the
+# schedule lives in code, not in config or DB.
+CRON_EXPR = "0 */6 * * *"
 
 
 def seconds_until_next_tick(now: datetime) -> float:

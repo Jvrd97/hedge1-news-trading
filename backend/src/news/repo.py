@@ -49,6 +49,28 @@ async def list_recent(session: AsyncSession, limit: int = 50) -> list[News]:
     return list(result.scalars().all())
 
 
+async def fetch_news_in_window(
+    session: AsyncSession,
+    start_ts: datetime,
+    end_ts: datetime,
+    limit: int,
+) -> list[News]:
+    """Return news with `published_at` in `[start_ts, end_ts)` newest-first.
+
+    End-exclusive so adjacent orchestrator-tick windows tile without gaps or
+    overlap: `current_run.started_at` is simultaneously the end of the prior
+    window and the start of the next one (consilium-01).
+    """
+    stmt = (
+        select(News)
+        .where(News.published_at >= start_ts, News.published_at < end_ts)
+        .order_by(News.published_at.desc())
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def list_by_ids(session: AsyncSession, news_ids: list[int]) -> list[News]:
     """Hydrate news rows by id, ordered by published_at ASC.
 

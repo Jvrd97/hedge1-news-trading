@@ -12,7 +12,7 @@ import httpx
 
 from src.news.adapters.current_api import CurrentApiClient, CurrentApiNotConfiguredError
 from src.news.models import News
-from src.news.repo import list_by_ids, list_recent
+from src.news.repo import fetch_news_in_window, list_by_ids, list_recent
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ __all__ = [
     "CurrentApiNotConfiguredError",
     "News",
     "fetch_and_store_capi",
+    "fetch_news_in_window",
     "list_news_by_ids",
     "list_recent_news",
 ]
