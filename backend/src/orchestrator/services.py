@@ -54,9 +54,14 @@ _SIGNAL_BATCH_LIMIT = 50
 # this, we log `truncated_due_to_volume=true` and process only the newest
 # `_NEWS_WINDOW_HARD_CAP` items.
 _NEWS_WINDOW_HARD_CAP = 200
-# Cold-start fallback window when no prior orchestrator_runs row exists.
-# Matches the cron cadence so the first tick sees roughly one slot of news.
-_NEWS_WINDOW_FALLBACK = timedelta(hours=6)
+# News lookback per tick: every run analyses news published in the trailing
+# 6h window `[run.started_at - 6h, run.started_at)`, matching the 6h cron
+# cadence. A fixed lookback (rather than `[prev_run, current_run)`) keeps the
+# window stable under off-cadence manual runs — frequent "Run now" clicks
+# would otherwise collapse the inter-run window to minutes and starve the
+# analysis of candidates. Reprocessing of the overlap is prevented by
+# `filter_unanalyzed_news_ids` (news without an LLM call), not by the window.
+_NEWS_WINDOW_LOOKBACK = timedelta(hours=6)
 # Stage-2 synthesizer market-data window per asset.
 _SYNTH_BAR_RESOLUTION = "HOUR"
 _SYNTH_BAR_LIMIT = 24
@@ -67,7 +72,7 @@ _SYNTH_SMA_PERIOD = 20
 _HOURLY_REFRESH_MAX_BARS = 48
 
 
-async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: PLR0912, PLR0915 (linear tick driver — extracting helpers would obscure the phase order)
+async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: PLR0915 (linear tick driver — extracting helpers would obscure the phase order)
     """Fetch news, then run LLM analysis on unprocessed articles.
 
     Safe to call concurrently — only one process proceeds past the advisory lock.
@@ -108,17 +113,13 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     logger.exception("phase1_news_fetch_failed -- continuing to analysis")
 
                 # Phase 2 processes every news item still lacking an LLM call —
-                # `news` lists candidates inside the inter-tick window,
+                # `news` lists candidates published in the trailing 6h window,
                 # `analysis` filters out the analyzed ones (cross-module join
-                # composed here, not in SQL — ADR-0003). Window is
-                # `[prev_run.started_at, current_run.started_at)`; cold-start
-                # falls back to `now - 6h`. End-exclusive so adjacent ticks
-                # tile without gaps or overlap.
-                prev_run = await repo.get_previous_run(session, tick_id)
-                if prev_run is not None:
-                    window_start = prev_run.started_at
-                else:
-                    window_start = window_end - _NEWS_WINDOW_FALLBACK
+                # composed here, not in SQL — ADR-0003). Window is the fixed
+                # lookback `[run.started_at - 6h, run.started_at)`; the
+                # unanalyzed filter (not the window) prevents reprocessing the
+                # overlap between adjacent ticks.
+                window_start = window_end - _NEWS_WINDOW_LOOKBACK
                 news_list = await fetch_news_in_window(
                     session,
                     window_start,

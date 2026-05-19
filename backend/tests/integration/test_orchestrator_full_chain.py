@@ -105,10 +105,10 @@ def configured_env(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterat
 @pytest.fixture(autouse=True)
 def widen_news_window_for_cassette(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cassette `published_at` values are static March-2026 timestamps, so
-    the production 6h cold-start window would exclude them all. Stretch the
-    fallback so the cassette news fall inside the windowed read."""
+    the production 6h trailing window would exclude them all. Stretch the
+    lookback so the cassette news fall inside the windowed read."""
     monkeypatch.setattr(
-        "src.orchestrator.services._NEWS_WINDOW_FALLBACK",
+        "src.orchestrator.services._NEWS_WINDOW_LOOKBACK",
         timedelta(days=3650),
     )
 

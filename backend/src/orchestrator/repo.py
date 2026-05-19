@@ -81,24 +81,3 @@ async def get_run(session: AsyncSession, run_id: int) -> RunSummary | None:
     """One run by id, or None if missing."""
     row = await session.get(OrchestratorRun, run_id)
     return None if row is None else _to_summary(row)
-
-
-async def get_previous_run(
-    session: AsyncSession, current_run_id: int
-) -> RunSummary | None:
-    """Most recent run strictly older than `current_run_id`, or None.
-
-    Used by `run_hourly_chain` to derive the news-fetch window. `create_run`
-    commits the current row before this query runs, so the filter must be
-    `id <` — comparing on `started_at` alone would self-match if two ticks
-    landed on the same wall-clock microsecond (test envs especially).
-    """
-    stmt = (
-        select(OrchestratorRun)
-        .where(OrchestratorRun.id < current_run_id)
-        .order_by(OrchestratorRun.id.desc())
-        .limit(1)
-    )
-    result = await session.execute(stmt)
-    row = result.scalar_one_or_none()
-    return None if row is None else _to_summary(row)
