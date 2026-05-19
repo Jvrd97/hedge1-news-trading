@@ -11,6 +11,7 @@ from src.analysis.api import (
     PeriodStats,
     SignalWithNews,
     SynthesisDetail,
+    SynthesisSummary,
 )
 from src.execution.api import TradeDTO as TradeRecord
 from src.execution.api import TradeMarkerDTO as TradeMarker
@@ -66,6 +67,9 @@ class SignalDTO(BaseModel):
     quote_fetched_at: datetime | None
     processed_at: datetime | None
     created_at: datetime
+    # Chart deep-link context. NULL on legacy signals predating the synth split.
+    run_id: int | None = None
+    synthesis_id: int | None = None
 
     @field_serializer("entry_price_estimate", "take_profit_price", "stop_loss_price")
     def _decimal_to_str(self, value: Decimal | None) -> str | None:
@@ -92,6 +96,8 @@ class SignalDTO(BaseModel):
             quote_fetched_at=row.quote_fetched_at,
             processed_at=row.processed_at,
             created_at=row.created_at,
+            run_id=row.run_id,
+            synthesis_id=row.synthesis_id,
         )
 
 
@@ -565,3 +571,37 @@ class ChartDecisionDTO(BaseModel):
 
     synthesis: ChartSynthesisDTO
     trade: ChartTradeOutcomeDTO | None
+
+
+class RunSynthesisDTO(BaseModel):
+    """One `asset_synthesis` row reduced for the run-detail chart-link list.
+
+    `direction` is null for synthesizer-NONE rows. `signal_id` is null on those
+    too; populated only when the synthesis produced a downstream signal.
+    """
+
+    synthesis_id: int
+    tick_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    signal_id: int | None
+    created_at: datetime
+
+    @field_serializer("confidence")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_row(cls, row: SynthesisSummary) -> RunSynthesisDTO:
+        return cls(
+            synthesis_id=row.synthesis_id,
+            tick_id=row.tick_id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            rationale=row.rationale,
+            signal_id=row.signal_id,
+            created_at=row.created_at,
+        )

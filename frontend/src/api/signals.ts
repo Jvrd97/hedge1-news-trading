@@ -119,6 +119,9 @@ export interface SignalItem {
   clamped: boolean;
   processed_at: string | null;
   created_at: string;
+  // Chart deep-link context — null on legacy signals without a synthesis row.
+  run_id: number | null;
+  synthesis_id: number | null;
 }
 
 export function useSignalsQuery(limit = 50) {

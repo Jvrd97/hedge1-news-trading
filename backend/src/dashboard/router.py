@@ -19,6 +19,7 @@ from src.analysis.api import (
     list_calls_by_period,
     list_recent_analysis,
     list_signals_by_epic,
+    list_syntheses_for_run,
     period_stats,
     signal_ids_by_epic,
     signal_ids_for_run,
@@ -43,6 +44,7 @@ from src.dashboard.dtos import (
     PnlSeriesDTO,
     RunDetailDTO,
     RunSummaryDTO,
+    RunSynthesisDTO,
     SignalDTO,
     TradeDTO,
 )
@@ -424,6 +426,27 @@ async def get_run_detail(
         execution_rate=execution_rate,
         win_rate=win_rate,
     )
+
+
+@router.get("/dashboard/runs/{run_id}/syntheses", response_model=list[RunSynthesisDTO])
+async def get_run_syntheses(
+    run_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> list[RunSynthesisDTO]:
+    """Per-asset synthesis rows for one run — chart-link target list.
+
+    Returns oldest-first (`asset_synthesis.created_at ASC`). Empty list when
+    the run produced no syntheses. 404 surfaces only if the run id itself is
+    unknown — checked via `get_orchestrator_run`.
+    """
+    run = await get_orchestrator_run(session, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run {run_id} not found",
+        )
+    rows = await list_syntheses_for_run(session, run_id)
+    return [RunSynthesisDTO.from_row(row) for row in rows]
 
 
 # ── Chart endpoints (chart-tracer-executed-trade-context slice) ─────────────

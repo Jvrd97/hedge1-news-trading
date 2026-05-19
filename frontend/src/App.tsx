@@ -51,6 +51,7 @@ type Route =
 interface ChartRouteParams {
   asset: string;
   aroundRunId: number | null;
+  initialSynthesisId: number | null;
 }
 
 const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
@@ -79,16 +80,19 @@ function getRoute(): Route {
 }
 
 function parseChartParams(): ChartRouteParams {
-  // Hash shape: `#/chart/<asset>?around=<run_id>`
+  // Hash shape: `#/chart/<asset>?around=<run_id>&synthesis=<id>`
   const hash = window.location.hash;
   const rest = hash.slice("#/chart/".length);
   const [assetPart, queryPart = ""] = rest.split("?");
   const asset = decodeURIComponent(assetPart ?? "");
   const params = new URLSearchParams(queryPart);
   const aroundRaw = params.get("around");
+  const synthRaw = params.get("synthesis");
   const aroundRunId =
     aroundRaw !== null && /^\d+$/.test(aroundRaw) ? Number(aroundRaw) : null;
-  return { asset, aroundRunId };
+  const initialSynthesisId =
+    synthRaw !== null && /^\d+$/.test(synthRaw) ? Number(synthRaw) : null;
+  return { asset, aroundRunId, initialSynthesisId };
 }
 
 function currentLabel(route: Route): string {
@@ -391,6 +395,7 @@ export function App() {
               <ChartPage
                 asset={params.asset}
                 aroundRunId={params.aroundRunId}
+                initialSynthesisId={params.initialSynthesisId}
               />
             );
           })()

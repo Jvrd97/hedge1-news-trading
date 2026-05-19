@@ -2,8 +2,10 @@ import { useState } from "react";
 
 import {
   useRunDetailQuery,
+  useRunSynthesesQuery,
   useRunsListQuery,
   type RunSummary,
+  type RunSynthesis,
 } from "@/api/runs";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -13,6 +15,62 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+
+function buildChartHref(syn: RunSynthesis): string {
+  const params = new URLSearchParams({
+    around: String(syn.tick_id),
+    synthesis: String(syn.synthesis_id),
+  });
+  return `#/chart/${encodeURIComponent(syn.asset)}?${params.toString()}`;
+}
+
+function SynthesesList({ runId }: { runId: number }) {
+  const { data, isLoading, isError, error } = useRunSynthesesQuery(runId);
+  if (isLoading) {
+    return <p className="text-xs text-muted-foreground">Loading syntheses…</p>;
+  }
+  if (isError || !data) {
+    return (
+      <p className="text-xs text-red-400">
+        {error instanceof Error ? error.message : "Failed to load syntheses."}
+      </p>
+    );
+  }
+  if (data.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        No asset_synthesis rows for this run.
+      </p>
+    );
+  }
+  return (
+    <ul className="space-y-1">
+      {data.map((syn) => (
+        <li
+          key={syn.synthesis_id}
+          className="flex items-center gap-2 text-xs font-mono px-2 py-1 rounded border border-border bg-card"
+        >
+          <span className="text-muted-foreground">#{syn.synthesis_id}</span>
+          <span className="font-medium">{syn.asset}</span>
+          <Badge variant={syn.direction === null ? "secondary" : "success"}>
+            {syn.direction ?? "NONE"}
+          </Badge>
+          <span className="text-muted-foreground">
+            {syn.confidence === null ? "—" : Number(syn.confidence).toFixed(2)}
+          </span>
+          <a
+            href={buildChartHref(syn)}
+            title="Open chart"
+            aria-label={`Open chart for ${syn.asset}`}
+            className="ml-auto inline-flex items-center justify-center px-2 py-0.5 rounded text-sm hover:bg-accent"
+          >
+            📈
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function statusVariant(status: string): "success" | "secondary" | "destructive" {
   if (status === "completed") return "success";
@@ -192,6 +250,13 @@ function RunDetailPanel({ runId }: { runId: number | null }) {
               value={`${data.wins} / ${data.losses} / ${data.closed}`}
             />
           </div>
+        </div>
+
+        <div>
+          <div className="text-[10px] uppercase text-muted-foreground tracking-wide mb-1">
+            Syntheses
+          </div>
+          <SynthesesList runId={data.id} />
         </div>
 
         <div>

@@ -31,6 +31,7 @@ from src.analysis.repo import (
     RunAnalysisStats,
     SignalWithNews,
     SynthesisDetail,
+    SynthesisSummary,
     analysis_stats_for_run,
     get_synthesis_detail,
     insert_signal,
@@ -41,6 +42,9 @@ from src.analysis.repo import (
     period_stats,
     signal_ids_by_epic,
     signal_ids_for_run,
+)
+from src.analysis.repo import (
+    list_syntheses_for_run as _list_syntheses_for_run,
 )
 from src.analysis.repo import (
     synthesis_ids_by_signal_ids as _synthesis_ids_by_signal_ids,
@@ -217,6 +221,15 @@ async def get_synthesis_by_id(session: AsyncSession, synthesis_id: int) -> Synth
     return await get_synthesis_detail(session, synthesis_id)
 
 
+async def list_syntheses_for_run(session: AsyncSession, run_id: int) -> list[SynthesisSummary]:
+    """All `asset_synthesis` rows for one orchestrator run, oldest first.
+
+    Used by the dashboard run-detail view to render a 📈 chart-link per
+    synthesis without exposing the table to other modules (ADR-0003).
+    """
+    return await _list_syntheses_for_run(session, run_id)
+
+
 async def synthesis_ids_by_signal_ids(
     session: AsyncSession, signal_ids: list[int]
 ) -> dict[int, int]:
@@ -261,6 +274,7 @@ __all__ = [
     "SynthInputs",
     "Synthesis",
     "SynthesisDetail",
+    "SynthesisSummary",
     "TradeSignal",
     "analysis_service_cm",
     "analysis_stats_for_run",
@@ -272,6 +286,7 @@ __all__ = [
     "list_calls_by_period",
     "list_recent_analysis",
     "list_signals_by_epic",
+    "list_syntheses_for_run",
     "period_stats",
     "save_signal",
     "signal_ids_by_epic",

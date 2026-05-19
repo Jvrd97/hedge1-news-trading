@@ -18,6 +18,19 @@ interface SignalsTableProps {
   items: SignalItem[];
 }
 
+function buildChartHref(
+  asset: string,
+  runId: number | null,
+  synthesisId: number | null,
+): string {
+  const params = new URLSearchParams();
+  if (runId !== null) params.set("around", String(runId));
+  if (synthesisId !== null) params.set("synthesis", String(synthesisId));
+  const query = params.toString();
+  const base = `#/chart/${encodeURIComponent(asset)}`;
+  return query.length > 0 ? `${base}?${query}` : base;
+}
+
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {
     year: "numeric",
@@ -86,6 +99,7 @@ export function SignalsTable({ items }: SignalsTableProps) {
           <TableHead className="w-24">SL price</TableHead>
           <TableHead className="w-24">Status</TableHead>
           <TableHead>News / Reasoning</TableHead>
+          <TableHead className="w-12">Chart</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -160,6 +174,16 @@ export function SignalsTable({ items }: SignalsTableProps) {
               >
                 {item.reasoning}
               </p>
+            </TableCell>
+            <TableCell onClick={(e) => e.stopPropagation()}>
+              <a
+                href={buildChartHref(item.asset, item.run_id, item.synthesis_id)}
+                title="Open chart"
+                aria-label={`Open chart for ${item.asset}`}
+                className="inline-flex items-center justify-center px-2 py-1 rounded text-sm hover:bg-accent"
+              >
+                📈
+              </a>
             </TableCell>
           </TableRow>
         ))}

@@ -50,3 +50,24 @@ export function useRunDetailQuery(runId: number | null) {
     staleTime: 10_000,
   });
 }
+
+export interface RunSynthesis {
+  synthesis_id: number;
+  tick_id: number;
+  asset: string;
+  direction: string | null;
+  confidence: string | null;
+  rationale: string | null;
+  signal_id: number | null;
+  created_at: string;
+}
+
+export function useRunSynthesesQuery(runId: number | null) {
+  return useQuery<RunSynthesis[]>({
+    queryKey: ["run-syntheses", runId],
+    queryFn: () =>
+      apiFetch<RunSynthesis[]>(`/api/dashboard/runs/${runId}/syntheses`),
+    enabled: runId !== null,
+    staleTime: 10_000,
+  });
+}

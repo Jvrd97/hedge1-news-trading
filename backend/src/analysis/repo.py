@@ -107,6 +107,11 @@ class SignalWithNews:
     quote_fetched_at: datetime | None
     processed_at: datetime | None
     created_at: datetime
+    # Joined from the `asset_synthesis` row that produced this signal — populated
+    # so the dashboard can deep-link into the chart route without a second round
+    # trip. NULL on legacy signals predating the synth/signal split.
+    run_id: int | None
+    synthesis_id: int | None
 
 
 def _to_dto(sig: Signal) -> SignalDTO:
@@ -513,7 +518,13 @@ async def signal_ids_for_run(session: AsyncSession, run_id: int) -> list[int]:
     return [int(row) for row in result.scalars() if row is not None]
 
 
-def _signal_with_news_row(sig: Signal, title: str, url: str) -> SignalWithNews:
+def _signal_with_news_row(
+    sig: Signal,
+    title: str,
+    url: str,
+    synthesis_id: int | None,
+    run_id: int | None,
+) -> SignalWithNews:
     return SignalWithNews(
         id=sig.id,
         news_id=sig.news_id,
@@ -533,21 +544,37 @@ def _signal_with_news_row(sig: Signal, title: str, url: str) -> SignalWithNews:
         quote_fetched_at=sig.quote_fetched_at,
         processed_at=sig.processed_at,
         created_at=sig.created_at,
+        run_id=run_id,
+        synthesis_id=synthesis_id,
     )
 
 
 async def list_recent_signals_with_news(
     session: AsyncSession, limit: int = 50
 ) -> list[SignalWithNews]:
-    """Return signals joined with news title/url, newest first."""
+    """Return signals joined with news title/url, newest first.
+
+    Also LEFT-joins `asset_synthesis` so each row carries the originating
+    `synthesis_id` and `tick_id` (= `run_id`). Powers chart deep-links.
+    """
     stmt = (
-        select(Signal, News.title, News.url)
+        select(Signal, News.title, News.url, AssetSynthesis.id, AssetSynthesis.tick_id)
         .join(News, Signal.news_id == News.id)
+        .outerjoin(AssetSynthesis, AssetSynthesis.signal_id == Signal.id)
         .order_by(Signal.created_at.desc())
         .limit(limit)
     )
     result = await session.execute(stmt)
-    return [_signal_with_news_row(sig, title, url) for sig, title, url in result.all()]
+    return [
+        _signal_with_news_row(
+            sig,
+            title,
+            url,
+            int(syn_id) if syn_id is not None else None,
+            int(tick_id) if tick_id is not None else None,
+        )
+        for sig, title, url, syn_id, tick_id in result.all()
+    ]
 
 
 async def list_signals_by_epic(
@@ -560,14 +587,24 @@ async def list_signals_by_epic(
     epic in `signals.asset` is also a valid `capital_com_epics.epic`).
     """
     stmt = (
-        select(Signal, News.title, News.url)
+        select(Signal, News.title, News.url, AssetSynthesis.id, AssetSynthesis.tick_id)
         .join(News, Signal.news_id == News.id)
+        .outerjoin(AssetSynthesis, AssetSynthesis.signal_id == Signal.id)
         .where(Signal.asset == epic)
         .order_by(Signal.created_at.desc())
         .limit(limit)
     )
     result = await session.execute(stmt)
-    return [_signal_with_news_row(sig, title, url) for sig, title, url in result.all()]
+    return [
+        _signal_with_news_row(
+            sig,
+            title,
+            url,
+            int(syn_id) if syn_id is not None else None,
+            int(tick_id) if tick_id is not None else None,
+        )
+        for sig, title, url, syn_id, tick_id in result.all()
+    ]
 
 
 @dataclass(frozen=True)
@@ -594,6 +631,47 @@ class SynthesisDetail:
     signal_stop_loss_pct: Decimal | None
     signal_entry_price_estimate: Decimal | None
     signal_reasoning: str | None
+
+
+@dataclass(frozen=True)
+class SynthesisSummary:
+    """One `asset_synthesis` row reduced to chart-link fields.
+
+    Used by the dashboard run-detail view to render a 📈 button per synthesis.
+    Direction is NULL for synthesizer-NONE rows.
+    """
+
+    synthesis_id: int
+    tick_id: int
+    asset: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    signal_id: int | None
+    created_at: datetime
+
+
+async def list_syntheses_for_run(session: AsyncSession, run_id: int) -> list[SynthesisSummary]:
+    """All `asset_synthesis` rows for one orchestrator run, ordered by `created_at` asc."""
+    stmt = (
+        select(AssetSynthesis)
+        .where(AssetSynthesis.tick_id == run_id)
+        .order_by(AssetSynthesis.created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return [
+        SynthesisSummary(
+            synthesis_id=row.id,
+            tick_id=row.tick_id,
+            asset=row.asset,
+            direction=row.direction,
+            confidence=row.confidence,
+            rationale=row.rationale,
+            signal_id=row.signal_id,
+            created_at=row.created_at,
+        )
+        for row in result.scalars()
+    ]
 
 
 async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> SynthesisDetail | None:

@@ -23,6 +23,10 @@ interface ChartPageProps {
   /** Optional `?around=<run_id>` hint — currently informational only; the
    * window is anchored to "now - 24h / now" until run timestamps are wired in. */
   aroundRunId: number | null;
+  /** Optional `?synthesis=<id>` hint — when present, auto-opens the side
+   * panel for that synthesis on mount so deep-links from SignalsTable / the
+   * run drill-down land directly on the originating decision. */
+  initialSynthesisId: number | null;
 }
 
 const WINDOW_HOURS_BEFORE = 24;
@@ -39,11 +43,17 @@ function buildWindow(): { from: string; to: string } {
   };
 }
 
-export function ChartPage({ asset, aroundRunId }: ChartPageProps) {
+export function ChartPage({
+  asset,
+  aroundRunId,
+  initialSynthesisId,
+}: ChartPageProps) {
   const queryClient = useQueryClient();
   const [windowKey, setWindowKey] = useState(0);
   const window = useMemo(() => buildWindow(), [windowKey]);
-  const [selectedSynthesis, setSelectedSynthesis] = useState<number | null>(null);
+  const [selectedSynthesis, setSelectedSynthesis] = useState<number | null>(
+    initialSynthesisId,
+  );
 
   const candlesQuery = useChartCandlesQuery(asset, window.from, window.to);
   const markersQuery = useChartMarkersQuery(asset, window.from, window.to);
