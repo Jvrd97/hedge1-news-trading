@@ -137,11 +137,12 @@ class Settings(BaseSettings):
         ),
     )
     news_api_concurrency: int = Field(
-        default=4,
+        default=1,
         description=(
             "Max in-flight Currents-API queries during Phase 0. The"
-            " currents endpoints are rate-limited per key — start"
-            " conservative."
+            " currents endpoints are rate-limited per key — keep this"
+            " serialized by default to avoid burst 429s from comma-split"
+            " keyword terms."
         ),
     )
     analysis_db_concurrency: int = Field(
