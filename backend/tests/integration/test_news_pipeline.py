@@ -54,6 +54,7 @@ def configured_currents_api(
     """
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("CURRENT_API_KEY", "test-currents-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.delenv("CAPITAL_COM_API_KEY", raising=False)
     get_settings.cache_clear()
     get_engine.cache_clear()

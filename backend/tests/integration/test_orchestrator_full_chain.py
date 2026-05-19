@@ -92,6 +92,7 @@ def configured_env(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterat
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("CURRENT_API_KEY", "test-currents-key")
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()

@@ -166,6 +166,8 @@ async def analysis_service_cm(
     filter_threshold: float,
     daily_budget_usd: Decimal,
     openai_api_key: str | None,
+    openrouter_api_key: str | None,
+    analyst_model: str,
     classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
@@ -173,13 +175,24 @@ async def analysis_service_cm(
     The service opens one AsyncSession per per-unit coroutine internally,
     so callers MUST pass a `async_sessionmaker[AsyncSession]` rather than
     a single session.
+
+    `openrouter_api_key` is MANDATORY for the consilium pipeline
+    (consilium-03 acceptance): missing keys fail fast at entry rather than
+    silently falling back to single-agent runs.
     """
+    if openrouter_api_key is None:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is required for the consilium pipeline "
+            "(consilium-03). Set the env var or wire a per-deployment secret."
+        )
     yield AnalysisServiceImpl(
         sessionmaker=sessionmaker,
         http=http,
         filter_threshold=filter_threshold,
         daily_budget_usd=daily_budget_usd,
         openai_api_key=openai_api_key,
+        openrouter_api_key=openrouter_api_key,
+        analyst_model=analyst_model,
         classifier_assets=classifier_assets,
     )
 

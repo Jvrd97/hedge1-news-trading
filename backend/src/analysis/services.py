@@ -36,8 +36,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
+from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.concurrency import db_semaphore
-from src.analysis.consilium import ConsiliumResult, Moderator
+from src.analysis.consilium import (
+    DEEPSEEK_AGENT,
+    GPT_AGENT,
+    ConsiliumResult,
+    Moderator,
+)
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
 from src.analysis.schemas import (
@@ -67,11 +73,19 @@ class AnalysisServiceImpl:
         filter_threshold: float,
         daily_budget_usd: Decimal,
         openai_api_key: str | None,
+        openrouter_api_key: str | None,
+        analyst_model: str,
         classifier_assets: tuple[str, ...],
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
         self._openai = OpenAIClient(http, openai_api_key)
+        # Consilium-03 secondary analyst (DeepSeek via OpenRouter). The
+        # mandatory-key check happens at `analysis_service_cm` entry so a
+        # misconfigured run fails fast rather than at the first synthesis.
+        self._openrouter = OpenRouterClient(
+            http, openrouter_api_key, model=analyst_model
+        )
         self._threshold = filter_threshold
         # `daily_budget_usd` is retained for the CostTracker hook in slice 4.
         self._budget = daily_budget_usd
@@ -248,7 +262,12 @@ class AnalysisServiceImpl:
             (item.title, item.snippet, item.direction, item.confidence)
             for item in ordered_items
         ]
-        moderator = Moderator(openai=self._openai)
+        moderator = Moderator(
+            analysts=[
+                (GPT_AGENT, self._openai),
+                (DEEPSEEK_AGENT, self._openrouter),
+            ]
+        )
         try:
             consilium = await moderator.run(
                 asset=asset,

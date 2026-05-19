@@ -9,6 +9,8 @@ hard cap, transcript surfacing — can land before Anthropic/Gemini analysts
 from __future__ import annotations
 
 from src.analysis.consilium.moderator import (
+    CONSILIUM_ROUNDS,
+    DEEPSEEK_AGENT,
     GPT_AGENT,
     HARD_CAP_TURNS,
     Moderator,
@@ -16,6 +18,8 @@ from src.analysis.consilium.moderator import (
 from src.analysis.consilium.schemas import ConsiliumResult, Turn, Verdict
 
 __all__ = [
+    "CONSILIUM_ROUNDS",
+    "DEEPSEEK_AGENT",
     "GPT_AGENT",
     "HARD_CAP_TURNS",
     "ConsiliumResult",

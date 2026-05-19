@@ -155,6 +155,8 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
         filter_threshold=0.6,
         daily_budget_usd=Decimal("10"),
         openai_api_key="unused-test-key",
+        openrouter_api_key="unused-test-key",
+        analyst_model="deepseek/deepseek-v4-pro",
         classifier_assets=("US500",),
     )
 

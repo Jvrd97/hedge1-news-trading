@@ -64,6 +64,20 @@ class Settings(BaseSettings):
         default=None,
         description="OpenAI API key for GPT-4o analysis step. If None, LLM analysis is skipped.",
     )
+    openrouter_api_key: str | None = Field(
+        default=None,
+        description=(
+            "OpenRouter API key. Required for the consilium DeepSeek analyst "
+            "(consilium-03+); absence raises at analysis_service_cm entry."
+        ),
+    )
+    consilium_analyst_model: str = Field(
+        default="deepseek/deepseek-v4-pro",
+        description=(
+            "OpenRouter model slug used for the secondary consilium analyst. "
+            "Will be reused for Gemini in consilium-04 once that adapter lands."
+        ),
+    )
     daily_llm_budget_usd: float = Field(
         default=1.0,
         description="Maximum USD spend on LLM calls per calendar day.",

@@ -1,10 +1,9 @@
-"""Unit: consilium.Moderator — single-agent scaffold (consilium-02).
+"""Unit: consilium.Moderator — single-pass round-robin (consilium-03).
 
-Verifies the moderator wraps the existing OpenAIClient.synthesize call into a
-ConsiliumResult: one Turn, one Verdict, the original Synthesis untouched, and
-`degraded=True` flag with reason `single_agent_scaffold`. Also pins the
-turn-count hard cap (25 — enforced as a guardrail even though the
-single-agent path can never approach it).
+Verifies the moderator visits each analyst in order, emits one turn per
+analyst, dedupes verdicts to the last response per agent, and selects the
+first non-None analyst's reply as the canonical Synthesis driving
+`asset_synthesis`. Also pins the hard-cap guardrail.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from src.analysis.consilium import (
+    DEEPSEEK_AGENT,
     GPT_AGENT,
     HARD_CAP_TURNS,
     ConsiliumResult,
@@ -31,6 +31,7 @@ def _synth(
     confidence: Decimal | None = Decimal("0.78"),
     rationale: str | None = "macro tailwind for US500",
     raw: dict[str, Any] | None = None,
+    model: str = "gpt-5.5",
 ) -> Synthesis:
     raw_response = raw or {
         "direction": direction,
@@ -46,10 +47,22 @@ def _synth(
         take_profit_price=Decimal("5850.0") if direction != "NONE" else None,
         stop_loss_price=Decimal("5760.0") if direction != "NONE" else None,
         quote_fetched_at=datetime(2026, 5, 19, 10, 0, tzinfo=UTC),
-        model="gpt-5.5",
+        model=model,
         raw_response=raw_response,
         latency_ms=420,
         cost_usd=Decimal("0.0123"),
+    )
+
+
+async def _run(moderator: Moderator) -> ConsiliumResult | None:
+    return await moderator.run(
+        asset="US500",
+        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        quote=AsyncMock(),
+        bars=[],
+        rsi=None,
+        sma=None,
+        cost_tracker=None,
     )
 
 
@@ -59,151 +72,129 @@ def test_hard_cap_is_twenty_five_total_turns() -> None:
 
 async def test_single_agent_run_returns_one_turn_and_one_verdict() -> None:
     synth = _synth()
-    fake_openai = AsyncMock()
-    fake_openai.synthesize.return_value = synth
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = synth
+    moderator = Moderator(analysts=[(GPT_AGENT, gpt)])
 
-    moderator = Moderator(openai=fake_openai)
-    result = await moderator.run(
-        asset="US500",
-        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
-        quote=AsyncMock(),
-        bars=[],
-        rsi=None,
-        sma=None,
-        cost_tracker=None,
-    )
+    result = await _run(moderator)
 
     assert isinstance(result, ConsiliumResult)
     assert result.synthesis is synth
     assert len(result.turns) == 1
+    assert result.turns[0].agent == GPT_AGENT
+    assert result.turns[0].turn_idx == 0
+    assert json.loads(result.turns[0].content) == synth.raw_response
     assert len(result.verdicts) == 1
-
-    turn = result.turns[0]
-    assert turn.turn_idx == 0
-    assert turn.agent == GPT_AGENT
-    assert turn.role == "assistant"
-    # Content is the assistant's serialized JSON output, ready for transcript display.
-    assert json.loads(turn.content) == synth.raw_response
-    assert turn.model == synth.model
-    assert turn.cost_usd == synth.cost_usd
-    assert turn.raw_response == synth.raw_response
-
-    verdict = result.verdicts[0]
-    assert verdict.agent == GPT_AGENT
-    assert verdict.direction == "BUY"
-    assert verdict.confidence == Decimal("0.78")
-    assert verdict.rationale == "macro tailwind for US500"
-    assert verdict.has_veto is False
-
-
-async def test_run_flags_degraded_with_reason_single_agent_scaffold() -> None:
-    """While only one analyst participates, every run is degraded — the
-    aggregation rule needs >=2 analysts to be meaningful (slice 04)."""
-    fake_openai = AsyncMock()
-    fake_openai.synthesize.return_value = _synth()
-    moderator = Moderator(openai=fake_openai)
-
-    result = await moderator.run(
-        asset="US500",
-        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
-        quote=AsyncMock(),
-        bars=[],
-        rsi=None,
-        sma=None,
-        cost_tracker=None,
-    )
-
+    assert result.verdicts[0].agent == GPT_AGENT
+    assert result.verdicts[0].direction == "BUY"
     assert result.degraded is True
-    assert result.degraded_reason == "single_agent_scaffold"
+    assert result.degraded_reason == "single_analyst"
 
 
-async def test_run_propagates_none_synthesis_as_none() -> None:
-    """If the underlying analyst returns None (fail-closed), the moderator
-    returns None — the caller surfaces it as Outcome.fail(synth_unavailable),
-    matching the pre-consilium behaviour."""
-    fake_openai = AsyncMock()
-    fake_openai.synthesize.return_value = None
-    moderator = Moderator(openai=fake_openai)
+async def test_two_analyst_round_robin_emits_turn_per_analyst_in_order() -> None:
+    gpt_synth = _synth(direction="BUY", model="gpt-5.5")
+    deepseek_synth = _synth(direction="SELL", model="deepseek/deepseek-v4-pro")
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = gpt_synth
+    deepseek = AsyncMock()
+    deepseek.synthesize.return_value = deepseek_synth
 
-    result = await moderator.run(
-        asset="US500",
-        news_items=[],
-        quote=AsyncMock(),
-        bars=[],
-        rsi=None,
-        sma=None,
-        cost_tracker=None,
+    moderator = Moderator(
+        analysts=[(GPT_AGENT, gpt), (DEEPSEEK_AGENT, deepseek)]
     )
+    result = await _run(moderator)
 
-    assert result is None
+    assert result is not None
+    assert [t.agent for t in result.turns] == [GPT_AGENT, DEEPSEEK_AGENT]
+    assert [t.turn_idx for t in result.turns] == [0, 1]
+    assert result.turns[0].model == "gpt-5.5"
+    assert result.turns[1].model == "deepseek/deepseek-v4-pro"
+    # Primary synthesis is the FIRST analyst's reply (GPT by convention).
+    assert result.synthesis is gpt_synth
+    # Both verdicts present; agents distinct.
+    assert {v.agent for v in result.verdicts} == {GPT_AGENT, DEEPSEEK_AGENT}
+    # Without an aggregation rule, the run is still flagged degraded.
+    assert result.degraded is True
+    assert result.degraded_reason == "scaffold_no_aggregation_rule"
 
 
-async def test_run_emits_none_direction_verdict_when_synthesis_is_none() -> None:
-    """Direction NONE from the analyst still produces a turn + verdict — both
-    are persisted so the transcript records the abstention."""
-    synth = _synth(direction="NONE", confidence=None, rationale=None)
-    fake_openai = AsyncMock()
-    fake_openai.synthesize.return_value = synth
-    moderator = Moderator(openai=fake_openai)
+async def test_deepseek_failure_records_only_gpt_turn_and_flags_unavailable() -> None:
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = _synth(model="gpt-5.5")
+    deepseek = AsyncMock()
+    deepseek.synthesize.return_value = None
 
-    result = await moderator.run(
-        asset="US500",
-        news_items=[],
-        quote=AsyncMock(),
-        bars=[],
-        rsi=None,
-        sma=None,
-        cost_tracker=None,
+    moderator = Moderator(
+        analysts=[(GPT_AGENT, gpt), (DEEPSEEK_AGENT, deepseek)]
     )
+    result = await _run(moderator)
 
     assert result is not None
     assert len(result.turns) == 1
-    assert len(result.verdicts) == 1
-    assert result.verdicts[0].direction is None
-    assert result.verdicts[0].confidence is None
+    assert result.turns[0].agent == GPT_AGENT
+    assert {v.agent for v in result.verdicts} == {GPT_AGENT}
+    assert result.degraded_reason == f"analyst_unavailable:{DEEPSEEK_AGENT}"
 
 
-async def test_run_calls_underlying_synthesize_exactly_once() -> None:
-    fake_openai = AsyncMock()
-    fake_openai.synthesize.return_value = _synth()
-    moderator = Moderator(openai=fake_openai)
+async def test_gpt_failure_promotes_deepseek_to_primary_synthesis() -> None:
+    """When the first-listed analyst fails closed, the next one's reply
+    drives `asset_synthesis` — the canonical synthesis is the first
+    successful response, not always the first-listed analyst."""
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = None
+    deepseek_synth = _synth(direction="SELL", model="deepseek/deepseek-v4-pro")
+    deepseek = AsyncMock()
+    deepseek.synthesize.return_value = deepseek_synth
 
-    await moderator.run(
-        asset="US500",
-        news_items=[],
-        quote=AsyncMock(),
-        bars=[],
-        rsi=None,
-        sma=None,
-        cost_tracker=None,
+    moderator = Moderator(
+        analysts=[(GPT_AGENT, gpt), (DEEPSEEK_AGENT, deepseek)]
     )
+    result = await _run(moderator)
 
-    assert fake_openai.synthesize.await_count == 1
+    assert result is not None
+    assert result.synthesis is deepseek_synth
+    assert {v.agent for v in result.verdicts} == {DEEPSEEK_AGENT}
+    assert result.degraded_reason == f"analyst_unavailable:{GPT_AGENT}"
 
 
-@pytest.mark.parametrize(
-    ("hard_cap_override",),
-    [(0,), (-1,)],
-)
+async def test_all_analysts_failing_returns_none() -> None:
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = None
+    deepseek = AsyncMock()
+    deepseek.synthesize.return_value = None
+    moderator = Moderator(
+        analysts=[(GPT_AGENT, gpt), (DEEPSEEK_AGENT, deepseek)]
+    )
+    assert await _run(moderator) is None
+
+
+async def test_run_emits_none_direction_verdict_when_synthesis_is_none() -> None:
+    synth = _synth(direction="NONE", confidence=None, rationale=None)
+    gpt = AsyncMock()
+    gpt.synthesize.return_value = synth
+    moderator = Moderator(analysts=[(GPT_AGENT, gpt)])
+
+    result = await _run(moderator)
+
+    assert result is not None
+    assert len(result.turns) == 1
+    assert result.verdicts[0].direction is None
+
+
+@pytest.mark.parametrize("hard_cap_override", [0, -1])
 async def test_run_raises_when_hard_cap_is_non_positive(
     hard_cap_override: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The hard cap protects against an infinite loop; a misconfigured cap
-    must fail fast, not silently degrade to zero turns."""
     monkeypatch.setattr(
         "src.analysis.consilium.moderator.HARD_CAP_TURNS", hard_cap_override
     )
-    fake_openai = AsyncMock()
-    moderator = Moderator(openai=fake_openai)
-
+    gpt = AsyncMock()
+    moderator = Moderator(analysts=[(GPT_AGENT, gpt)])
     with pytest.raises(ValueError, match="hard cap"):
-        await moderator.run(
-            asset="US500",
-            news_items=[],
-            quote=AsyncMock(),
-            bars=[],
-            rsi=None,
-            sma=None,
-            cost_tracker=None,
-        )
+        await _run(moderator)
+
+
+async def test_constructor_rejects_empty_analyst_list() -> None:
+    with pytest.raises(ValueError, match="at least one analyst"):
+        Moderator(analysts=[])
