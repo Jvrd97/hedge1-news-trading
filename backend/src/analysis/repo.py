@@ -705,6 +705,22 @@ async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> Synt
     )
 
 
+async def entry_price_estimates_by_signal_ids(
+    session: AsyncSession, signal_ids: list[int]
+) -> dict[int, Decimal | None]:
+    """Map `{signal_id: signals.entry_price_estimate}` for the given ids.
+
+    Powers the chart slippage indicator: dashboard subtracts the trade's
+    actual fill from the signal's original LLM-emitted estimate. Returns an
+    empty map when the input list is empty; absent ids are silently dropped.
+    """
+    if not signal_ids:
+        return {}
+    stmt = select(Signal.id, Signal.entry_price_estimate).where(Signal.id.in_(signal_ids))
+    result = await session.execute(stmt)
+    return {int(sid): estimate for sid, estimate in result.all()}
+
+
 async def synthesis_ids_by_signal_ids(
     session: AsyncSession, signal_ids: list[int]
 ) -> dict[int, int]:

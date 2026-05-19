@@ -27,6 +27,11 @@ export interface ChartMarker {
   direction: "BUY" | "SELL";
   entry_ts: string;
   entry_price: string;
+  sl_price: string;
+  tp_price: string;
+  // Original LLM-emitted estimate from `signals.entry_price_estimate`.
+  // Null on pre-migration-0009 signals — chart hides the slippage indicator.
+  signal_entry_price_estimate: string | null;
   exit_ts: string | null;
   exit_price: string | null;
 }

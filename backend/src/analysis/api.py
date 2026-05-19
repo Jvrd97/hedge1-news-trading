@@ -44,6 +44,9 @@ from src.analysis.repo import (
     signal_ids_for_run,
 )
 from src.analysis.repo import (
+    entry_price_estimates_by_signal_ids as _entry_price_estimates_by_signal_ids,
+)
+from src.analysis.repo import (
     list_syntheses_for_run as _list_syntheses_for_run,
 )
 from src.analysis.repo import (
@@ -239,6 +242,15 @@ async def synthesis_ids_by_signal_ids(
     return await _synthesis_ids_by_signal_ids(session, signal_ids)
 
 
+async def entry_price_estimates_by_signal_ids(
+    session: AsyncSession, signal_ids: list[int]
+) -> dict[int, Decimal | None]:
+    """Map `{signal_id: signals.entry_price_estimate}` — used by the chart
+    markers endpoint to compute slippage between the LLM-emitted estimate
+    and the actual fill price. NULL for pre-migration-0009 signals."""
+    return await _entry_price_estimates_by_signal_ids(session, signal_ids)
+
+
 async def filter_unanalyzed_news_ids(session: AsyncSession, news_ids: list[int]) -> set[int]:
     """Subset of `news_ids` with no LLM call yet — the news Phase 2 must process.
 
@@ -278,6 +290,7 @@ __all__ = [
     "TradeSignal",
     "analysis_service_cm",
     "analysis_stats_for_run",
+    "entry_price_estimates_by_signal_ids",
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
     "get_openai_models",

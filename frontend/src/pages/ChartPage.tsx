@@ -54,6 +54,9 @@ export function ChartPage({
   const [selectedSynthesis, setSelectedSynthesis] = useState<number | null>(
     initialSynthesisId,
   );
+  const [selectedSlippage, setSelectedSlippage] = useState<
+    { estimate: string; fill: string } | null
+  >(null);
 
   const candlesQuery = useChartCandlesQuery(asset, window.from, window.to);
   const markersQuery = useChartMarkersQuery(asset, window.from, window.to);
@@ -66,6 +69,11 @@ export function ChartPage({
 
   const onMarkerClick = (marker: ChartMarker) => {
     setSelectedSynthesis(marker.synthesis_id);
+    setSelectedSlippage(
+      marker.signal_entry_price_estimate === null
+        ? null
+        : { estimate: marker.signal_entry_price_estimate, fill: marker.entry_price },
+    );
   };
 
   const noEpicMapping =
@@ -129,7 +137,10 @@ export function ChartPage({
               />
             )}
           </div>
-          <DecisionSidePanel synthesisId={selectedSynthesis} />
+          <DecisionSidePanel
+            synthesisId={selectedSynthesis}
+            slippage={selectedSlippage}
+          />
         </CardContent>
       </Card>
     </main>

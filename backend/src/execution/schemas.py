@@ -55,8 +55,11 @@ class TradeMarkerDTO:
     """One executed trade reduced to the fields the chart overlay needs.
 
     `signal_id` is the originating `signals.id` (joined via `trade_intents`).
-    `entry_price` reuses `trades.entry_price_estimate` for the tracer-bullet
-    slice — slippage handling against the actual fill price is a later slice.
+    `entry_price` reuses `trades.entry_price_estimate` — the value snapshotted
+    at execution time. The originating `signals.entry_price_estimate` (used
+    for slippage diagnostics) is attached by the dashboard via
+    `analysis.api.entry_price_estimates_by_signal_ids`, not here.
+    `sl_price` / `tp_price` are the broker-confirmed SL/TP levels on `trades`.
     """
 
     trade_id: int
@@ -66,5 +69,7 @@ class TradeMarkerDTO:
     direction: str
     entry_ts: datetime
     entry_price: Decimal
+    sl_price: Decimal
+    tp_price: Decimal
     exit_ts: datetime | None
     exit_price: Decimal | None

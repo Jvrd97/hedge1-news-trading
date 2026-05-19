@@ -105,6 +105,8 @@ async def list_trade_markers_for_asset_window(
             direction=trade.direction,
             entry_ts=trade.created_at,
             entry_price=trade.entry_price_estimate,
+            sl_price=trade.stop_loss_price,
+            tp_price=trade.take_profit_price,
             exit_ts=trade.closed_at,
             exit_price=trade.closed_price,
         )

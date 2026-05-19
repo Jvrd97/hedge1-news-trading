@@ -8,8 +8,25 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+interface SlippageContext {
+  /** Original LLM estimate from `signals.entry_price_estimate`. */
+  estimate: string;
+  /** Actual entry price from the executed trade. */
+  fill: string;
+}
+
 interface DecisionSidePanelProps {
   synthesisId: number | null;
+  /** Optional slippage info for the currently selected marker — when
+   * present, the side panel shows estimate vs fill + numeric delta. */
+  slippage?: SlippageContext | null;
+}
+
+function formatSlippage(estimateStr: string, fillStr: string): string {
+  const delta = Number(fillStr) - Number(estimateStr);
+  if (!Number.isFinite(delta)) return "—";
+  const sign = delta >= 0 ? "+" : "";
+  return `${sign}${delta.toFixed(4)}`;
 }
 
 function formatUtc(iso: string): string {
@@ -25,7 +42,10 @@ function formatUtc(iso: string): string {
     .concat(" UTC");
 }
 
-export function DecisionSidePanel({ synthesisId }: DecisionSidePanelProps) {
+export function DecisionSidePanel({
+  synthesisId,
+  slippage,
+}: DecisionSidePanelProps) {
   const { data, isLoading, isError, error } = useChartDecisionQuery(synthesisId);
 
   if (synthesisId === null) {
@@ -148,6 +168,14 @@ export function DecisionSidePanel({ synthesisId }: DecisionSidePanelProps) {
               <span>{trade.exit_ts === null ? "—" : formatUtc(trade.exit_ts)}</span>
               <span className="text-muted-foreground">P&amp;L</span>
               <span>{trade.pnl ?? "—"}</span>
+              {slippage ? (
+                <>
+                  <span className="text-muted-foreground">est. entry</span>
+                  <span>{slippage.estimate}</span>
+                  <span className="text-muted-foreground">slippage</span>
+                  <span>{formatSlippage(slippage.estimate, slippage.fill)}</span>
+                </>
+              ) : null}
             </div>
           )}
         </section>

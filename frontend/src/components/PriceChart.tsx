@@ -2,6 +2,7 @@ import {
   CandlestickSeries,
   createChart,
   createSeriesMarkers,
+  LineStyle,
   type CandlestickData,
   type IChartApi,
   type SeriesMarker,
@@ -91,6 +92,15 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
     const seriesMarkers: SeriesMarker<UTCTimestamp>[] = resolved.map((m) => {
       const isEntry = m.kind === "entry";
       const isBuy = m.source.direction === "BUY";
+      const estimate = m.source.signal_entry_price_estimate;
+      const slippage =
+        isEntry && estimate !== null
+          ? Number(m.source.entry_price) - Number(estimate)
+          : null;
+      const slippageLabel =
+        slippage === null
+          ? ""
+          : ` Δ${slippage >= 0 ? "+" : ""}${slippage.toFixed(2)}`;
       return {
         time: m.time,
         position: isEntry
@@ -100,10 +110,34 @@ export function PriceChart({ candles, markers, onMarkerClick }: PriceChartProps)
           : "inBar",
         color: isEntry ? (isBuy ? "#22c55e" : "#ef4444") : "#a1a1aa",
         shape: isEntry ? (isBuy ? "arrowUp" : "arrowDown") : "circle",
-        text: isEntry ? `#${m.source.trade_id}` : "exit",
+        text: isEntry ? `#${m.source.trade_id}${slippageLabel}` : "exit",
       };
     });
     createSeriesMarkers(series, seriesMarkers);
+
+    // SL/TP horizontal lines per executed trade. `createPriceLine` spans the
+    // whole chart width — bounding them to entry → exit/now is not natively
+    // supported by lightweight-charts. Cheap label distinguishes overlapping
+    // lines from different trades on the same axis.
+    for (const m of markers) {
+      const tag = `#${m.trade_id}`;
+      series.createPriceLine({
+        price: Number(m.tp_price),
+        color: "#22c55e",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `${tag} TP`,
+      });
+      series.createPriceLine({
+        price: Number(m.sl_price),
+        color: "#ef4444",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `${tag} SL`,
+      });
+    }
 
     const clickHandler = (param: Parameters<Parameters<typeof chart.subscribeClick>[0]>[0]) => {
       if (param.time === undefined) return;

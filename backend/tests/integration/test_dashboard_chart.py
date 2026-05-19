@@ -199,6 +199,8 @@ async def _seed_trade(
     asset: str,
     entry_ts: datetime,
     entry_price: Decimal,
+    tp_price: Decimal = Decimal("0"),
+    sl_price: Decimal = Decimal("0"),
     closed_at: datetime | None = None,
     closed_price: Decimal | None = None,
     status_value: str = "CONFIRMED",
@@ -210,10 +212,10 @@ async def _seed_trade(
                     "INSERT INTO trade_intents"
                     " (signal_id, asset, direction, size,"
                     " take_profit_price, stop_loss_price, entry_price_estimate)"
-                    " VALUES (:s, :a, 'BUY', 1, 0, 0, :ent)"
+                    " VALUES (:s, :a, 'BUY', 1, :tp, :sl, :ent)"
                     " RETURNING id"
                 ),
-                {"s": signal_id, "a": asset, "ent": entry_price},
+                {"s": signal_id, "a": asset, "ent": entry_price, "tp": tp_price, "sl": sl_price},
             )
         ).scalar_one()
         row = await conn.execute(
@@ -222,13 +224,15 @@ async def _seed_trade(
                 " (intent_id, asset, direction, size, entry_price_estimate,"
                 " take_profit_price, stop_loss_price, status,"
                 " closed_at, closed_price, created_at)"
-                " VALUES (:i, :a, 'BUY', 1, :ent, 0, 0, :st, :cat, :cp, :ets)"
+                " VALUES (:i, :a, 'BUY', 1, :ent, :tp, :sl, :st, :cat, :cp, :ets)"
                 " RETURNING id"
             ),
             {
                 "i": intent_id,
                 "a": asset,
                 "ent": entry_price,
+                "tp": tp_price,
+                "sl": sl_price,
                 "st": status_value,
                 "cat": closed_at,
                 "cp": closed_price,
@@ -236,6 +240,18 @@ async def _seed_trade(
             },
         )
         return int(row.scalar_one())
+
+
+async def _null_signal_entry_estimate(engine: AsyncEngine, signal_id: int) -> None:  # type: ignore[type-arg]
+    """Force `signals.entry_price_estimate = NULL` for one row.
+
+    Models the pre-migration-0009 legacy state — the slippage indicator must
+    degrade gracefully (no crash, marker present, estimate field None)."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE signals SET entry_price_estimate = NULL WHERE id = :s"),
+            {"s": signal_id},
+        )
 
 
 # ── Tests ───────────────────────────────────────────────────────────────────
@@ -303,6 +319,8 @@ async def test_chart_markers_returns_executed_trades_with_synthesis_link(
         asset="GOLD",
         entry_ts=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
         entry_price=Decimal("2000"),
+        tp_price=Decimal("2100"),
+        sl_price=Decimal("1900"),
         closed_at=datetime(2026, 5, 1, 13, 0, tzinfo=UTC),
         closed_price=Decimal("2050"),
     )
@@ -317,6 +335,8 @@ async def test_chart_markers_returns_executed_trades_with_synthesis_link(
         asset="GOLD",
         entry_ts=datetime(2026, 5, 1, 14, 0, tzinfo=UTC),
         entry_price=Decimal("2010"),
+        tp_price=Decimal("2110"),
+        sl_price=Decimal("1910"),
     )
 
     response = await client.get(
@@ -335,9 +355,52 @@ async def test_chart_markers_returns_executed_trades_with_synthesis_link(
     by_id = {m["trade_id"]: m for m in markers}
     assert by_id[closed_trade]["synthesis_id"] == syn1
     assert Decimal(by_id[closed_trade]["exit_price"]) == Decimal("2050")
+    # SL/TP from the broker-confirmed trade row.
+    assert Decimal(by_id[closed_trade]["tp_price"]) == Decimal("2100")
+    assert Decimal(by_id[closed_trade]["sl_price"]) == Decimal("1900")
+    # The signal's LLM-emitted estimate (seeded as 2000 in _seed_signal).
+    assert Decimal(by_id[closed_trade]["signal_entry_price_estimate"]) == Decimal("2000")
     assert by_id[open_trade]["synthesis_id"] == syn2
     assert by_id[open_trade]["exit_ts"] is None
     assert by_id[open_trade]["exit_price"] is None
+    assert Decimal(by_id[open_trade]["tp_price"]) == Decimal("2110")
+    assert Decimal(by_id[open_trade]["sl_price"]) == Decimal("1910")
+
+
+async def test_chart_markers_handle_null_signal_entry_estimate(
+    client: AsyncClient, test_engine: AsyncEngine
+) -> None:
+    """Legacy signal with NULL `entry_price_estimate` still produces a marker —
+    `signal_entry_price_estimate` comes back null and no other fields crash."""
+    run_id = await _seed_run(test_engine, datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
+    n1 = await _seed_news(test_engine, 1)
+    s1 = await _seed_signal(test_engine, news_id=n1, asset="GOLD")
+    await _null_signal_entry_estimate(test_engine, s1)
+    await _seed_synthesis(test_engine, tick_id=run_id, asset="GOLD", signal_id=s1)
+    await _seed_trade(
+        test_engine,
+        signal_id=s1,
+        asset="GOLD",
+        entry_ts=datetime(2026, 5, 1, 12, 0, tzinfo=UTC),
+        entry_price=Decimal("2000"),
+        tp_price=Decimal("2100"),
+        sl_price=Decimal("1900"),
+    )
+
+    response = await client.get(
+        "/api/dashboard/chart/markers",
+        params={
+            "asset": "GOLD",
+            "from": "2026-05-01T00:00:00+00:00",
+            "to": "2026-05-02T00:00:00+00:00",
+        },
+    )
+    assert response.status_code == 200
+    markers = response.json()["markers"]
+    assert len(markers) == 1
+    assert markers[0]["signal_entry_price_estimate"] is None
+    assert Decimal(markers[0]["tp_price"]) == Decimal("2100")
+    assert Decimal(markers[0]["sl_price"]) == Decimal("1900")
 
 
 async def test_chart_markers_filters_to_asset_and_window(

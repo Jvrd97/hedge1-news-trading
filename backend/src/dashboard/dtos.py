@@ -427,7 +427,14 @@ class ChartCandlesDTO(BaseModel):
 
 
 class ChartMarkerDTO(BaseModel):
-    """One executed trade reduced to chart-overlay fields."""
+    """One executed trade reduced to chart-overlay fields.
+
+    `sl_price` / `tp_price` come from the broker-confirmed trade row and drive
+    the chart's horizontal SL/TP lines. `signal_entry_price_estimate` is the
+    LLM-emitted estimate at synthesis time — paired with `entry_price` it
+    gives the slippage delta the operator sees in the side panel. NULL on
+    pre-migration-0009 signals.
+    """
 
     trade_id: int
     intent_id: int
@@ -437,19 +444,27 @@ class ChartMarkerDTO(BaseModel):
     direction: str
     entry_ts: datetime
     entry_price: Decimal
+    sl_price: Decimal
+    tp_price: Decimal
+    signal_entry_price_estimate: Decimal | None
     exit_ts: datetime | None
     exit_price: Decimal | None
 
-    @field_serializer("entry_price")
-    def _entry_to_str(self, value: Decimal) -> str:
+    @field_serializer("entry_price", "sl_price", "tp_price")
+    def _required_to_str(self, value: Decimal) -> str:
         return str(value)
 
-    @field_serializer("exit_price")
-    def _exit_to_str(self, value: Decimal | None) -> str | None:
+    @field_serializer("exit_price", "signal_entry_price_estimate")
+    def _opt_to_str(self, value: Decimal | None) -> str | None:
         return None if value is None else str(value)
 
     @classmethod
-    def from_marker(cls, marker: TradeMarker, synthesis_id: int | None) -> ChartMarkerDTO:
+    def from_marker(
+        cls,
+        marker: TradeMarker,
+        synthesis_id: int | None,
+        signal_entry_price_estimate: Decimal | None,
+    ) -> ChartMarkerDTO:
         return cls(
             trade_id=marker.trade_id,
             intent_id=marker.intent_id,
@@ -459,6 +474,9 @@ class ChartMarkerDTO(BaseModel):
             direction=marker.direction,
             entry_ts=marker.entry_ts,
             entry_price=marker.entry_price,
+            sl_price=marker.sl_price,
+            tp_price=marker.tp_price,
+            signal_entry_price_estimate=signal_entry_price_estimate,
             exit_ts=marker.exit_ts,
             exit_price=marker.exit_price,
         )

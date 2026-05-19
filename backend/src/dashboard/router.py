@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.analysis.api import (
     Period,
     analysis_stats_for_run,
+    entry_price_estimates_by_signal_ids,
     get_synthesis_by_id,
     list_analyzed_news_ids,
     list_calls_by_period,
@@ -522,9 +523,17 @@ async def get_chart_markers(
     markers = await list_trade_markers_for_asset_window(session, asset, from_ts, to_ts)
     signal_ids = [m.signal_id for m in markers]
     syn_map = await synthesis_ids_by_signal_ids(session, signal_ids)
+    estimate_map = await entry_price_estimates_by_signal_ids(session, signal_ids)
     return ChartMarkersDTO(
         asset=asset,
-        markers=[ChartMarkerDTO.from_marker(m, syn_map.get(m.signal_id)) for m in markers],
+        markers=[
+            ChartMarkerDTO.from_marker(
+                m,
+                syn_map.get(m.signal_id),
+                estimate_map.get(m.signal_id),
+            )
+            for m in markers
+        ],
     )
 
 
