@@ -259,10 +259,29 @@ class OpenAIFilterResult:
     prompt_tokens: int
     completion_tokens: int
     cost_usd: Decimal
+    # Verbatim `[{role, content}, ...]` array submitted to the filter. None
+    # on fail-closed paths (the adapter returns None there anyway, so this
+    # only carries the prompt on successful calls).
+    prompt_text: list[dict[str, str]] | None = None
 
 
 _RATE_LIMIT_RETRIES = 3
 _RATE_LIMIT_BACKOFF_S = (1.0, 3.0, 8.0)
+
+
+def _prompt_messages(
+    system_prompt: str, user_content: str
+) -> list[dict[str, str]]:
+    """Build the verbatim `[{role, content}, ...]` array that the LLM saw.
+
+    Persisted into `prompt_text` for full auditability — every new
+    `llm_calls` / `news_classifications` / `asset_synthesis` row carries the
+    exact messages that produced it.
+    """
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
 
 
 async def _post_with_429_retry(
@@ -324,20 +343,15 @@ class OpenAIClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
+        messages = _prompt_messages(
+            _build_classifier_system_prompt(assets),
+            _CLASSIFIER_USER_TEMPLATE.format(
+                title=title, snippet=snippet or "(no snippet)"
+            ),
+        )
         payload: dict[str, object] = {
             "model": _CLASSIFIER_MODEL,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": _build_classifier_system_prompt(assets),
-                },
-                {
-                    "role": "user",
-                    "content": _CLASSIFIER_USER_TEMPLATE.format(
-                        title=title, snippet=snippet or "(no snippet)"
-                    ),
-                },
-            ],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": _build_classifier_json_schema(assets),
@@ -407,6 +421,7 @@ class OpenAIClient:
             raw_response=parsed,
             latency_ms=latency_ms,
             cost_usd=cost_usd,
+            prompt_text=messages,
         )
 
     async def synthesize(  # noqa: PLR0915 (response parsing + cost guard live together by design)
@@ -447,12 +462,10 @@ class OpenAIClient:
             "Classified news pack:\n"
             f"{_format_news_pack(news_items)}"
         )
+        messages = _prompt_messages(_SYNTHESIZER_SYSTEM_PROMPT, user_content)
         payload: dict[str, object] = {
             "model": _SYNTHESIZER_MODEL,
-            "messages": [
-                {"role": "system", "content": _SYNTHESIZER_SYSTEM_PROMPT},
-                {"role": "user", "content": user_content},
-            ],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": _SYNTHESIZER_JSON_SCHEMA,
@@ -542,6 +555,7 @@ class OpenAIClient:
             raw_response=parsed,
             latency_ms=latency_ms,
             cost_usd=cost_usd,
+            prompt_text=messages,
         )
 
     async def classify_relevance(
@@ -565,19 +579,17 @@ class OpenAIClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
+        messages = _prompt_messages(
+            _build_filter_system_prompt(assets),
+            _FILTER_USER_TEMPLATE.format(
+                title=title,
+                snippet=snippet or "(no snippet)",
+                text=text[:_FILTER_TEXT_LIMIT] or "(no text)",
+            ),
+        )
         payload: dict[str, object] = {
             "model": _FILTER_MODEL,
-            "messages": [
-                {"role": "system", "content": _build_filter_system_prompt(assets)},
-                {
-                    "role": "user",
-                    "content": _FILTER_USER_TEMPLATE.format(
-                        title=title,
-                        snippet=snippet or "(no snippet)",
-                        text=text[:_FILTER_TEXT_LIMIT] or "(no text)",
-                    ),
-                },
-            ],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": _FILTER_JSON_SCHEMA,
@@ -608,6 +620,7 @@ class OpenAIClient:
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=cost_usd,
+                prompt_text=messages,
             )
         except LLMBudgetExceededError:
             raise

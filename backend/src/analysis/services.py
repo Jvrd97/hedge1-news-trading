@@ -414,6 +414,7 @@ class AnalysisServiceImpl:
                     raw_response=result.raw_response,
                     latency_ms=result.latency_ms,
                     cost_usd=result.cost_usd,
+                    prompt_text=result.prompt_text,
                 )
                 await session.commit()
             except IntegrityError:
@@ -626,6 +627,7 @@ class AnalysisServiceImpl:
                 "relevant": result.relevant,
                 "confidence": result.confidence,
             },
+            prompt_text=result.prompt_text,
             run_id=tick_id,
         )
         await session.commit()

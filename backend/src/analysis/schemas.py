@@ -36,6 +36,10 @@ class Classification:
     raw_response: dict[str, Any]
     latency_ms: int
     cost_usd: Decimal
+    # Verbatim `[{role, content}, ...]` array submitted to the LLM. Default
+    # None so existing call sites still compile during the prompt-text
+    # rollout; adapters always set it on a successful call.
+    prompt_text: list[dict[str, Any]] | None = None
 
 @dataclass(frozen=True)
 class Outcome:
@@ -163,6 +167,10 @@ class Synthesis:
     latency_ms: int
     cost_usd: Decimal
     signal_id: int | None = None
+    # Verbatim `[{role, content}, ...]` submitted to the LLM. Defaults None
+    # so `replace(synthesis, signal_id=...)` in services keeps working;
+    # adapters always set it on a successful call.
+    prompt_text: list[dict[str, Any]] | None = None
 
 
 # Clamp ranges — named constants so tests can import them directly

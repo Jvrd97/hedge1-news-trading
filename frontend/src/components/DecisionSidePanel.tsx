@@ -7,6 +7,7 @@ import {
 } from "@/api/chart";
 import { Badge } from "@/components/ui/badge";
 import { ConsiliumTranscript } from "@/components/ConsiliumTranscript";
+import { PromptBlock } from "@/components/PromptBlock";
 import {
   Card,
   CardContent,
@@ -113,9 +114,12 @@ function ClassificationsList({ items }: { items: ChartChainClassification[] }) {
             </span>
           </button>
           {expanded.has(c.id) ? (
-            <pre className="mt-1 text-[10px] font-mono bg-background/60 rounded border border-border p-2 overflow-x-auto">
-              {JSON.stringify(c.raw_response, null, 2)}
-            </pre>
+            <div className="mt-1 space-y-2">
+              <pre className="text-[10px] font-mono bg-background/60 rounded border border-border p-2 overflow-x-auto">
+                {JSON.stringify(c.raw_response, null, 2)}
+              </pre>
+              <PromptBlock prompt={c.prompt_text} />
+            </div>
           ) : null}
         </li>
       ))}
@@ -254,6 +258,9 @@ export function DecisionSidePanel({
             <span>{synthesis.stop_loss_pct ?? "—"}</span>
             <span className="text-muted-foreground">entry est.</span>
             <span>{synthesis.entry_price_estimate ?? "—"}</span>
+          </div>
+          <div className="mt-2">
+            <PromptBlock prompt={synthesis.prompt_text} />
           </div>
         </section>
         {synthesis.rationale !== null && synthesis.rationale.length > 0 ? (

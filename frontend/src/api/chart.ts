@@ -58,6 +58,11 @@ export interface ChartChainNews {
   published_at: string;
 }
 
+export interface PromptMessage {
+  role: string;
+  content: string;
+}
+
 export interface ChartChainClassification {
   id: number;
   news_id: number;
@@ -66,6 +71,7 @@ export interface ChartChainClassification {
   confidence: string | null;
   model: string;
   raw_response: Record<string, unknown>;
+  prompt_text: PromptMessage[] | null;
   created_at: string;
 }
 
@@ -87,6 +93,7 @@ export interface ChartSynthesis {
   reasoning: string | null;
   degraded: boolean;
   degraded_reason: string | null;
+  prompt_text: PromptMessage[] | null;
 }
 
 export interface ChartConsiliumTurn {

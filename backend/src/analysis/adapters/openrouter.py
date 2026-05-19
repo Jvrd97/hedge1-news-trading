@@ -25,6 +25,7 @@ from src.analysis.adapters.openai import (
     _format_ohlc,
     _format_weighted_vote,
     _post_with_429_retry,
+    _prompt_messages,
 )
 from src.analysis.concurrency import openai_semaphore
 from src.analysis.cost_tracker import CostTracker
@@ -106,12 +107,10 @@ class OpenRouterClient:
             "Classified news pack:\n"
             f"{_format_news_pack(news_items)}"
         )
+        messages = _prompt_messages(_SYNTHESIZER_SYSTEM_PROMPT, user_content)
         payload: dict[str, object] = {
             "model": self._model,
-            "messages": [
-                {"role": "system", "content": _SYNTHESIZER_SYSTEM_PROMPT},
-                {"role": "user", "content": user_content},
-            ],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": _SYNTHESIZER_JSON_SCHEMA,
@@ -208,6 +207,7 @@ class OpenRouterClient:
             raw_response=parsed,
             latency_ms=latency_ms,
             cost_usd=cost_usd,
+            prompt_text=messages,
         )
 
 

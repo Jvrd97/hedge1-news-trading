@@ -62,6 +62,7 @@ class LLMCallWithNews:
     completion_tokens: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
+    prompt_text: list[dict[str, Any]] | None
     run_id: int | None
     created_at: datetime
 
@@ -174,6 +175,7 @@ async def record_llm_call(
     cost_usd: Decimal = Decimal("0"),
     qwen_confidence: Decimal | None = None,
     raw_response: dict[str, Any] | None = None,
+    prompt_text: list[dict[str, Any]] | None = None,
     run_id: int | None = None,
     synthesis_id: int | None = None,
 ) -> None:
@@ -187,6 +189,7 @@ async def record_llm_call(
             cost_usd=cost_usd,
             qwen_confidence=qwen_confidence,
             raw_response=raw_response,
+            prompt_text=prompt_text,
             run_id=run_id,
             synthesis_id=synthesis_id,
             created_at=datetime.now(UTC),
@@ -241,6 +244,7 @@ async def insert_classification(
     raw_response: dict[str, Any],
     latency_ms: int,
     cost_usd: Decimal,
+    prompt_text: list[dict[str, Any]] | None = None,
 ) -> None:
     """Append a NewsClassification row.
 
@@ -255,6 +259,7 @@ async def insert_classification(
             confidence=confidence,
             model=model,
             raw_response=raw_response,
+            prompt_text=prompt_text,
             latency_ms=latency_ms,
             cost_usd=cost_usd,
             created_at=datetime.now(UTC),
@@ -314,6 +319,7 @@ async def persist_synthesis(
         rationale=synthesis.rationale,
         model=synthesis.model,
         raw_response=synthesis.raw_response,
+        prompt_text=synthesis.prompt_text,
         latency_ms=synthesis.latency_ms,
         cost_usd=synthesis.cost_usd,
         degraded=degraded,
@@ -539,6 +545,7 @@ async def list_calls_by_period(
             completion_tokens=call.completion_tokens,
             cost_usd=call.cost_usd,
             raw_response=call.raw_response,
+            prompt_text=call.prompt_text,
             run_id=call.run_id,
             created_at=call.created_at,
         )
@@ -770,6 +777,7 @@ class SynthesisDetail:
     signal_reasoning: str | None
     degraded: bool = False
     degraded_reason: str | None = None
+    prompt_text: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -843,6 +851,7 @@ async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> Synt
         signal_reasoning=sig.reasoning if sig else None,
         degraded=syn.degraded,
         degraded_reason=syn.degraded_reason,
+        prompt_text=syn.prompt_text,
     )
 
 
@@ -909,6 +918,7 @@ class ChainClassification:
     confidence: Decimal | None
     model: str
     raw_response: dict[str, Any]
+    prompt_text: list[dict[str, Any]] | None
     created_at: datetime
 
 
@@ -938,6 +948,7 @@ async def list_classifications_for_run_and_asset(
             confidence=row.confidence,
             model=row.model,
             raw_response=row.raw_response,
+            prompt_text=row.prompt_text,
             created_at=row.created_at,
         )
         for row in result.scalars()

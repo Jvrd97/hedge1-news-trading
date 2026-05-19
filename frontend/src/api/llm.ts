@@ -41,7 +41,15 @@ export interface LlmCallItem {
   cost_usd: string;
   // Literal model output: Qwen {relevant, confidence} or the GPT signal JSON.
   raw_response: Record<string, unknown> | null;
+  // Verbatim [{role, content}, ...] messages submitted to the model. Null on
+  // legacy rows written before prompt_text persistence landed.
+  prompt_text: PromptMessage[] | null;
   created_at: string;
+}
+
+export interface PromptMessage {
+  role: string;
+  content: string;
 }
 
 export interface LlmPeriodStats {

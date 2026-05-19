@@ -42,6 +42,10 @@ class LLMCall(Base):
     )
     qwen_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     raw_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Verbatim system + user messages array (`[{role, content}, ...]`) that
+    # produced this call. NULL on legacy rows written before
+    # f9a0b1c2d3e4 — the UI surfaces those as "prompt not recorded".
+    prompt_text: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     # Set when this call was emitted as part of a consilium turn-loop —
     # links one LLM exchange to the AssetSynthesis it contributed to.
     synthesis_id: Mapped[int | None] = mapped_column(
@@ -105,6 +109,7 @@ class AssetSynthesis(Base):
     rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
     model: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    prompt_text: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -195,6 +200,7 @@ class NewsClassification(Base):
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     model: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    prompt_text: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

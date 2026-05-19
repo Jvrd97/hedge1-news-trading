@@ -125,6 +125,7 @@ class LLMCallWithNewsDTO(BaseModel):
     completion_tokens: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
+    prompt_text: list[dict[str, Any]] | None = None
     run_id: int | None
     created_at: datetime
 
@@ -150,6 +151,7 @@ class LLMCallWithNewsDTO(BaseModel):
             completion_tokens=row.completion_tokens,
             cost_usd=row.cost_usd,
             raw_response=row.raw_response,
+            prompt_text=row.prompt_text,
             run_id=row.run_id,
             created_at=row.created_at,
         )
@@ -544,6 +546,7 @@ class ChartSynthesisDTO(BaseModel):
     reasoning: str | None
     degraded: bool = False
     degraded_reason: str | None = None
+    prompt_text: list[dict[str, Any]] | None = None
 
     @field_serializer(
         "confidence",
@@ -576,6 +579,7 @@ class ChartSynthesisDTO(BaseModel):
             reasoning=detail.signal_reasoning,
             degraded=detail.degraded,
             degraded_reason=detail.degraded_reason,
+            prompt_text=detail.prompt_text,
         )
 
 
@@ -655,6 +659,7 @@ class ChartChainClassificationDTO(BaseModel):
     confidence: Decimal | None
     model: str
     raw_response: dict[str, Any]
+    prompt_text: list[dict[str, Any]] | None = None
     created_at: datetime
 
     @field_serializer("confidence")
@@ -671,6 +676,7 @@ class ChartChainClassificationDTO(BaseModel):
             confidence=row.confidence,
             model=row.model,
             raw_response=row.raw_response,
+            prompt_text=row.prompt_text,
             created_at=row.created_at,
         )
 

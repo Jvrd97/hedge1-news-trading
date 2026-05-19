@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 
 import type { LlmCallItem } from "@/api/llm";
 import { Badge } from "@/components/ui/badge";
+import { PromptBlock } from "@/components/PromptBlock";
 import {
   Table,
   TableBody,
@@ -51,27 +52,32 @@ function ExpandedRow({ call }: { call: LlmCallItem }) {
   return (
     <TableRow>
       <TableCell colSpan={6} className="bg-card/40">
-        {raw ? (
-          <div className="space-y-3 py-2">
-            <div className="grid grid-cols-[10em_1fr] gap-x-4 gap-y-1 text-xs">
-              {Object.entries(raw).map(([key, value]) => (
-                <div key={key} className="contents">
-                  <span className="text-muted-foreground">{key}</span>
-                  <span className="font-mono break-all">
-                    {typeof value === "string" ? value : JSON.stringify(value)}
-                  </span>
-                </div>
-              ))}
+        <div className="space-y-3 py-2">
+          {raw ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-[10em_1fr] gap-x-4 gap-y-1 text-xs">
+                {Object.entries(raw).map(([key, value]) => (
+                  <div key={key} className="contents">
+                    <span className="text-muted-foreground">{key}</span>
+                    <span className="font-mono break-all">
+                      {typeof value === "string"
+                        ? value
+                        : JSON.stringify(value)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <pre className="text-xs font-mono bg-background/60 rounded border border-border p-2 overflow-x-auto">
+                {JSON.stringify(raw, null, 2)}
+              </pre>
             </div>
-            <pre className="text-xs font-mono bg-background/60 rounded border border-border p-2 overflow-x-auto">
-              {JSON.stringify(raw, null, 2)}
-            </pre>
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground py-2">
-            No raw response captured for this call.
-          </p>
-        )}
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No raw response captured for this call.
+            </p>
+          )}
+          <PromptBlock prompt={call.prompt_text} />
+        </div>
       </TableCell>
     </TableRow>
   );
