@@ -119,6 +119,55 @@ async def test_run_hourly_chain_idempotent_no_duplicates(test_engine: AsyncEngin
     assert len(rows) == CASSETTE_ARTICLE_COUNT
 
 
+@respx.mock
+async def test_currents_fetch_single_retries_once_on_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = CurrentApiClient(limit=10)
+    route = respx.get(CURRENTS_SEARCH_URL).mock(
+        side_effect=[
+            httpx.Response(429, json={"status": "error"}),
+            httpx.Response(200, json=CASSETTE),
+        ]
+    )
+    delays: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("src.news.adapters.current_api.asyncio.sleep", _fake_sleep)
+
+    async with AsyncClient() as http:
+        items = await client._fetch_single(http, "Bitcoin", "BTCUSD")
+
+    assert len(items) == CASSETTE_ARTICLE_COUNT
+    assert route.call_count == 2
+    assert delays == [1.0]
+
+
+@respx.mock
+async def test_currents_fetch_single_raises_after_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = CurrentApiClient(limit=10)
+    route = respx.get(CURRENTS_SEARCH_URL).mock(
+        return_value=httpx.Response(429, json={"status": "error"})
+    )
+    delays: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("src.news.adapters.current_api.asyncio.sleep", _fake_sleep)
+
+    async with AsyncClient() as http:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client._fetch_single(http, "Bitcoin", "BTCUSD")
+
+    assert route.call_count == 3
+    assert delays == [1.0, 2.0]
+
+
 async def test_save_to_db_handles_within_batch_url_duplicates(
     test_engine: AsyncEngine,
 ) -> None:

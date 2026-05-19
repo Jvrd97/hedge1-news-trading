@@ -20,6 +20,8 @@ from src.shared.db.session import get_sessionmaker
 logger = logging.getLogger(__name__)
 
 _SEARCH_URL = "https://api.currentsapi.services/v1/search"
+_RATE_LIMIT_RETRIES = 2
+_RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
 
 
 def _strip_nul(s: str) -> str:
@@ -55,24 +57,44 @@ class CurrentApiClient:
     async def _fetch_single(
         self, http: httpx.AsyncClient, keyword: str, label: str
     ) -> list[dict[str, Any]]:
-        async with api_semaphore():
-            response = await http.get(
-                _SEARCH_URL,
-                params={
-                    "keywords": keyword,
-                    "language": "en",
-                    "page_size": self.limit,
-                },
-                headers=self.headers,
-                timeout=30.0,
+        last_response: httpx.Response | None = None
+        for attempt in range(_RATE_LIMIT_RETRIES + 1):
+            async with api_semaphore():
+                response = await http.get(
+                    _SEARCH_URL,
+                    params={
+                        "keywords": keyword,
+                        "language": "en",
+                        "page_size": self.limit,
+                    },
+                    headers=self.headers,
+                    timeout=30.0,
+                )
+            if response.status_code != 429:
+                response.raise_for_status()
+                news_items: list[dict[str, Any]] = response.json().get("news", [])
+                logger.info(
+                    "currents_api fetched %d articles for %s kw=%r",
+                    len(news_items), label, keyword,
+                )
+                return news_items
+
+            last_response = response
+            if attempt == _RATE_LIMIT_RETRIES:
+                break
+            delay = _RATE_LIMIT_BACKOFF_S[min(attempt, len(_RATE_LIMIT_BACKOFF_S) - 1)]
+            logger.warning(
+                "currents_api 429 rate-limit for %s kw=%r — retry %d/%d after %.1fs",
+                label,
+                keyword,
+                attempt + 1,
+                _RATE_LIMIT_RETRIES,
+                delay,
             )
-            response.raise_for_status()
-        news_items: list[dict[str, Any]] = response.json().get("news", [])
-        logger.info(
-            "currents_api fetched %d articles for %s kw=%r",
-            len(news_items), label, keyword,
-        )
-        return news_items
+            await asyncio.sleep(delay)
+        assert last_response is not None
+        last_response.raise_for_status()
+        raise AssertionError("unreachable")
 
     async def _fetch_keyword(
         self, http: httpx.AsyncClient, keywords: str, label: str
