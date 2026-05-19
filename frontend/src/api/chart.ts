@@ -128,6 +128,13 @@ export interface ChartTradeOutcome {
   pnl: string | null;
 }
 
+export interface ChartAggregatedDecision {
+  direction: string | null;
+  confidence: string | null;
+  has_veto: boolean;
+  majority_agents: string[];
+}
+
 export interface ChartDecision {
   synthesis: ChartSynthesis;
   trade: ChartTradeOutcome | null;
@@ -135,6 +142,7 @@ export interface ChartDecision {
   classifications: ChartChainClassification[];
   consilium_turns: ChartConsiliumTurn[];
   consilium_verdicts: ChartConsiliumVerdict[];
+  aggregated_decision: ChartAggregatedDecision | null;
 }
 
 export function useChartCandlesQuery(

@@ -162,6 +162,8 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     openai_api_key=settings.openai_api_key,
                     openrouter_api_key=settings.openrouter_api_key,
                     analyst_model=settings.consilium_analyst_model,
+                    critic_model=settings.consilium_critic_model,
+                    veto_threshold=settings.consilium_veto_threshold,
                     classifier_assets=classifier_assets,
                 ) as analysis_svc:
                     # ADR-0015 daily LLM cost cap: pre-load today's spent

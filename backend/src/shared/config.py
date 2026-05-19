@@ -73,9 +73,20 @@ class Settings(BaseSettings):
     )
     consilium_analyst_model: str = Field(
         default="deepseek/deepseek-v4-pro",
+        description="OpenRouter model slug for the consilium analyst (DeepSeek).",
+    )
+    consilium_critic_model: str = Field(
+        default="google/gemini-pro-latest",
         description=(
-            "OpenRouter model slug used for the secondary consilium analyst. "
-            "Will be reused for Gemini in consilium-04 once that adapter lands."
+            "OpenRouter model slug for the consilium critic (Gemini). The "
+            "critic holds the veto in the aggregation rule (consilium-04)."
+        ),
+    )
+    consilium_veto_threshold: float = Field(
+        default=0.8,
+        description=(
+            "Critic veto fires when its verdict is NONE with confidence >= "
+            "this value — overrides a 2/3 majority into a no-trade (NONE)."
         ),
     )
     daily_llm_budget_usd: float = Field(

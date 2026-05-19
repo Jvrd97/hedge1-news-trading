@@ -31,6 +31,7 @@ from src.analysis.api import (
 )
 from src.dashboard.dtos import (
     AccountDTO,
+    ChartAggregatedDecisionDTO,
     ChartCandleDTO,
     ChartCandlesDTO,
     ChartChainClassificationDTO,
@@ -578,17 +579,23 @@ async def get_chart_decision(
     news_ids = sorted({c.news_id for c in classifications})
     news_rows = await list_news_by_ids(session, news_ids)
     turns, verdicts = await fetch_consilium_by_synthesis(session, synthesis_id)
+    synthesis_dto = ChartSynthesisDTO.from_detail(detail)
+    verdict_dtos = [ChartConsiliumVerdictDTO.from_row(v) for v in verdicts]
+    aggregated = (
+        ChartAggregatedDecisionDTO.derive(synthesis_dto, verdict_dtos)
+        if verdict_dtos
+        else None
+    )
     return ChartDecisionDTO(
-        synthesis=ChartSynthesisDTO.from_detail(detail),
+        synthesis=synthesis_dto,
         trade=trade_dto,
         news=[ChartChainNewsDTO.from_row(n) for n in news_rows],
         classifications=[
             ChartChainClassificationDTO.from_row(c) for c in classifications
         ],
         consilium_turns=[ChartConsiliumTurnDTO.from_row(t) for t in turns],
-        consilium_verdicts=[
-            ChartConsiliumVerdictDTO.from_row(v) for v in verdicts
-        ],
+        consilium_verdicts=verdict_dtos,
+        aggregated_decision=aggregated,
     )
 
 

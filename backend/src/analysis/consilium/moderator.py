@@ -1,89 +1,140 @@
-"""Consilium moderator (consilium-03: round-robin GPT + DeepSeek).
+"""Consilium moderator (consilium-04: GPT coordinator + DeepSeek + Gemini).
 
-Iterates the configured analysts in order; each analyst gets one turn per
-round and emits a Synthesis-shaped verdict. Slice 03 keeps the chat to a
-single fixed-length round (one turn per analyst) — slice 04 will add
-structured-vote rounds + an aggregation rule.
+Runs a free-form round-robin chat (coordinator → analyst → critic → ...),
+enforces a per-agent turn floor/ceiling, lets the coordinator early-stop once
+the floor is met, then forces one structured vote per agent and folds the
+three verdicts through the deterministic aggregation rule.
 
-The aggregated `synthesis` passed downstream is the FIRST analyst's reply
-(by convention, GPT). The other analysts' replies are persisted as turns
-and verdicts so the transcript captures every voice, but they do not drive
-`asset_synthesis` directly yet.
+The persisted `Synthesis` takes its direction from the aggregated majority,
+its confidence from the mean of the agreeing verdicts, and its absolute
+prices from the coordinator's (GPT) vote — the PRD keeps GPT as the TP/SL
+source while deferring "who forms prices" to a later slice.
 """
 
 from __future__ import annotations
 
-import json
+import logging
+from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
-from src.analysis.consilium.schemas import ConsiliumResult, Turn, Verdict
+from src.analysis.consilium.aggregator import aggregate
+from src.analysis.consilium.schemas import (
+    ChatReply,
+    ConsiliumResult,
+    Turn,
+    Verdict,
+    VoteReply,
+)
+from src.analysis.schemas import Synthesis
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from decimal import Decimal
 
     from src.analysis.api import CostTracker
-    from src.analysis.schemas import Synthesis
     from src.prices.schemas import Candle
     from src.shared.dto.quote import Quote
 
+logger = logging.getLogger(__name__)
 
 # Maximum number of LLM exchanges the moderator will emit in one run, across
-# all analysts. Guardrail against runaway loops; slice 03 emits at most
-# `len(analysts) * CONSILIUM_ROUNDS` turns.
-HARD_CAP_TURNS: int = 25
+# all agents — a guardrail against runaway loops.
+HARD_CAP_TURNS: int = 75
 
 # Stable agent identifiers — persisted in `consilium_turns.agent` and
-# `consilium_verdicts.agent`. Adding analysts in later slices means
-# appending to this list, never renaming an existing entry.
+# `consilium_verdicts.agent`. Append new analysts here; never rename.
 GPT_AGENT = "GPT"
 DEEPSEEK_AGENT = "DEEPSEEK"
+GEMINI_AGENT = "GEMINI"
 
-# Fixed chat length for slice 03 — one turn per analyst, no early-stop.
+# Retained from consilium-03 for backward references; the 04 loop is bounded
+# by the per-agent floor/ceiling below rather than a fixed round count.
 CONSILIUM_ROUNDS: int = 1
 
+# Free-form chat bounds per agent (consilium-04). The coordinator may only
+# propose early-stop once every agent has spoken at least MIN_TURNS_PER_AGENT
+# times; the loop hard-stops at MAX_TURNS_PER_AGENT regardless.
+MIN_TURNS_PER_AGENT: int = 5
+MAX_TURNS_PER_AGENT: int = 25
 
-class _SupportsSynthesize(Protocol):
-    """Structural type for the synthesizer adapter consumed by the moderator.
+_SYNTHESIS_MODEL = "consilium"
 
-    Matches the kw-only signature shared by `OpenAIClient.synthesize` and
-    `OpenRouterClient.synthesize`, letting the moderator be unit-tested with
-    a plain AsyncMock without dragging in HTTP plumbing.
-    """
+_ROLE_GUIDANCE = {
+    "coordinator": (
+        "You are the coordinator of a trading consilium. Lead the discussion,"
+        " weigh the analyst's structural read against the critic's red flags,"
+        " and steer toward a decision."
+    ),
+    "analyst": (
+        "You are the analyst in a trading consilium. Give a structural read of"
+        " the macro / news / market context and argue a direction."
+    ),
+    "critic": (
+        "You are the critic in a trading consilium. Hunt for red flags and"
+        " counter-arguments; you may argue for NONE (no trade) when the case"
+        " is weak."
+    ),
+}
 
-    async def synthesize(
+
+class _ChatAgent(Protocol):
+    async def chat(
         self,
+        messages: list[dict[str, str]],
         *,
-        asset: str,
-        news_items: list[tuple[str, str, str, Decimal]],
-        quote: Quote,
-        bars: list[Candle],
-        rsi: Decimal | None,
-        sma: Decimal | None,
         cost_tracker: CostTracker | None = None,
-    ) -> Synthesis | None: ...
+    ) -> ChatReply | None: ...
+
+    async def final_vote(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        with_prices: bool,
+        cost_tracker: CostTracker | None = None,
+    ) -> VoteReply | None: ...
+
+
+class _Coordinator(_ChatAgent, Protocol):
+    async def check_consensus(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        cost_tracker: CostTracker | None = None,
+    ) -> bool: ...
+
+
+_Participant = tuple[str, str, _ChatAgent]
 
 
 class Moderator:
-    """Drives the consilium turn-loop and emits a ConsiliumResult.
-
-    Analysts are supplied as an ordered list of `(agent_id, client)` tuples;
-    the moderator visits them round-robin for `CONSILIUM_ROUNDS` rounds.
-    Per-agent verdicts deduplicate to the agent's LAST turn (still N=1 per
-    agent in slice 03 — relevant once slice 04 introduces multi-round
-    structured-vote chats).
-    """
+    """Drives the consilium turn-loop and emits a ConsiliumResult."""
 
     def __init__(
         self,
         *,
-        analysts: Sequence[tuple[str, _SupportsSynthesize]],
+        coordinator: tuple[str, str, _Coordinator],
+        analysts: Sequence[_Participant],
+        critic_agent: str,
+        veto_threshold: float,
     ) -> None:
-        if not analysts:
-            raise ValueError("Moderator requires at least one analyst")
+        self._coordinator_agent, self._coordinator_role, self._coordinator = (
+            coordinator
+        )
         self._analysts = list(analysts)
+        self._critic_agent = critic_agent
+        self._veto_threshold = veto_threshold
+        agent_ids = {self._coordinator_agent} | {a for a, _, _ in self._analysts}
+        if critic_agent not in agent_ids:
+            raise ValueError(
+                f"critic_agent {critic_agent!r} is not among the participants"
+            )
 
-    async def run(  # noqa: PLR0912 (linear round-robin + verdict aggregation)
+    def _participants(self) -> list[_Participant]:
+        return [
+            (self._coordinator_agent, self._coordinator_role, self._coordinator),
+            *self._analysts,
+        ]
+
+    async def run(
         self,
         *,
         asset: str,
@@ -94,110 +145,253 @@ class Moderator:
         sma: Decimal | None,
         cost_tracker: CostTracker | None,
     ) -> ConsiliumResult | None:
-        # Read via sys.modules so monkeypatch on the constant is honoured
-        # without re-importing the moderator module itself.
-        import sys  # noqa: PLC0415 (deferred import: must observe live patch)
+        import sys  # noqa: PLC0415 (deferred import: observe live monkeypatch)
 
-        hard_cap = sys.modules[__name__].HARD_CAP_TURNS
-        if hard_cap <= 0:
-            raise ValueError(
-                f"consilium hard cap must be positive, got {hard_cap}"
-            )
+        self_mod = sys.modules[__name__]
+        hard_cap: int = self_mod.HARD_CAP_TURNS
+        min_turns: int = self_mod.MIN_TURNS_PER_AGENT
+        max_turns: int = self_mod.MAX_TURNS_PER_AGENT
+        if hard_cap <= 0 or min_turns <= 0 or max_turns < min_turns:
+            raise ValueError("consilium turn bounds are misconfigured")
 
-        rounds = sys.modules[__name__].CONSILIUM_ROUNDS
-        if rounds <= 0:
-            raise ValueError(f"consilium rounds must be positive, got {rounds}")
+        participants = self._participants()
+        context = _render_context(asset, news_items, quote, rsi, sma)
 
-        bars_list = list(bars)
         turns: list[Turn] = []
-        # agent -> last successful Synthesis from that agent. Verdicts are
-        # built from this map at the end so a later-round response naturally
-        # overrides an earlier one once slice 04 introduces multi-round chats.
-        last_per_agent: dict[str, Synthesis] = {}
-        primary_synthesis: Synthesis | None = None
-
+        per_agent_count: dict[str, int] = {a: 0 for a, _, _ in participants}
         turn_idx = 0
-        for _ in range(rounds):
-            for agent_id, analyst in self._analysts:
-                if turn_idx >= hard_cap:
+
+        keep_going = True
+        while keep_going:
+            round_progress = 0
+            for agent_id, role, client in participants:
+                if (
+                    turn_idx >= hard_cap
+                    or per_agent_count[agent_id] >= max_turns
+                ):
+                    keep_going = False
                     break
-                synth = await analyst.synthesize(
-                    asset=asset,
-                    news_items=news_items,
-                    quote=quote,
-                    bars=bars_list,
-                    rsi=rsi,
-                    sma=sma,
+                reply = await client.chat(
+                    _chat_messages(role, context, turns),
                     cost_tracker=cost_tracker,
                 )
-                if synth is None:
-                    # An analyst that fails closed records no turn — its
-                    # absence is captured in the degraded reason below.
-                    continue
-
-                turns.append(
-                    Turn(
-                        turn_idx=turn_idx,
-                        agent=agent_id,
-                        role="assistant",
-                        content=json.dumps(synth.raw_response, sort_keys=True),
-                        model=synth.model,
-                        tokens_in=None,
-                        tokens_out=None,
-                        cost_usd=synth.cost_usd,
-                        raw_response=synth.raw_response,
+                if reply is not None:
+                    turns.append(
+                        Turn(
+                            turn_idx=turn_idx,
+                            agent=agent_id,
+                            role=role,
+                            content=reply.content,
+                            model=reply.model,
+                            tokens_in=reply.tokens_in,
+                            tokens_out=reply.tokens_out,
+                            cost_usd=reply.cost_usd,
+                            raw_response=reply.raw_response,
+                        )
                     )
-                )
-                last_per_agent[agent_id] = synth
-                # The first non-None analyst result wires asset_synthesis.
-                if primary_synthesis is None:
-                    primary_synthesis = synth
-                turn_idx += 1
-            if turn_idx >= hard_cap:
+                    per_agent_count[agent_id] += 1
+                    turn_idx += 1
+                    round_progress += 1
+
+            # A round where every agent failed to speak makes no progress —
+            # bail rather than spin forever (all adapters down).
+            if round_progress == 0:
                 break
 
-        if primary_synthesis is None:
-            # Every analyst failed closed — nothing to persist.
+            # Early-stop only once everyone has cleared the floor.
+            floor_met = all(c >= min_turns for c in per_agent_count.values())
+            if keep_going and floor_met and await self._coordinator.check_consensus(
+                _chat_messages(self._coordinator_role, context, turns),
+                cost_tracker=cost_tracker,
+            ):
+                keep_going = False
+
+        if not turns:
             return None
 
+        # Structured vote round: each agent votes on the full transcript.
         verdicts: list[Verdict] = []
-        for agent_id, _ in self._analysts:
-            synth = last_per_agent.get(agent_id)
-            if synth is None:
+        vote_cost = Decimal("0")
+        coordinator_vote: VoteReply | None = None
+        for agent_id, role, client in participants:
+            vote = await client.final_vote(
+                _vote_messages(role, context, turns),
+                with_prices=(agent_id == self._coordinator_agent),
+                cost_tracker=cost_tracker,
+            )
+            if vote is None:
                 continue
+            vote_cost += vote.cost_usd
+            if agent_id == self._coordinator_agent:
+                coordinator_vote = vote
             verdicts.append(
                 Verdict(
                     agent=agent_id,
-                    direction=(
-                        synth.direction
-                        if synth.direction in ("BUY", "SELL")
-                        else None
-                    ),
-                    confidence=synth.confidence,
-                    rationale=synth.rationale,
+                    direction=vote.direction,
+                    confidence=vote.confidence,
+                    rationale=vote.rationale,
                     has_veto=False,
                 )
             )
 
-        # Slice 03 has no aggregation rule — runs remain degraded by design
-        # until slice 04 lands a real vote-merging policy. The reason narrows
-        # when only one analyst is configured or one of several failed closed.
-        if len(self._analysts) < 2:
-            degraded_reason = "single_analyst"
-        elif len(verdicts) < len(self._analysts):
-            missing = [
-                agent_id
-                for agent_id, _ in self._analysts
-                if agent_id not in {v.agent for v in verdicts}
-            ]
-            degraded_reason = f"analyst_unavailable:{','.join(missing)}"
-        else:
-            degraded_reason = "scaffold_no_aggregation_rule"
+        decision = aggregate(
+            verdicts,
+            critic_agent=self._critic_agent,
+            veto_threshold=self._veto_threshold,
+        )
 
+        # Stamp the veto flag onto the critic's verdict so the persisted row
+        # records which voice exercised it.
+        if decision.has_veto:
+            verdicts = [
+                Verdict(
+                    agent=v.agent,
+                    direction=v.direction,
+                    confidence=v.confidence,
+                    rationale=v.rationale,
+                    has_veto=(v.agent == self._critic_agent),
+                )
+                for v in verdicts
+            ]
+
+        total_cost = sum((t.cost_usd for t in turns), start=Decimal("0")) + vote_cost
+        degraded, degraded_reason = self._degradation(verdicts)
+        synthesis = self._build_synthesis(
+            asset=asset,
+            quote=quote,
+            decision_direction=decision.direction,
+            decision_confidence=decision.confidence,
+            coordinator_vote=coordinator_vote,
+            verdicts=verdicts,
+            decision_reason=decision.reason,
+            cost_usd=total_cost,
+        )
         return ConsiliumResult(
-            synthesis=primary_synthesis,
+            synthesis=synthesis,
             turns=turns,
             verdicts=verdicts,
-            degraded=True,
+            degraded=degraded,
             degraded_reason=degraded_reason,
         )
+
+    def _degradation(self, verdicts: list[Verdict]) -> tuple[bool, str | None]:
+        expected = {self._coordinator_agent} | {a for a, _, _ in self._analysts}
+        present = {v.agent for v in verdicts}
+        missing = sorted(expected - present)
+        if missing:
+            return True, f"analyst_unavailable:{','.join(missing)}"
+        return False, None
+
+    def _build_synthesis(
+        self,
+        *,
+        asset: str,
+        quote: Quote,
+        decision_direction: str | None,
+        decision_confidence: Decimal | None,
+        coordinator_vote: VoteReply | None,
+        verdicts: list[Verdict],
+        decision_reason: str,
+        cost_usd: Decimal,
+    ) -> Synthesis:
+        direction = decision_direction or "NONE"
+        # Prices only matter on a directional decision; pull them from the
+        # coordinator's vote (the PRD's designated price source).
+        if direction in ("BUY", "SELL") and coordinator_vote is not None:
+            entry = coordinator_vote.entry_price_estimate
+            tp = coordinator_vote.take_profit_price
+            sl = coordinator_vote.stop_loss_price
+            if entry is None or tp is None or sl is None:
+                # No usable price levels — cannot open a position.
+                direction = "NONE"
+                entry = tp = sl = None
+        else:
+            entry = tp = sl = None
+        rationale = (
+            coordinator_vote.rationale if coordinator_vote is not None else None
+        )
+        return Synthesis(
+            asset=asset,
+            direction=direction,
+            confidence=decision_confidence,
+            rationale=rationale,
+            entry_price_estimate=entry,
+            take_profit_price=tp,
+            stop_loss_price=sl,
+            quote_fetched_at=quote.fetched_at,
+            model=_SYNTHESIS_MODEL,
+            raw_response={
+                "decision": decision_reason,
+                "direction": direction,
+                "verdicts": [
+                    {
+                        "agent": v.agent,
+                        "direction": v.direction,
+                        "confidence": (
+                            float(v.confidence) if v.confidence is not None else None
+                        ),
+                        "has_veto": v.has_veto,
+                    }
+                    for v in verdicts
+                ],
+            },
+            latency_ms=0,
+            cost_usd=cost_usd,
+        )
+
+
+def _render_context(
+    asset: str,
+    news_items: list[tuple[str, str, str, Decimal]],
+    quote: Quote,
+    rsi: Decimal | None,
+    sma: Decimal | None,
+) -> str:
+    pack = "\n".join(
+        f"- [{d} {float(c):.2f}] {title}: {snippet or '(no snippet)'}"
+        for title, snippet, d, c in news_items
+    ) or "(no news)"
+    return (
+        f"Asset: {asset}\n"
+        f"Quote: bid={quote.bid} ask={quote.ask}\n"
+        f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
+        f"SMA(20): {sma if sma is not None else 'n/a'}\n"
+        f"Classified news pack:\n{pack}"
+    )
+
+
+def _transcript(turns: list[Turn]) -> str:
+    if not turns:
+        return "(discussion has not started)"
+    return "\n".join(f"{t.agent}: {t.content}" for t in turns)
+
+
+def _chat_messages(
+    role: str, context: str, turns: list[Turn]
+) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": _ROLE_GUIDANCE.get(role, "")},
+        {
+            "role": "user",
+            "content": (
+                f"{context}\n\nDiscussion so far:\n{_transcript(turns)}\n\n"
+                f"Add your next contribution as the {role}."
+            ),
+        },
+    ]
+
+
+def _vote_messages(
+    role: str, context: str, turns: list[Turn]
+) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": _ROLE_GUIDANCE.get(role, "")},
+        {
+            "role": "user",
+            "content": (
+                f"{context}\n\nFull discussion:\n{_transcript(turns)}\n\n"
+                "Give your final structured verdict (direction, confidence,"
+                " rationale)."
+            ),
+        },
+    ]

@@ -40,6 +40,7 @@ from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.concurrency import db_semaphore
 from src.analysis.consilium import (
     DEEPSEEK_AGENT,
+    GEMINI_AGENT,
     GPT_AGENT,
     ConsiliumResult,
     Moderator,
@@ -75,17 +76,23 @@ class AnalysisServiceImpl:
         openai_api_key: str | None,
         openrouter_api_key: str | None,
         analyst_model: str,
+        critic_model: str,
+        veto_threshold: float,
         classifier_assets: tuple[str, ...],
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
         self._openai = OpenAIClient(http, openai_api_key)
-        # Consilium-03 secondary analyst (DeepSeek via OpenRouter). The
-        # mandatory-key check happens at `analysis_service_cm` entry so a
+        # Consilium analyst (DeepSeek) + critic (Gemini), both via OpenRouter.
+        # The mandatory-key check happens at `analysis_service_cm` entry so a
         # misconfigured run fails fast rather than at the first synthesis.
-        self._openrouter = OpenRouterClient(
+        self._analyst = OpenRouterClient(
             http, openrouter_api_key, model=analyst_model
         )
+        self._critic = OpenRouterClient(
+            http, openrouter_api_key, model=critic_model
+        )
+        self._veto_threshold = veto_threshold
         self._threshold = filter_threshold
         # `daily_budget_usd` is retained for the CostTracker hook in slice 4.
         self._budget = daily_budget_usd
@@ -263,10 +270,13 @@ class AnalysisServiceImpl:
             for item in ordered_items
         ]
         moderator = Moderator(
+            coordinator=(GPT_AGENT, "coordinator", self._openai),
             analysts=[
-                (GPT_AGENT, self._openai),
-                (DEEPSEEK_AGENT, self._openrouter),
-            ]
+                (DEEPSEEK_AGENT, "analyst", self._analyst),
+                (GEMINI_AGENT, "critic", self._critic),
+            ],
+            critic_agent=GEMINI_AGENT,
+            veto_threshold=self._veto_threshold,
         )
         try:
             consilium = await moderator.run(

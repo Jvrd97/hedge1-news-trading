@@ -168,6 +168,8 @@ async def analysis_service_cm(
     openai_api_key: str | None,
     openrouter_api_key: str | None,
     analyst_model: str,
+    critic_model: str,
+    veto_threshold: float,
     classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
@@ -193,6 +195,8 @@ async def analysis_service_cm(
         openai_api_key=openai_api_key,
         openrouter_api_key=openrouter_api_key,
         analyst_model=analyst_model,
+        critic_model=critic_model,
+        veto_threshold=veto_threshold,
         classifier_assets=classifier_assets,
     )
 

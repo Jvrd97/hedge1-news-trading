@@ -7,6 +7,7 @@ import {
 } from "@/api/chart";
 import { Badge } from "@/components/ui/badge";
 import { ConsiliumTranscript } from "@/components/ConsiliumTranscript";
+import { ConsiliumVerdicts } from "@/components/ConsiliumVerdicts";
 import { PromptBlock } from "@/components/PromptBlock";
 import {
   Card,
@@ -198,6 +199,7 @@ export function DecisionSidePanel({
     classifications,
     consilium_turns: consiliumTurns,
     consilium_verdicts: consiliumVerdicts,
+    aggregated_decision: aggregatedDecision,
   } = data;
   return (
     <Card>
@@ -232,6 +234,17 @@ export function DecisionSidePanel({
         >
           <ClassificationsList items={classifications} />
         </CollapsibleSection>
+        {consiliumVerdicts.length > 0 ? (
+          <section>
+            <div className="text-xs uppercase tracking-wide text-muted-foreground mb-1">
+              Consilium verdicts
+            </div>
+            <ConsiliumVerdicts
+              verdicts={consiliumVerdicts}
+              aggregated={aggregatedDecision}
+            />
+          </section>
+        ) : null}
         <CollapsibleSection
           title={`Consilium transcript (${consiliumTurns.length})`}
           defaultOpen={false}

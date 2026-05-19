@@ -157,6 +157,8 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
         openai_api_key="unused-test-key",
         openrouter_api_key="unused-test-key",
         analyst_model="deepseek/deepseek-v4-pro",
+        critic_model="google/gemini-pro-latest",
+        veto_threshold=0.8,
         classifier_assets=("US500",),
     )
 

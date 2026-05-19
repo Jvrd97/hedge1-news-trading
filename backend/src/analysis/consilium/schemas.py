@@ -37,6 +37,45 @@ class Turn:
 
 
 @dataclass(frozen=True)
+class ChatReply:
+    """One free-form chat turn returned by an adapter (consilium-04).
+
+    The moderator stamps `turn_idx`/`agent`/`role` when it folds this into a
+    persisted `Turn`; the adapter only owns the model output + telemetry.
+    """
+
+    content: str
+    model: str
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: Decimal
+    raw_response: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class VoteReply:
+    """One agent's structured final verdict (consilium-04).
+
+    `direction is None` encodes a NONE/abstain vote. Price fields are populated
+    only by the coordinator (GPT) — the PRD keeps GPT as the TP/SL source while
+    deferring "who forms prices" to a later slice; analyst/critic votes leave
+    them None.
+    """
+
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    model: str
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: Decimal
+    raw_response: dict[str, Any] | None
+    entry_price_estimate: Decimal | None = None
+    take_profit_price: Decimal | None = None
+    stop_loss_price: Decimal | None = None
+
+
+@dataclass(frozen=True)
 class Verdict:
     """One agent's final verdict for the synthesis under discussion.
 

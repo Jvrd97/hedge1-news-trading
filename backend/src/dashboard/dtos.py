@@ -737,6 +737,44 @@ class ChartConsiliumVerdictDTO(BaseModel):
         )
 
 
+class ChartAggregatedDecisionDTO(BaseModel):
+    """The consilium's final decision derived from the three verdicts.
+
+    `majority_agents` lists the agents whose vote matched the persisted
+    direction (empty on a NONE / veto / scatter outcome). `has_veto` is true
+    when any verdict carries the critic veto. Lets the UI show the trio plus
+    the verdict that carried (or vetoed) the decision (consilium-04).
+    """
+
+    direction: str | None
+    confidence: Decimal | None
+    has_veto: bool
+    majority_agents: list[str]
+
+    @field_serializer("confidence")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def derive(
+        cls,
+        synthesis: ChartSynthesisDTO,
+        verdicts: list[ChartConsiliumVerdictDTO],
+    ) -> ChartAggregatedDecisionDTO:
+        has_veto = any(v.has_veto for v in verdicts)
+        majority = (
+            [v.agent for v in verdicts if v.direction == synthesis.direction]
+            if synthesis.direction is not None
+            else []
+        )
+        return cls(
+            direction=synthesis.direction,
+            confidence=synthesis.confidence,
+            has_veto=has_veto,
+            majority_agents=majority,
+        )
+
+
 class ChartDecisionDTO(BaseModel):
     """Response of GET /api/dashboard/chart/decision/{synthesis_id}.
 
@@ -745,7 +783,8 @@ class ChartDecisionDTO(BaseModel):
     chain the synthesizer saw for this `(run, asset)` — both can be empty
     lists when nothing fed the synthesis (rare; possible on the very first
     tick before classifier output landed). `consilium_turns` and
-    `consilium_verdicts` carry the transcript (consilium-02 scaffold).
+    `consilium_verdicts` carry the transcript (consilium-02 scaffold);
+    `aggregated_decision` is the derived majority/veto summary (consilium-04).
     """
 
     synthesis: ChartSynthesisDTO
@@ -754,6 +793,7 @@ class ChartDecisionDTO(BaseModel):
     classifications: list[ChartChainClassificationDTO] = []
     consilium_turns: list[ChartConsiliumTurnDTO] = []
     consilium_verdicts: list[ChartConsiliumVerdictDTO] = []
+    aggregated_decision: ChartAggregatedDecisionDTO | None = None
 
 
 class RunSynthesisDTO(BaseModel):

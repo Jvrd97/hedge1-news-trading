@@ -15,19 +15,24 @@ import json
 import logging
 import time
 from decimal import Decimal
+from typing import Any
 
 import httpx
 
 from src.analysis.adapters.openai import (
     _SYNTHESIZER_JSON_SCHEMA,
     _SYNTHESIZER_SYSTEM_PROMPT,
+    _VOTE_JSON_SCHEMA,
+    _VOTE_WITH_PRICES_JSON_SCHEMA,
     _format_news_pack,
     _format_ohlc,
     _format_weighted_vote,
     _post_with_429_retry,
     _prompt_messages,
+    _vote_from_parsed,
 )
 from src.analysis.concurrency import openai_semaphore
+from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
 from src.analysis.schemas import Synthesis
@@ -208,6 +213,114 @@ class OpenRouterClient:
             latency_ms=latency_ms,
             cost_usd=cost_usd,
             prompt_text=messages,
+        )
+
+    async def _call(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        response_format: dict[str, object] | None,
+        cost_tracker: CostTracker | None,
+    ) -> tuple[dict[str, Any], int, int, Decimal] | None:
+        """Shared OpenRouter chat-completions call. Returns
+        `(data, prompt_tokens, completion_tokens, cost_usd)` or None on error.
+        """
+        if self._api_key is None:
+            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://hedge1.local",
+            "X-Title": "hedge1 consilium",
+        }
+        payload: dict[str, object] = {"model": self._model, "messages": messages}
+        if response_format is not None:
+            payload["response_format"] = response_format
+        try:
+            async with openai_semaphore():
+                if cost_tracker is not None:
+                    await cost_tracker.check_and_reserve()
+                resp = await _post_with_429_retry(
+                    self._http,
+                    _OPENROUTER_CHAT_URL,
+                    headers=headers,
+                    json=payload,
+                    timeout=60.0,
+                )
+            resp.raise_for_status()
+            data = resp.json()
+        except LLMBudgetExceededError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "openrouter call failed model=%s -- fail-closed: %s",
+                self._model,
+                exc,
+            )
+            return None
+        usage: dict[str, object] = data.get("usage", {}) or {}
+        prompt_tokens = _safe_int(usage.get("prompt_tokens"))
+        completion_tokens = _safe_int(usage.get("completion_tokens"))
+        cost_usd = _extract_cost_usd(usage, prompt_tokens, completion_tokens)
+        if cost_tracker is not None:
+            await cost_tracker.record(cost_usd)
+        return data, prompt_tokens, completion_tokens, cost_usd
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        cost_tracker: CostTracker | None = None,
+    ) -> ChatReply | None:
+        """Free-form consilium chat turn (consilium-04). None on API error."""
+        result = await self._call(
+            messages, response_format=None, cost_tracker=cost_tracker
+        )
+        if result is None:
+            return None
+        data, prompt_tokens, completion_tokens, cost_usd = result
+        content = data["choices"][0]["message"]["content"]
+        return ChatReply(
+            content=content if isinstance(content, str) else "",
+            model=self._model,
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            cost_usd=cost_usd,
+            raw_response=data,
+        )
+
+    async def final_vote(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        with_prices: bool = False,
+        cost_tracker: CostTracker | None = None,
+    ) -> VoteReply | None:
+        """Structured final verdict. Analyst/critic never emit prices, so
+        `with_prices` defaults False; the param exists only to keep a uniform
+        signature with OpenAIClient.final_vote. None on API error."""
+        schema = (
+            _VOTE_WITH_PRICES_JSON_SCHEMA if with_prices else _VOTE_JSON_SCHEMA
+        )
+        result = await self._call(
+            messages,
+            response_format={"type": "json_schema", "json_schema": schema},
+            cost_tracker=cost_tracker,
+        )
+        if result is None:
+            return None
+        data, prompt_tokens, completion_tokens, cost_usd = result
+        try:
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
+        return _vote_from_parsed(
+            parsed,
+            model=self._model,
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            cost_usd=cost_usd,
+            raw_response=data,
         )
 
 

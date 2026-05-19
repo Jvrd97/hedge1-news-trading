@@ -14,10 +14,12 @@ import logging
 import time
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 import httpx
 
 from src.analysis.concurrency import openai_semaphore
+from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
 from src.analysis.schemas import Classification, Synthesis
@@ -194,6 +196,64 @@ _SYNTHESIZER_JSON_SCHEMA: dict[str, object] = {
 }
 
 
+# ── consilium-04 structured schemas ───────────────────────────────────────────
+
+# Final structured vote, analyst/critic flavour (no prices).
+_VOTE_JSON_SCHEMA: dict[str, object] = {
+    "name": "consilium_vote",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
+            "confidence": {"type": "number"},
+            "rationale": {"type": "string"},
+        },
+        "required": ["direction", "confidence", "rationale"],
+    },
+}
+
+# Coordinator vote — GPT also emits absolute prices (PRD: GPT stays the TP/SL
+# source). Reuses the synthesizer field names so persistence is unchanged.
+_VOTE_WITH_PRICES_JSON_SCHEMA: dict[str, object] = {
+    "name": "consilium_vote_with_prices",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
+            "confidence": {"type": "number"},
+            "rationale": {"type": "string"},
+            "entry_price_estimate": {"type": "number"},
+            "take_profit_price": {"type": "number"},
+            "stop_loss_price": {"type": "number"},
+        },
+        "required": [
+            "direction",
+            "confidence",
+            "rationale",
+            "entry_price_estimate",
+            "take_profit_price",
+            "stop_loss_price",
+        ],
+    },
+}
+
+# Coordinator early-stop probe.
+_CONSENSUS_JSON_SCHEMA: dict[str, object] = {
+    "name": "consensus_check",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"early_stop": {"type": "boolean"}},
+        "required": ["early_stop"],
+    },
+}
+
+
 def _format_news_pack(
     items: list[tuple[str, str, str, Decimal]],
 ) -> str:
@@ -267,6 +327,97 @@ class OpenAIFilterResult:
 
 _RATE_LIMIT_RETRIES = 3
 _RATE_LIMIT_BACKOFF_S = (1.0, 3.0, 8.0)
+
+
+async def _openai_call(
+    http: httpx.AsyncClient,
+    api_key: str,
+    *,
+    model: str,
+    messages: list[dict[str, str]],
+    response_format: dict[str, object] | None,
+    cost_tracker: CostTracker | None,
+    timeout: float = 60.0,  # noqa: ASYNC109 - httpx per-request timeout
+) -> tuple[dict[str, Any], int, int, Decimal] | None:
+    """Shared chat-completions call for the consilium methods (gpt-5.5 tariff).
+
+    Returns `(data, prompt_tokens, completion_tokens, cost_usd)` or None on any
+    API error (fail-closed). Honours the ADR-0015 budget guard inside the
+    semaphore exactly like classify/synthesize do.
+    """
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, object] = {"model": model, "messages": messages}
+    if response_format is not None:
+        payload["response_format"] = response_format
+    try:
+        async with openai_semaphore():
+            if cost_tracker is not None:
+                await cost_tracker.check_and_reserve()
+            resp = await _post_with_429_retry(
+                http, _CHAT_URL, headers=headers, json=payload, timeout=timeout
+            )
+        resp.raise_for_status()
+        data = resp.json()
+    except LLMBudgetExceededError:
+        raise
+    except Exception as exc:
+        logger.warning("openai consilium call failed — fail-closed: %s", exc)
+        return None
+    usage: dict[str, int] = data.get("usage", {})
+    prompt_tokens = int(usage.get("prompt_tokens", 0))
+    completion_tokens = int(usage.get("completion_tokens", 0))
+    cost_usd = (
+        Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_GPT55
+        + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_GPT55
+    )
+    if cost_tracker is not None:
+        await cost_tracker.record(cost_usd)
+    return data, prompt_tokens, completion_tokens, cost_usd
+
+
+def _vote_from_parsed(
+    parsed: dict[str, Any],
+    *,
+    model: str,
+    tokens_in: int,
+    tokens_out: int,
+    cost_usd: Decimal,
+    raw_response: dict[str, Any],
+) -> VoteReply:
+    """Build a VoteReply from a parsed structured-vote payload. A BUY/SELL
+    with missing prices collapses to NONE so the aggregator never sees a
+    half-formed directional vote."""
+    raw_direction = parsed.get("direction")
+    direction: str | None = (
+        raw_direction if raw_direction in ("BUY", "SELL") else None
+    )
+
+    def _opt_decimal(value: object) -> Decimal | None:
+        return Decimal(str(value)) if isinstance(value, (int, float)) else None
+
+    confidence = _opt_decimal(parsed.get("confidence"))
+    rationale = parsed.get("rationale")
+    if not isinstance(rationale, str):
+        rationale = None
+    entry = _opt_decimal(parsed.get("entry_price_estimate"))
+    tp = _opt_decimal(parsed.get("take_profit_price"))
+    sl = _opt_decimal(parsed.get("stop_loss_price"))
+    return VoteReply(
+        direction=direction,
+        confidence=confidence,
+        rationale=rationale,
+        model=model,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        cost_usd=cost_usd,
+        raw_response=raw_response,
+        entry_price_estimate=entry,
+        take_profit_price=tp,
+        stop_loss_price=sl,
+    )
 
 
 def _prompt_messages(
@@ -556,6 +707,106 @@ class OpenAIClient:
             latency_ms=latency_ms,
             cost_usd=cost_usd,
             prompt_text=messages,
+        )
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        cost_tracker: CostTracker | None = None,
+    ) -> ChatReply | None:
+        """Free-form consilium chat turn (consilium-04). Returns None on any
+        API error (fail-closed) so the moderator can degrade gracefully."""
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
+        result = await _openai_call(
+            self._http,
+            self._api_key,
+            model=_SYNTHESIZER_MODEL,
+            messages=messages,
+            response_format=None,
+            cost_tracker=cost_tracker,
+        )
+        if result is None:
+            return None
+        data, prompt_tokens, completion_tokens, cost_usd = result
+        content = data["choices"][0]["message"]["content"]
+        return ChatReply(
+            content=content if isinstance(content, str) else "",
+            model=_SYNTHESIZER_MODEL,
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            cost_usd=cost_usd,
+            raw_response=data,
+        )
+
+    async def check_consensus(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        cost_tracker: CostTracker | None = None,
+    ) -> bool:
+        """Coordinator early-stop probe: True when GPT judges the discussion
+        has converged. Fail-closed to False (keep talking) on any error."""
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
+        result = await _openai_call(
+            self._http,
+            self._api_key,
+            model=_SYNTHESIZER_MODEL,
+            messages=messages,
+            response_format={
+                "type": "json_schema",
+                "json_schema": _CONSENSUS_JSON_SCHEMA,
+            },
+            cost_tracker=cost_tracker,
+        )
+        if result is None:
+            return False
+        data, _pt, _ct, _cost = result
+        try:
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return False
+        return bool(parsed.get("early_stop", False))
+
+    async def final_vote(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        with_prices: bool,
+        cost_tracker: CostTracker | None = None,
+    ) -> VoteReply | None:
+        """Structured final verdict. `with_prices` makes GPT (coordinator)
+        also emit absolute entry/TP/SL — the PRD keeps GPT as the price source.
+        Returns None on API error."""
+        if self._api_key is None:
+            raise RuntimeError("OpenAI API key is not configured")
+        schema = (
+            _VOTE_WITH_PRICES_JSON_SCHEMA if with_prices else _VOTE_JSON_SCHEMA
+        )
+        result = await _openai_call(
+            self._http,
+            self._api_key,
+            model=_SYNTHESIZER_MODEL,
+            messages=messages,
+            response_format={"type": "json_schema", "json_schema": schema},
+            cost_tracker=cost_tracker,
+        )
+        if result is None:
+            return None
+        data, prompt_tokens, completion_tokens, cost_usd = result
+        try:
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
+        return _vote_from_parsed(
+            parsed,
+            model=_SYNTHESIZER_MODEL,
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            cost_usd=cost_usd,
+            raw_response=data,
         )
 
     async def classify_relevance(
