@@ -7,6 +7,7 @@ import {
   type RunSummary,
   type RunSynthesis,
 } from "@/api/runs";
+import { DecisionSidePanel } from "@/components/DecisionSidePanel";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -24,7 +25,15 @@ function buildChartHref(syn: RunSynthesis): string {
   return `#/chart/${encodeURIComponent(syn.asset)}?${params.toString()}`;
 }
 
-function SynthesesList({ runId }: { runId: number }) {
+function SynthesesList({
+  runId,
+  selectedSynthesisId,
+  onSelect,
+}: {
+  runId: number;
+  selectedSynthesisId: number | null;
+  onSelect: (synthesisId: number) => void;
+}) {
   const { data, isLoading, isError, error } = useRunSynthesesQuery(runId);
   if (isLoading) {
     return <p className="text-xs text-muted-foreground">Loading syntheses…</p>;
@@ -45,29 +54,52 @@ function SynthesesList({ runId }: { runId: number }) {
   }
   return (
     <ul className="space-y-1">
-      {data.map((syn) => (
-        <li
-          key={syn.synthesis_id}
-          className="flex items-center gap-2 text-xs font-mono px-2 py-1 rounded border border-border bg-card"
-        >
-          <span className="text-muted-foreground">#{syn.synthesis_id}</span>
-          <span className="font-medium">{syn.asset}</span>
-          <Badge variant={syn.direction === null ? "secondary" : "success"}>
-            {syn.direction ?? "NONE"}
-          </Badge>
-          <span className="text-muted-foreground">
-            {syn.confidence === null ? "—" : Number(syn.confidence).toFixed(2)}
-          </span>
-          <a
-            href={buildChartHref(syn)}
-            title="Open chart"
-            aria-label={`Open chart for ${syn.asset}`}
-            className="ml-auto inline-flex items-center justify-center px-2 py-0.5 rounded text-sm hover:bg-accent"
-          >
-            📈
-          </a>
-        </li>
-      ))}
+      {data.map((syn) => {
+        const active = syn.synthesis_id === selectedSynthesisId;
+        return (
+          <li key={syn.synthesis_id}>
+            <div
+              role="button"
+              tabIndex={0}
+              aria-pressed={active}
+              aria-label={`Inspect consilium for synthesis ${syn.synthesis_id} (${syn.asset})`}
+              onClick={() => onSelect(syn.synthesis_id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelect(syn.synthesis_id);
+                }
+              }}
+              className={[
+                "flex items-center gap-2 text-xs font-mono px-2 py-1 rounded border cursor-pointer transition-colors",
+                active
+                  ? "border-emerald-700 bg-emerald-950/30"
+                  : "border-border bg-card hover:bg-accent",
+              ].join(" ")}
+            >
+              <span className="text-muted-foreground">#{syn.synthesis_id}</span>
+              <span className="font-medium">{syn.asset}</span>
+              <Badge variant={syn.direction === null ? "secondary" : "success"}>
+                {syn.direction ?? "NONE"}
+              </Badge>
+              <span className="text-muted-foreground">
+                {syn.confidence === null
+                  ? "—"
+                  : Number(syn.confidence).toFixed(2)}
+              </span>
+              <a
+                href={buildChartHref(syn)}
+                title="Open chart"
+                aria-label={`Open chart for ${syn.asset}`}
+                onClick={(e) => e.stopPropagation()}
+                className="ml-auto inline-flex items-center justify-center px-2 py-0.5 rounded text-sm hover:bg-accent"
+              >
+                📈
+              </a>
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -156,7 +188,15 @@ function RunRow({
   );
 }
 
-function RunDetailPanel({ runId }: { runId: number | null }) {
+function RunDetailPanel({
+  runId,
+  selectedSynthesisId,
+  onSelectSynthesis,
+}: {
+  runId: number | null;
+  selectedSynthesisId: number | null;
+  onSelectSynthesis: (synthesisId: number) => void;
+}) {
   const { data, isLoading, isError, error } = useRunDetailQuery(runId);
   if (runId === null) {
     return (
@@ -254,9 +294,13 @@ function RunDetailPanel({ runId }: { runId: number | null }) {
 
         <div>
           <div className="text-[10px] uppercase text-muted-foreground tracking-wide mb-1">
-            Syntheses
+            Syntheses · click to inspect the AI consilium
           </div>
-          <SynthesesList runId={data.id} />
+          <SynthesesList
+            runId={data.id}
+            selectedSynthesisId={selectedSynthesisId}
+            onSelect={onSelectSynthesis}
+          />
         </div>
 
         <div>
@@ -286,10 +330,20 @@ function RunDetailPanel({ runId }: { runId: number | null }) {
 export function RunsPage() {
   const { data, isLoading, isError, error } = useRunsListQuery(50, 0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedSynthesisId, setSelectedSynthesisId] = useState<number | null>(
+    null,
+  );
   const runs = data ?? [];
 
+  const selectRun = (id: number) => {
+    setSelectedId(id);
+    // Reset the consilium drill-down so we never show a synthesis from a
+    // previously-selected run.
+    setSelectedSynthesisId(null);
+  };
+
   return (
-    <div className="px-6 py-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+    <div className="px-6 py-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1.3fr)]">
       <Card>
         <CardHeader>
           <CardTitle>Orchestrator runs</CardTitle>
@@ -315,12 +369,25 @@ export function RunsPage() {
               key={run.id}
               run={run}
               selected={run.id === selectedId}
-              onClick={() => setSelectedId(run.id)}
+              onClick={() => selectRun(run.id)}
             />
           ))}
         </CardContent>
       </Card>
-      <RunDetailPanel runId={selectedId} />
+      <RunDetailPanel
+        runId={selectedId}
+        selectedSynthesisId={selectedSynthesisId}
+        onSelectSynthesis={setSelectedSynthesisId}
+      />
+      {/* Consilium chat / verdicts / prompts for the picked synthesis. On lg
+          it wraps full-width beneath the two columns; on xl it gets its own
+          third column. */}
+      <div className="lg:col-span-2 xl:col-span-1">
+        <DecisionSidePanel
+          synthesisId={selectedSynthesisId}
+          emptyHint="Pick a synthesis above to see the AI consilium chat — every model's turns, prompts, inputs, and final verdicts."
+        />
+      </div>
     </div>
   );
 }

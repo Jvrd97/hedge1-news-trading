@@ -29,6 +29,9 @@ interface DecisionSidePanelProps {
   /** Optional slippage info for the currently selected marker — when
    * present, the side panel shows estimate vs fill + numeric delta. */
   slippage?: SlippageContext | null;
+  /** Copy shown in the empty state. Defaults to the chart-marker phrasing;
+   * the runs view overrides it to reference synthesis rows. */
+  emptyHint?: string;
 }
 
 function CollapsibleSection({
@@ -151,6 +154,7 @@ function formatUtc(iso: string): string {
 export function DecisionSidePanel({
   synthesisId,
   slippage,
+  emptyHint,
 }: DecisionSidePanelProps) {
   const { data, isLoading, isError, error } = useChartDecisionQuery(synthesisId);
 
@@ -160,8 +164,8 @@ export function DecisionSidePanel({
         <CardHeader>
           <CardTitle className="text-base">Decision detail</CardTitle>
           <CardDescription>
-            Click an entry or exit marker to inspect the LLM&apos;s reasoning
-            and the resulting trade outcome.
+            {emptyHint ??
+              "Click an entry or exit marker to inspect the LLM's reasoning and the resulting trade outcome."}
           </CardDescription>
         </CardHeader>
       </Card>
