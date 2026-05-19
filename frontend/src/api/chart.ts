@@ -85,6 +85,28 @@ export interface ChartSynthesis {
   stop_loss_pct: string | null;
   entry_price_estimate: string | null;
   reasoning: string | null;
+  degraded: boolean;
+  degraded_reason: string | null;
+}
+
+export interface ChartConsiliumTurn {
+  turn_idx: number;
+  agent: string;
+  role: string;
+  content: string;
+  model: string;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: string;
+  created_at: string;
+}
+
+export interface ChartConsiliumVerdict {
+  agent: string;
+  direction: string | null;
+  confidence: string | null;
+  rationale: string | null;
+  has_veto: boolean;
 }
 
 export interface ChartTradeOutcome {
@@ -104,6 +126,8 @@ export interface ChartDecision {
   trade: ChartTradeOutcome | null;
   news: ChartChainNews[];
   classifications: ChartChainClassification[];
+  consilium_turns: ChartConsiliumTurn[];
+  consilium_verdicts: ChartConsiliumVerdict[];
 }
 
 export function useChartCandlesQuery(

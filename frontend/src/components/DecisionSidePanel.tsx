@@ -6,6 +6,7 @@ import {
   type ChartChainNews,
 } from "@/api/chart";
 import { Badge } from "@/components/ui/badge";
+import { ConsiliumTranscript } from "@/components/ConsiliumTranscript";
 import {
   Card,
   CardContent,
@@ -186,7 +187,14 @@ export function DecisionSidePanel({
     );
   }
 
-  const { synthesis, trade, news, classifications } = data;
+  const {
+    synthesis,
+    trade,
+    news,
+    classifications,
+    consilium_turns: consiliumTurns,
+    consilium_verdicts: consiliumVerdicts,
+  } = data;
   return (
     <Card>
       <CardHeader>
@@ -201,6 +209,14 @@ export function DecisionSidePanel({
         <CardDescription className="font-mono text-xs">
           {synthesis.asset} · {synthesis.model} · {formatUtc(synthesis.created_at)}
         </CardDescription>
+        {synthesis.degraded ? (
+          <Badge variant="secondary" className="self-start mt-1">
+            degraded
+            {synthesis.degraded_reason
+              ? ` · ${synthesis.degraded_reason}`
+              : ""}
+          </Badge>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
         <CollapsibleSection title={`News (${news.length})`} defaultOpen={false}>
@@ -211,6 +227,15 @@ export function DecisionSidePanel({
           defaultOpen={false}
         >
           <ClassificationsList items={classifications} />
+        </CollapsibleSection>
+        <CollapsibleSection
+          title={`Consilium transcript (${consiliumTurns.length})`}
+          defaultOpen={false}
+        >
+          <ConsiliumTranscript
+            turns={consiliumTurns}
+            verdicts={consiliumVerdicts}
+          />
         </CollapsibleSection>
         <section>
           <div className="text-xs uppercase tracking-wide text-muted-foreground mb-1">

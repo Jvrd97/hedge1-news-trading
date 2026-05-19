@@ -15,6 +15,7 @@ from src.analysis.api import (
     Period,
     analysis_stats_for_run,
     entry_price_estimates_by_signal_ids,
+    fetch_consilium_by_synthesis,
     get_synthesis_by_id,
     list_analyzed_news_ids,
     list_calls_by_period,
@@ -34,6 +35,8 @@ from src.dashboard.dtos import (
     ChartCandlesDTO,
     ChartChainClassificationDTO,
     ChartChainNewsDTO,
+    ChartConsiliumTurnDTO,
+    ChartConsiliumVerdictDTO,
     ChartDecisionDTO,
     ChartMarkerDTO,
     ChartMarkersDTO,
@@ -574,12 +577,17 @@ async def get_chart_decision(
     )
     news_ids = sorted({c.news_id for c in classifications})
     news_rows = await list_news_by_ids(session, news_ids)
+    turns, verdicts = await fetch_consilium_by_synthesis(session, synthesis_id)
     return ChartDecisionDTO(
         synthesis=ChartSynthesisDTO.from_detail(detail),
         trade=trade_dto,
         news=[ChartChainNewsDTO.from_row(n) for n in news_rows],
         classifications=[
             ChartChainClassificationDTO.from_row(c) for c in classifications
+        ],
+        consilium_turns=[ChartConsiliumTurnDTO.from_row(t) for t in turns],
+        consilium_verdicts=[
+            ChartConsiliumVerdictDTO.from_row(v) for v in verdicts
         ],
     )
 

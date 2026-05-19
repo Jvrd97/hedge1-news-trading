@@ -11,7 +11,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.analysis.models import AssetSynthesis, LLMCall, NewsClassification, Signal
+from src.analysis.models import (
+    AssetSynthesis,
+    ConsiliumTurn,
+    ConsiliumVerdict,
+    LLMCall,
+    NewsClassification,
+    Signal,
+)
 from src.analysis.schemas import (
     Classification,
     Direction,
@@ -168,6 +175,7 @@ async def record_llm_call(
     qwen_confidence: Decimal | None = None,
     raw_response: dict[str, Any] | None = None,
     run_id: int | None = None,
+    synthesis_id: int | None = None,
 ) -> None:
     session.add(
         LLMCall(
@@ -180,6 +188,7 @@ async def record_llm_call(
             qwen_confidence=qwen_confidence,
             raw_response=raw_response,
             run_id=run_id,
+            synthesis_id=synthesis_id,
             created_at=datetime.now(UTC),
         )
     )
@@ -259,12 +268,14 @@ async def persist_synthesis(
     tick_id: int,
     synthesis: Synthesis,
     primary_news_id: int,
-) -> int | None:
+    degraded: bool = False,
+    degraded_reason: str | None = None,
+) -> tuple[int, int | None]:
     """Write an asset_synthesis row and (when direction != NONE) a signals row.
 
-    Returns the inserted signal_id, or None when direction is NONE. Caller is
-    responsible for committing (so a failure on one asset cleanly rolls back
-    via the orchestrator's per-asset try/except).
+    Returns `(synthesis_id, signal_id)`; `signal_id` is None when direction is
+    NONE. Caller is responsible for committing — both rows are flushed so
+    downstream consilium writes can reference `synthesis_id` (consilium-02).
 
     `primary_news_id` is the news_id stamped on the signal row — synthesized
     signals aggregate multiple news items, so we pick the highest-confidence
@@ -294,22 +305,148 @@ async def persist_synthesis(
         await session.flush()
         signal_id = signal_row.id
 
+    synth_row = AssetSynthesis(
+        tick_id=tick_id,
+        asset=synthesis.asset,
+        signal_id=signal_id,
+        direction=synthesis.direction if synthesis.direction != "NONE" else None,
+        confidence=synthesis.confidence,
+        rationale=synthesis.rationale,
+        model=synthesis.model,
+        raw_response=synthesis.raw_response,
+        latency_ms=synthesis.latency_ms,
+        cost_usd=synthesis.cost_usd,
+        degraded=degraded,
+        degraded_reason=degraded_reason,
+        created_at=datetime.now(UTC),
+    )
+    session.add(synth_row)
+    await session.flush()
+    return synth_row.id, signal_id
+
+
+async def write_consilium_turn(
+    session: AsyncSession,
+    *,
+    synthesis_id: int,
+    turn_idx: int,
+    agent: str,
+    role: str,
+    content: str,
+    model: str,
+    tokens_in: int | None,
+    tokens_out: int | None,
+    cost_usd: Decimal,
+    raw_response: dict[str, Any] | None,
+) -> None:
+    """Append one consilium_turns row. Does NOT commit."""
     session.add(
-        AssetSynthesis(
-            tick_id=tick_id,
-            asset=synthesis.asset,
-            signal_id=signal_id,
-            direction=synthesis.direction if synthesis.direction != "NONE" else None,
-            confidence=synthesis.confidence,
-            rationale=synthesis.rationale,
-            model=synthesis.model,
-            raw_response=synthesis.raw_response,
-            latency_ms=synthesis.latency_ms,
-            cost_usd=synthesis.cost_usd,
+        ConsiliumTurn(
+            synthesis_id=synthesis_id,
+            turn_idx=turn_idx,
+            agent=agent,
+            role=role,
+            content=content,
+            model=model,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost_usd,
+            raw_response=raw_response,
             created_at=datetime.now(UTC),
         )
     )
-    return signal_id
+
+
+async def write_consilium_verdict(
+    session: AsyncSession,
+    *,
+    synthesis_id: int,
+    agent: str,
+    direction: str | None,
+    confidence: Decimal | None,
+    rationale: str | None,
+    has_veto: bool,
+) -> None:
+    """Append one consilium_verdicts row (PK = synthesis_id+agent). No commit."""
+    session.add(
+        ConsiliumVerdict(
+            synthesis_id=synthesis_id,
+            agent=agent,
+            direction=direction,
+            confidence=confidence,
+            rationale=rationale,
+            has_veto=has_veto,
+        )
+    )
+
+
+@dataclass(frozen=True)
+class ConsiliumTurnRow:
+    """A persisted consilium_turns row, handed across module boundaries."""
+
+    turn_idx: int
+    agent: str
+    role: str
+    content: str
+    model: str
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: Decimal
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class ConsiliumVerdictRow:
+    """A persisted consilium_verdicts row."""
+
+    agent: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    has_veto: bool
+
+
+async def fetch_consilium_by_synthesis(
+    session: AsyncSession, synthesis_id: int
+) -> tuple[list[ConsiliumTurnRow], list[ConsiliumVerdictRow]]:
+    """Read every turn (ordered by turn_idx) and verdict for one synthesis."""
+    turn_stmt = (
+        select(ConsiliumTurn)
+        .where(ConsiliumTurn.synthesis_id == synthesis_id)
+        .order_by(ConsiliumTurn.turn_idx.asc())
+    )
+    turn_rows = (await session.execute(turn_stmt)).scalars().all()
+    turns = [
+        ConsiliumTurnRow(
+            turn_idx=r.turn_idx,
+            agent=r.agent,
+            role=r.role,
+            content=r.content,
+            model=r.model,
+            tokens_in=r.tokens_in,
+            tokens_out=r.tokens_out,
+            cost_usd=r.cost_usd,
+            created_at=r.created_at,
+        )
+        for r in turn_rows
+    ]
+    verdict_stmt = (
+        select(ConsiliumVerdict)
+        .where(ConsiliumVerdict.synthesis_id == synthesis_id)
+        .order_by(ConsiliumVerdict.agent.asc())
+    )
+    verdict_rows = (await session.execute(verdict_stmt)).scalars().all()
+    verdicts = [
+        ConsiliumVerdictRow(
+            agent=r.agent,
+            direction=r.direction,
+            confidence=r.confidence,
+            rationale=r.rationale,
+            has_veto=r.has_veto,
+        )
+        for r in verdict_rows
+    ]
+    return turns, verdicts
 
 
 async def has_classification(session: AsyncSession, news_id: int) -> bool:
@@ -631,6 +768,8 @@ class SynthesisDetail:
     signal_stop_loss_pct: Decimal | None
     signal_entry_price_estimate: Decimal | None
     signal_reasoning: str | None
+    degraded: bool = False
+    degraded_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -702,6 +841,8 @@ async def get_synthesis_detail(session: AsyncSession, synthesis_id: int) -> Synt
         signal_stop_loss_pct=sig.stop_loss_pct if sig else None,
         signal_entry_price_estimate=sig.entry_price_estimate if sig else None,
         signal_reasoning=sig.reasoning if sig else None,
+        degraded=syn.degraded,
+        degraded_reason=syn.degraded_reason,
     )
 
 

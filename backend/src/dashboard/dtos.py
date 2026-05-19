@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from src.analysis.api import (
     ChainClassification,
+    ConsiliumTurnRow,
+    ConsiliumVerdictRow,
     LLMCallWithNews,
     PeriodStats,
     RejectedSynthesisRow,
@@ -540,6 +542,8 @@ class ChartSynthesisDTO(BaseModel):
     stop_loss_pct: Decimal | None
     entry_price_estimate: Decimal | None
     reasoning: str | None
+    degraded: bool = False
+    degraded_reason: str | None = None
 
     @field_serializer(
         "confidence",
@@ -570,6 +574,8 @@ class ChartSynthesisDTO(BaseModel):
             stop_loss_pct=detail.signal_stop_loss_pct,
             entry_price_estimate=detail.signal_entry_price_estimate,
             reasoning=detail.signal_reasoning,
+            degraded=detail.degraded,
+            degraded_reason=detail.degraded_reason,
         )
 
 
@@ -669,6 +675,62 @@ class ChartChainClassificationDTO(BaseModel):
         )
 
 
+class ChartConsiliumTurnDTO(BaseModel):
+    """One consilium_turns row exposed to the side panel transcript view."""
+
+    turn_idx: int
+    agent: str
+    role: str
+    content: str
+    model: str
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: Decimal
+    created_at: datetime
+
+    @field_serializer("cost_usd")
+    def _cost_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+    @classmethod
+    def from_row(cls, row: ConsiliumTurnRow) -> ChartConsiliumTurnDTO:
+        return cls(
+            turn_idx=row.turn_idx,
+            agent=row.agent,
+            role=row.role,
+            content=row.content,
+            model=row.model,
+            tokens_in=row.tokens_in,
+            tokens_out=row.tokens_out,
+            cost_usd=row.cost_usd,
+            created_at=row.created_at,
+        )
+
+
+class ChartConsiliumVerdictDTO(BaseModel):
+    """One consilium_verdicts row exposed to the side panel verdicts view."""
+
+    agent: str
+    direction: str | None
+    confidence: Decimal | None
+    rationale: str | None
+    has_veto: bool
+
+    @field_serializer("confidence")
+    def _confidence_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)
+
+    @classmethod
+    def from_row(cls, row: ConsiliumVerdictRow) -> ChartConsiliumVerdictDTO:
+        return cls(
+            agent=row.agent,
+            direction=row.direction,
+            confidence=row.confidence,
+            rationale=row.rationale,
+            has_veto=row.has_veto,
+        )
+
+
 class ChartDecisionDTO(BaseModel):
     """Response of GET /api/dashboard/chart/decision/{synthesis_id}.
 
@@ -676,13 +738,16 @@ class ChartDecisionDTO(BaseModel):
     or the signal never reached execution. `news` + `classifications` are the
     chain the synthesizer saw for this `(run, asset)` — both can be empty
     lists when nothing fed the synthesis (rare; possible on the very first
-    tick before classifier output landed).
+    tick before classifier output landed). `consilium_turns` and
+    `consilium_verdicts` carry the transcript (consilium-02 scaffold).
     """
 
     synthesis: ChartSynthesisDTO
     trade: ChartTradeOutcomeDTO | None
     news: list[ChartChainNewsDTO] = []
     classifications: list[ChartChainClassificationDTO] = []
+    consilium_turns: list[ChartConsiliumTurnDTO] = []
+    consilium_verdicts: list[ChartConsiliumVerdictDTO] = []
 
 
 class RunSynthesisDTO(BaseModel):

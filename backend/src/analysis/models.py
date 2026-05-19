@@ -42,6 +42,11 @@ class LLMCall(Base):
     )
     qwen_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     raw_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Set when this call was emitted as part of a consilium turn-loop —
+    # links one LLM exchange to the AssetSynthesis it contributed to.
+    synthesis_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("asset_synthesis.id"), nullable=True
+    )
 
 
 class Signal(Base):
@@ -104,6 +109,67 @@ class AssetSynthesis(Base):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    # Consilium scaffold (consilium-02): true when the verdict came from a
+    # degraded multi-agent loop (e.g. single-agent fallback).
+    degraded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    degraded_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ConsiliumTurn(Base):
+    """One LLM exchange inside a consilium turn-loop.
+
+    Each turn is also recorded in `llm_calls` with `synthesis_id` set to the
+    same `AssetSynthesis.id`; the two rows are written in the same transaction
+    so a failed turn never leaves a half-written telemetry trail.
+    """
+
+    __tablename__ = "consilium_turns"
+    __table_args__ = (
+        UniqueConstraint(
+            "synthesis_id", "turn_idx", name="uq_consilium_turns_synthesis_turn"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    synthesis_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_synthesis.id"), nullable=False
+    )
+    turn_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+    agent: Mapped[str] = mapped_column(String(32), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    raw_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class ConsiliumVerdict(Base):
+    """One agent's final verdict for a consilium synthesis.
+
+    PRIMARY KEY (synthesis_id, agent) so a single agent cannot vote twice for
+    the same synthesis. `has_veto` lets a future aggregation rule (slice 04)
+    short-circuit on a single negative voice without changing this schema.
+    """
+
+    __tablename__ = "consilium_verdicts"
+
+    synthesis_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("asset_synthesis.id"), primary_key=True
+    )
+    agent: Mapped[str] = mapped_column(String(32), primary_key=True)
+    direction: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_veto: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
     )
 
 

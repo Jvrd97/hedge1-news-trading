@@ -28,6 +28,8 @@ from src.analysis.exceptions import (
 )
 from src.analysis.repo import (
     ChainClassification,
+    ConsiliumTurnRow,
+    ConsiliumVerdictRow,
     LLMCallWithNews,
     PeriodStats,
     RejectedSynthesisRow,
@@ -36,6 +38,7 @@ from src.analysis.repo import (
     SynthesisDetail,
     SynthesisSummary,
     analysis_stats_for_run,
+    fetch_consilium_by_synthesis,
     get_synthesis_detail,
     insert_signal,
     list_analyzed_news_ids,
@@ -306,6 +309,8 @@ __all__ = [
     "ChainClassification",
     "Classification",
     "ClassifiedNewsItem",
+    "ConsiliumTurnRow",
+    "ConsiliumVerdictRow",
     "CostTracker",
     "Direction",
     "FilterOutcome",
@@ -328,6 +333,7 @@ __all__ = [
     "analysis_service_cm",
     "analysis_stats_for_run",
     "entry_price_estimates_by_signal_ids",
+    "fetch_consilium_by_synthesis",
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
     "get_openai_models",

@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.analysis import repo
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.concurrency import db_semaphore
+from src.analysis.consilium import ConsiliumResult, Moderator
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
 from src.analysis.schemas import (
@@ -45,7 +46,6 @@ from src.analysis.schemas import (
     FilterOutcome,
     Outcome,
     SignalDTO,
-    Synthesis,
     SynthInputs,
 )
 from src.news.models import News
@@ -248,8 +248,9 @@ class AnalysisServiceImpl:
             (item.title, item.snippet, item.direction, item.confidence)
             for item in ordered_items
         ]
+        moderator = Moderator(openai=self._openai)
         try:
-            synthesis = await self._openai.synthesize(
+            consilium = await moderator.run(
                 asset=asset,
                 news_items=news_items,
                 quote=quote,
@@ -262,7 +263,7 @@ class AnalysisServiceImpl:
             self._alert("synth_llm_failure", asset=asset, tick_id=tick_id, exc=exc)
             return Outcome.fail(f"synth_{type(exc).__name__}")
 
-        if synthesis is None:
+        if consilium is None:
             logger.warning(
                 "synthesize down for asset=%s tick_id=%d -- fail-closed",
                 asset,
@@ -279,7 +280,7 @@ class AnalysisServiceImpl:
         )
 
         return await self._persist_synthesis(
-            synthesis=synthesis,
+            consilium=consilium,
             primary_news_id=primary.news_id,
             tick_id=tick_id,
             asset=asset,
@@ -443,20 +444,63 @@ class AnalysisServiceImpl:
     async def _persist_synthesis(
         self,
         *,
-        synthesis: Synthesis,
+        consilium: ConsiliumResult,
         primary_news_id: int,
         tick_id: int,
         asset: str,
         attempt: int,
     ) -> Outcome:
+        synthesis = consilium.synthesis
         async with db_semaphore(), self._sessionmaker() as session:
             try:
-                signal_id = await repo.persist_synthesis(
+                synthesis_id, signal_id = await repo.persist_synthesis(
                     session,
                     tick_id=tick_id,
                     synthesis=synthesis,
                     primary_news_id=primary_news_id,
+                    degraded=consilium.degraded,
+                    degraded_reason=consilium.degraded_reason,
                 )
+                # Double-write: every consilium turn becomes one
+                # consilium_turns row + one llm_calls row linked to this
+                # synthesis. Same TX so a failure on either side rolls back
+                # both — no half-written transcripts.
+                for turn in consilium.turns:
+                    await repo.write_consilium_turn(
+                        session,
+                        synthesis_id=synthesis_id,
+                        turn_idx=turn.turn_idx,
+                        agent=turn.agent,
+                        role=turn.role,
+                        content=turn.content,
+                        model=turn.model,
+                        tokens_in=turn.tokens_in,
+                        tokens_out=turn.tokens_out,
+                        cost_usd=turn.cost_usd,
+                        raw_response=turn.raw_response,
+                    )
+                    await repo.record_llm_call(
+                        session,
+                        news_id=primary_news_id,
+                        model=turn.model,
+                        decision="consilium_turn",
+                        prompt_tokens=turn.tokens_in,
+                        completion_tokens=turn.tokens_out,
+                        cost_usd=turn.cost_usd,
+                        raw_response=turn.raw_response,
+                        run_id=tick_id,
+                        synthesis_id=synthesis_id,
+                    )
+                for verdict in consilium.verdicts:
+                    await repo.write_consilium_verdict(
+                        session,
+                        synthesis_id=synthesis_id,
+                        agent=verdict.agent,
+                        direction=verdict.direction,
+                        confidence=verdict.confidence,
+                        rationale=verdict.rationale,
+                        has_veto=verdict.has_veto,
+                    )
                 await session.commit()
             except IntegrityError:
                 await session.rollback()
@@ -482,7 +526,7 @@ class AnalysisServiceImpl:
                     tick_id,
                 )
                 return await self._persist_synthesis(
-                    synthesis=synthesis,
+                    consilium=consilium,
                     primary_news_id=primary_news_id,
                     tick_id=tick_id,
                     asset=asset,
