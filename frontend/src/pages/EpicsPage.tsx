@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 
 import {
+  useEpicStatsQuery,
+  useEpicSignalsQuery,
+} from "@/api/epicStats";
+import {
   useEpicsQuery,
   useRefreshEpicsMutation,
   useSuggestKeywordsMutation,
@@ -37,6 +41,7 @@ export function EpicsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Epic | null>(null);
+  const [statsFor, setStatsFor] = useState<Epic | null>(null);
 
   const epics = data ?? [];
   const visible = useMemo(() => filterEpics(epics, filter, search), [epics, filter, search]);
@@ -110,6 +115,7 @@ export function EpicsPage() {
                 key={epic.epic}
                 epic={epic}
                 onClick={() => setEditing(epic)}
+                onStats={() => setStatsFor(epic)}
               />
             ))}
           </div>
@@ -123,6 +129,12 @@ export function EpicsPage() {
         <EditEpicDialog
           epic={editing}
           onClose={() => setEditing(null)}
+        />
+      ) : null}
+      {statsFor ? (
+        <EpicStatsDialog
+          epic={statsFor}
+          onClose={() => setStatsFor(null)}
         />
       ) : null}
     </div>
@@ -152,32 +164,94 @@ function FilterButton({
   );
 }
 
-function EpicRow({ epic, onClick }: { epic: Epic; onClick: () => void }) {
+function EpicRow({
+  epic,
+  onClick,
+  onStats,
+}: {
+  epic: Epic;
+  onClick: () => void;
+  onStats: () => void;
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
+    <div
       className={[
-        "flex items-center justify-between gap-2 px-3 py-2 rounded border text-left text-sm transition-colors",
+        "flex items-center justify-between gap-2 px-3 py-2 rounded border text-sm transition-colors",
         epic.tradeable
           ? "border-green-700 bg-green-950/30 hover:bg-green-900/40"
           : "border-border bg-card hover:bg-accent",
       ].join(" ")}
       title={epic.keyword ?? "no keyword set"}
     >
-      <span className="font-mono truncate">{epic.epic}</span>
-      <Badge variant={epic.tradeable ? "success" : "secondary"}>
-        {epic.tradeable ? "ON" : "OFF"}
-      </Badge>
-    </button>
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex-1 text-left font-mono truncate"
+      >
+        {epic.epic}
+      </button>
+      <div className="flex items-center gap-1">
+        {epic.leverage !== null ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {epic.leverage}x
+          </Badge>
+        ) : null}
+        <Badge variant={epic.tradeable ? "success" : "secondary"}>
+          {epic.tradeable ? "ON" : "OFF"}
+        </Badge>
+        <button
+          type="button"
+          onClick={onStats}
+          title="View stats"
+          aria-label={`View stats for ${epic.epic}`}
+          className="h-6 w-6 inline-flex items-center justify-center rounded border border-border bg-card text-[11px] hover:bg-accent"
+        >
+          📊
+        </button>
+      </div>
+    </div>
   );
 }
 
-function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) {
-  const update = useUpdateEpicMutation();
-  const suggest = useSuggestKeywordsMutation();
-  const [tradeable, setTradeable] = useState(epic.tradeable);
-  const [keyword, setKeyword] = useState(epic.keyword ?? "");
+function StatTile({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone?: "positive" | "negative";
+}) {
+  const cls =
+    tone === "positive"
+      ? "text-emerald-400"
+      : tone === "negative"
+        ? "text-red-400"
+        : "";
+  return (
+    <div className="rounded border border-border p-2">
+      <div className="text-[10px] uppercase text-muted-foreground tracking-wide">
+        {label}
+      </div>
+      <div className={`text-sm font-mono tabular-nums ${cls}`}>{value}</div>
+    </div>
+  );
+}
+
+function formatPct(value: number | null): string {
+  if (value === null) return "—";
+  return `${(value * 100).toFixed(0)}%`;
+}
+
+function EpicStatsDialog({
+  epic,
+  onClose,
+}: {
+  epic: Epic;
+  onClose: () => void;
+}) {
+  const stats = useEpicStatsQuery(epic.epic);
+  const signals = useEpicSignalsQuery(epic.epic, 100);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -187,8 +261,202 @@ function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) 
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const realized = stats.data ? Number(stats.data.realized) : 0;
+  const realizedTone =
+    realized > 0 ? "positive" : realized < 0 ? "negative" : undefined;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-3xl mx-4 max-h-[90dvh] overflow-y-auto rounded-lg border border-border bg-card p-5 shadow-xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold font-mono">{epic.epic}</h2>
+            <p className="text-xs text-muted-foreground">
+              All-time signal &amp; execution stats. Closes via Esc.
+            </p>
+          </div>
+          <Badge variant={epic.tradeable ? "success" : "secondary"}>
+            {epic.tradeable ? "ON" : "OFF"}
+          </Badge>
+        </div>
+
+        {stats.isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading stats…</p>
+        ) : stats.isError || !stats.data ? (
+          <p className="text-destructive text-sm">
+            Failed to load stats:{" "}
+            {stats.error instanceof Error ? stats.error.message : "unknown"}
+          </p>
+        ) : (
+          <>
+            <div>
+              <div className="text-[10px] uppercase text-muted-foreground tracking-wide mb-1">
+                Funnel
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <StatTile
+                  label="Signals"
+                  value={String(stats.data.signals_count)}
+                />
+                <StatTile
+                  label="Filled / signals"
+                  value={`${stats.data.filled} / ${stats.data.signals_count}`}
+                />
+                <StatTile
+                  label="Execution rate"
+                  value={formatPct(stats.data.execution_rate)}
+                />
+                <StatTile
+                  label="Win rate"
+                  value={formatPct(stats.data.win_rate)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] uppercase text-muted-foreground tracking-wide mb-1">
+                Outcomes
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <StatTile
+                  label="Wins"
+                  value={String(stats.data.wins)}
+                  tone="positive"
+                />
+                <StatTile
+                  label="Losses"
+                  value={String(stats.data.losses)}
+                  tone="negative"
+                />
+                <StatTile
+                  label="Closed"
+                  value={String(stats.data.closed)}
+                />
+                <StatTile
+                  label="Realized P&L"
+                  value={`${realized >= 0 ? "+" : ""}${realized.toFixed(2)}`}
+                  tone={realizedTone}
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        <div>
+          <div className="text-[10px] uppercase text-muted-foreground tracking-wide mb-1">
+            Recent signals
+          </div>
+          {signals.isLoading ? (
+            <p className="text-sm text-muted-foreground">Loading signals…</p>
+          ) : signals.isError || !signals.data ? (
+            <p className="text-destructive text-sm">
+              Failed to load signals:{" "}
+              {signals.error instanceof Error
+                ? signals.error.message
+                : "unknown"}
+            </p>
+          ) : signals.data.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No signals yet for this epic.
+            </p>
+          ) : (
+            <div className="border border-border rounded overflow-hidden">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/30 text-muted-foreground">
+                  <tr>
+                    <th className="text-left px-2 py-1">When</th>
+                    <th className="text-left px-2 py-1">Dir</th>
+                    <th className="text-right px-2 py-1">Conf</th>
+                    <th className="text-left px-2 py-1">News</th>
+                    <th className="text-left px-2 py-1">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {signals.data.slice(0, 50).map((s) => (
+                    <tr key={s.id} className="border-t border-border">
+                      <td className="px-2 py-1 font-mono text-[11px]">
+                        {new Date(s.created_at).toLocaleString()}
+                      </td>
+                      <td
+                        className={`px-2 py-1 font-semibold ${
+                          s.direction === "BUY"
+                            ? "text-emerald-400"
+                            : s.direction === "SELL"
+                              ? "text-red-400"
+                              : "text-muted-foreground"
+                        }`}
+                      >
+                        {s.direction}
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums">
+                        {s.confidence.toFixed(2)}
+                      </td>
+                      <td className="px-2 py-1 truncate max-w-[280px]">
+                        <a
+                          href={s.news_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:underline"
+                          title={s.news_title}
+                        >
+                          {s.news_title}
+                        </a>
+                      </td>
+                      <td className="px-2 py-1 text-muted-foreground">
+                        {s.processed_at ? "processed" : "pending"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end pt-2 border-t border-border">
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) {
+  const update = useUpdateEpicMutation();
+  const suggest = useSuggestKeywordsMutation();
+  const [tradeable, setTradeable] = useState(epic.tradeable);
+  const [keyword, setKeyword] = useState(epic.keyword ?? "");
+  const [leverageInput, setLeverageInput] = useState(
+    epic.leverage !== null ? String(epic.leverage) : "",
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const parsedLeverage = leverageInput.trim() === "" ? null : Number(leverageInput);
+  const leverageValid =
+    parsedLeverage === null ||
+    (Number.isFinite(parsedLeverage) && Number.isInteger(parsedLeverage) && parsedLeverage > 0);
+  const leverageDirty = parsedLeverage !== epic.leverage;
   const dirty =
-    tradeable !== epic.tradeable || keyword !== (epic.keyword ?? "");
+    tradeable !== epic.tradeable ||
+    keyword !== (epic.keyword ?? "") ||
+    leverageDirty;
 
   const handleSuggest = async () => {
     const result = await suggest.mutateAsync({ epic: epic.epic });
@@ -200,6 +468,7 @@ function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) 
       epic: epic.epic,
       tradeable: tradeable !== epic.tradeable ? tradeable : undefined,
       keyword: keyword !== (epic.keyword ?? "") ? keyword : undefined,
+      leverage: leverageDirty && leverageValid ? parsedLeverage : undefined,
     });
     onClose();
   };
@@ -255,6 +524,29 @@ function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) 
           </div>
         </div>
 
+        <div className="space-y-2">
+          <Label htmlFor="epic-leverage">Leverage (per-epic override)</Label>
+          <Input
+            id="epic-leverage"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
+            value={leverageInput}
+            placeholder="default 20x"
+            onChange={(e) => setLeverageInput(e.target.value)}
+          />
+          {!leverageValid ? (
+            <p className="text-destructive text-xs">
+              Leverage must be a positive integer (or empty to clear).
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Empty falls back to the default 20x used by `risk.size_for_signal`.
+            </p>
+          )}
+        </div>
+
         <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
           <Button
             type="button"
@@ -272,7 +564,7 @@ function EditEpicDialog({ epic, onClose }: { epic: Epic; onClose: () => void }) 
               type="button"
               size="sm"
               onClick={handleSave}
-              disabled={!dirty || update.isPending}
+              disabled={!dirty || !leverageValid || update.isPending}
             >
               {update.isPending ? "Saving…" : "Save"}
             </Button>

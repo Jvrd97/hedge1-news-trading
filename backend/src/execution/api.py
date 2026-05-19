@@ -20,6 +20,7 @@ from src.execution.asset_mapping import (
 from src.execution.enums import AssetCode
 from src.execution.executor import ExecutionServiceImpl
 from src.execution.reconciler import ReconcileResult, reconcile_open_trades
+from src.execution.repo import PnlBucket, PnlGrain, RunExecutionStats
 from src.execution.schemas import TradeDTO, TradeIntentDTO
 
 if TYPE_CHECKING:
@@ -83,19 +84,47 @@ async def list_recent_trades(
     return [repo.to_trade_dto(row) for row in rows]
 
 
+async def execution_stats_for_signal_ids(
+    session: AsyncSession, signal_ids: list[int]
+) -> RunExecutionStats:
+    """Execution-side aggregates for one orchestrator run's signals.
+
+    Composed by the dashboard with `analysis.signal_ids_for_run(run_id)` —
+    keeps signals (analysis-owned) out of execution's SQL surface (ADR-0003).
+    """
+    return await repo.execution_stats_for_signal_ids(session, signal_ids)
+
+
+async def realized_pnl_by_period(
+    session: AsyncSession, grain: PnlGrain
+) -> list[PnlBucket]:
+    """Realized P&L bucketed by 'month' or 'year', oldest first.
+
+    Cross-module accessor for the dashboard P&L card (ADR-0003) — the
+    dashboard never reads `trades` directly. Computed server-side via
+    `date_trunc`, FAILED trades excluded.
+    """
+    return await repo.pnl_by_period(session, grain)
+
+
 # Asset-mapping surface re-exported here so other modules (risk) reach it via
 # `execution.api` only, per ADR-0003 — never `execution.asset_mapping` directly.
 __all__ = [
     "AssetCode",
     "CapitalEpic",
     "ExecutionService",
+    "PnlBucket",
+    "PnlGrain",
     "ReconcileResult",
+    "RunExecutionStats",
     "TradeDTO",
     "TradeIntentDTO",
     "UnsupportedAssetError",
     "create_trade_intent",
     "execution_service_cm",
+    "execution_stats_for_signal_ids",
     "list_recent_trades",
+    "realized_pnl_by_period",
     "reconcile_open_trades",
     "resolve_epic",
 ]

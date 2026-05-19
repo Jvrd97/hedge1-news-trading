@@ -95,7 +95,9 @@ class AnalysisServiceImpl:
         failures — those produce `Outcome.fail(...)`; DB failures past the
         retry budget DO raise (fail the tick).
         """
-        del tick_id  # threaded into synthesize_for_asset by the orchestrator
+        # `tick_id` is also stamped onto the filter `llm_calls.run_id` below
+        # so the runs-detail dashboard can attribute LLM cost per orchestrator
+        # run. Direct callers in tests may omit it (run_id stays NULL).
         news_id: int = sa_inspect(news).identity[0]  # type: ignore[index]
         title: str = news.title
         snippet: str = news.snippet
@@ -109,6 +111,7 @@ class AnalysisServiceImpl:
             try:
                 filter_outcome, passed = await self._run_filter(
                     session, news_id, title, snippet, text,
+                    tick_id=tick_id,
                     cost_tracker=cost_tracker,
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
@@ -511,6 +514,7 @@ class AnalysisServiceImpl:
         snippet: str,
         text: str,
         *,
+        tick_id: int | None = None,
         cost_tracker: CostTracker | None = None,
     ) -> tuple[FilterOutcome, bool]:
         """gpt-4o-mini relevance filter. Returns (filter_outcome, passed).
@@ -531,6 +535,7 @@ class AnalysisServiceImpl:
                 news_id=news_id,
                 model="gpt-4o-mini",
                 decision="filter_down_fail_closed",
+                run_id=tick_id,
             )
             await session.commit()
             outcome = FilterOutcome(
@@ -558,6 +563,7 @@ class AnalysisServiceImpl:
                 "relevant": result.relevant,
                 "confidence": result.confidence,
             },
+            run_id=tick_id,
         )
         await session.commit()
         outcome = FilterOutcome(

@@ -6,6 +6,7 @@ export interface Epic {
   epic: string;
   tradeable: boolean;
   keyword: string | null;
+  leverage: number | null;
 }
 
 export function useEpicsQuery() {
@@ -20,15 +21,17 @@ interface UpdateEpicInput {
   epic: string;
   tradeable?: boolean;
   keyword?: string;
+  leverage?: number | null;
 }
 
 export function useUpdateEpicMutation() {
   const queryClient = useQueryClient();
   return useMutation<Epic, Error, UpdateEpicInput>({
-    mutationFn: ({ epic, tradeable, keyword }) => {
+    mutationFn: ({ epic, tradeable, keyword, leverage }) => {
       const body: Record<string, unknown> = {};
       if (tradeable !== undefined) body.tradeable = tradeable;
       if (keyword !== undefined) body.keyword = keyword;
+      if (leverage !== undefined) body.leverage = leverage;
       return apiFetch<Epic>(`/api/epics/${encodeURIComponent(epic)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },

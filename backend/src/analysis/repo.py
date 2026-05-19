@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -56,8 +55,24 @@ class LLMCallWithNews:
     completion_tokens: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
-    run_id: uuid.UUID | None
+    run_id: int | None
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class RunAnalysisStats:
+    """Per-orchestrator-run aggregates owned by the analysis module.
+
+    Built from `llm_calls.run_id` (filter+classifier+synthesis cost since
+    Slice 0) and `asset_synthesis.tick_id` (the canonical run→signal link).
+    Older runs predating Slice 0 will report partial cost (synthesis only)
+    when their `llm_calls.run_id` is still NULL.
+    """
+
+    news_count: int
+    signals_count: int
+    cost_usd_total: Decimal
+    llm_calls_count: int
 
 
 @dataclass(frozen=True)
@@ -153,7 +168,7 @@ async def record_llm_call(
     cost_usd: Decimal = Decimal("0"),
     qwen_confidence: Decimal | None = None,
     raw_response: dict[str, Any] | None = None,
-    run_id: uuid.UUID | None = None,
+    run_id: int | None = None,
 ) -> None:
     session.add(
         LLMCall(
@@ -464,6 +479,97 @@ async def period_stats(
     )
 
 
+async def analysis_stats_for_run(
+    session: AsyncSession, run_id: int
+) -> RunAnalysisStats:
+    """LLM cost + news/signal counts for one orchestrator run.
+
+    Cost has two sources:
+      * `llm_calls.cost_usd` for every filter/classifier call with
+        `run_id = run_id` (populated since Slice 0).
+      * `asset_synthesis.cost_usd` for every synth call with `tick_id = run_id`.
+
+    `news_count` is distinct news_id across `llm_calls` (i.e. how many news
+    items the wave-1 fan-out touched in this run). `signals_count` is rows in
+    `asset_synthesis` where a signal was actually produced (signal_id IS NOT
+    NULL), matching the run-detail UI's "signals created in this run" metric.
+    """
+    llm_agg = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(LLMCall.cost_usd), Decimal("0")),
+                func.count(LLMCall.id),
+                func.count(LLMCall.news_id.distinct()),
+            ).where(LLMCall.run_id == run_id)
+        )
+    ).one()
+    llm_cost, llm_calls_count, news_count = llm_agg
+
+    synth_agg = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(AssetSynthesis.cost_usd), Decimal("0")),
+                func.count(AssetSynthesis.signal_id),
+            ).where(AssetSynthesis.tick_id == run_id)
+        )
+    ).one()
+    synth_cost, signals_count = synth_agg
+
+    return RunAnalysisStats(
+        news_count=int(news_count or 0),
+        signals_count=int(signals_count or 0),
+        cost_usd_total=Decimal(str(llm_cost)) + Decimal(str(synth_cost)),
+        llm_calls_count=int(llm_calls_count or 0),
+    )
+
+
+async def signal_ids_for_run(
+    session: AsyncSession, run_id: int
+) -> list[int]:
+    """Signal ids produced by stage-2 synth during one orchestrator run.
+
+    The dashboard composes this with `execution.execution_stats_for_signal_ids`
+    to compute execution rate / win rate per run without crossing module
+    boundaries (ADR-0003).
+    """
+    stmt = (
+        select(AssetSynthesis.signal_id)
+        .where(
+            AssetSynthesis.tick_id == run_id,
+            AssetSynthesis.signal_id.is_not(None),
+        )
+    )
+    result = await session.execute(stmt)
+    # The WHERE filters NULL signal_ids out, but the column type is nullable
+    # — narrow for the type checker.
+    return [int(row) for row in result.scalars() if row is not None]
+
+
+def _signal_with_news_row(
+    sig: Signal, title: str, url: str
+) -> SignalWithNews:
+    return SignalWithNews(
+        id=sig.id,
+        news_id=sig.news_id,
+        news_title=title,
+        news_url=url,
+        asset=sig.asset,
+        direction=sig.direction,
+        confidence=float(sig.confidence),
+        entry_offset_pct=float(sig.entry_offset_pct),
+        take_profit_pct=float(sig.take_profit_pct),
+        stop_loss_pct=float(sig.stop_loss_pct),
+        entry_price_estimate=sig.entry_price_estimate,
+        take_profit_price=sig.take_profit_price,
+        stop_loss_price=sig.stop_loss_price,
+        reasoning=sig.reasoning,
+        clamped=sig.clamped,
+        quote_fetched_at=sig.quote_fetched_at,
+        processed_at=sig.processed_at,
+        created_at=sig.created_at,
+    )
+
+
 async def list_recent_signals_with_news(
     session: AsyncSession, limit: int = 50
 ) -> list[SignalWithNews]:
@@ -475,26 +581,36 @@ async def list_recent_signals_with_news(
         .limit(limit)
     )
     result = await session.execute(stmt)
-    return [
-        SignalWithNews(
-            id=sig.id,
-            news_id=sig.news_id,
-            news_title=title,
-            news_url=url,
-            asset=sig.asset,
-            direction=sig.direction,
-            confidence=float(sig.confidence),
-            entry_offset_pct=float(sig.entry_offset_pct),
-            take_profit_pct=float(sig.take_profit_pct),
-            stop_loss_pct=float(sig.stop_loss_pct),
-            entry_price_estimate=sig.entry_price_estimate,
-            take_profit_price=sig.take_profit_price,
-            stop_loss_price=sig.stop_loss_price,
-            reasoning=sig.reasoning,
-            clamped=sig.clamped,
-            quote_fetched_at=sig.quote_fetched_at,
-            processed_at=sig.processed_at,
-            created_at=sig.created_at,
-        )
-        for sig, title, url in result.all()
-    ]
+    return [_signal_with_news_row(sig, title, url) for sig, title, url in result.all()]
+
+
+async def list_signals_by_epic(
+    session: AsyncSession, epic: str, *, limit: int = 100
+) -> list[SignalWithNews]:
+    """Signals filtered to one Capital.com epic (= `signals.asset`), newest first.
+
+    Powers the epic drill-down on the Epics admin UI — caller passes the epic
+    string from the tradeable list (the LLM is constrained to that set, so any
+    epic in `signals.asset` is also a valid `capital_com_epics.epic`).
+    """
+    stmt = (
+        select(Signal, News.title, News.url)
+        .join(News, Signal.news_id == News.id)
+        .where(Signal.asset == epic)
+        .order_by(Signal.created_at.desc())
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return [_signal_with_news_row(sig, title, url) for sig, title, url in result.all()]
+
+
+async def signal_ids_by_epic(session: AsyncSession, epic: str) -> list[int]:
+    """All signal ids ever produced for one epic.
+
+    Composed by the dashboard with `execution.execution_stats_for_signal_ids`
+    to compute per-epic execution / win rates without exposing the `signals`
+    table to the execution module (ADR-0003).
+    """
+    stmt = select(Signal.id).where(Signal.asset == epic)
+    result = await session.execute(stmt)
+    return [int(row) for row in result.scalars()]

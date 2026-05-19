@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from croniter import croniter
@@ -12,28 +13,50 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis.api import (
     Period,
+    analysis_stats_for_run,
     list_analyzed_news_ids,
     list_calls_by_period,
     list_recent_analysis,
+    list_signals_by_epic,
     period_stats,
+    signal_ids_by_epic,
+    signal_ids_for_run,
 )
 from src.dashboard.dtos import (
     AccountDTO,
+    EpicStatsDTO,
+    EquityPointDTO,
+    EquitySeriesDTO,
     LLMCallWithNewsDTO,
     NewsDTO,
     PeriodStatsDTO,
+    PnlBucketDTO,
+    PnlSeriesDTO,
+    RunDetailDTO,
+    RunSummaryDTO,
     SignalDTO,
     TradeDTO,
 )
-from src.execution.api import list_recent_trades
+from src.execution.api import (
+    execution_stats_for_signal_ids,
+    list_recent_trades,
+    realized_pnl_by_period,
+)
 from src.news.api import (
     CurrentApiNotConfiguredError,
     fetch_and_store_capi,
     list_recent_news,
 )
 from src.orchestrator import progress
+from src.orchestrator.api import get_run as get_orchestrator_run
+from src.orchestrator.api import list_runs as list_orchestrator_runs
 from src.orchestrator.services import run_hourly_chain
-from src.portfolio.api import NoSnapshotError, latest_account_snapshot, portfolio_service_cm
+from src.portfolio.api import (
+    NoSnapshotError,
+    latest_account_snapshot,
+    list_account_snapshots,
+    portfolio_service_cm,
+)
 from src.scheduler.main import CRON_EXPR
 from src.shared.clients.capital_com import (
     CapitalAuthError,
@@ -244,6 +267,189 @@ async def get_account(
             detail="No account snapshot yet — run `hedge1-cli sync-account`.",
         ) from exc
     return AccountDTO.from_dto(snapshot)
+
+
+@router.get("/dashboard/equity", response_model=EquitySeriesDTO)
+async def get_equity_series(
+    days: int = Query(default=30, ge=1, le=365),
+    session: AsyncSession = Depends(get_session),
+) -> EquitySeriesDTO:
+    """Equity-curve series for the dashboard chart.
+
+    `days` bounds the points returned for rendering. ATH / ATL / current are
+    computed across the full history so the "all-time" badges stay accurate
+    even when the window only shows a short slice.
+    """
+    since = datetime.now(UTC) - timedelta(days=days)
+    full = await list_account_snapshots(session)
+    windowed = [s for s in full if s.synced_at >= since]
+    points = [
+        EquityPointDTO(
+            synced_at=s.synced_at,
+            equity=s.equity,
+            balance=s.balance,
+            profit_loss=s.profit_loss,
+        )
+        for s in windowed
+    ]
+    if not full:
+        return EquitySeriesDTO(
+            currency=None,
+            points=[],
+            ath=None,
+            atl=None,
+            ath_at=None,
+            atl_at=None,
+            current=None,
+        )
+    ath_snap = max(full, key=lambda s: s.equity)
+    atl_snap = min(full, key=lambda s: s.equity)
+    return EquitySeriesDTO(
+        currency=full[-1].currency,
+        points=points,
+        ath=ath_snap.equity,
+        atl=atl_snap.equity,
+        ath_at=ath_snap.synced_at,
+        atl_at=atl_snap.synced_at,
+        current=full[-1].equity,
+    )
+
+
+@router.get("/dashboard/epics/{epic}/stats", response_model=EpicStatsDTO)
+async def get_epic_stats(
+    epic: str,
+    session: AsyncSession = Depends(get_session),
+) -> EpicStatsDTO:
+    """All-time execution + win-rate stats for one Capital.com epic.
+
+    Composes `analysis.signal_ids_by_epic` + `execution.execution_stats_for_signal_ids`
+    per ADR-0003. Returns zeros (not 404) when the epic has no signals yet so
+    the UI can render an empty-state card without special-casing.
+    """
+    sig_ids = await signal_ids_by_epic(session, epic)
+    e = await execution_stats_for_signal_ids(session, sig_ids)
+    execution_rate = e.filled / len(sig_ids) if sig_ids else None
+    win_rate = e.wins / e.closed if e.closed > 0 else None
+    return EpicStatsDTO(
+        epic=epic,
+        signals_count=len(sig_ids),
+        intents_count=e.intents_count,
+        filled=e.filled,
+        closed=e.closed,
+        wins=e.wins,
+        losses=e.losses,
+        realized=e.realized,
+        execution_rate=execution_rate,
+        win_rate=win_rate,
+    )
+
+
+@router.get(
+    "/dashboard/epics/{epic}/signals", response_model=list[SignalDTO]
+)
+async def get_epic_signals(
+    epic: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+) -> list[SignalDTO]:
+    """All signals ever produced for one epic, newest first."""
+    rows = await list_signals_by_epic(session, epic, limit=limit)
+    return [SignalDTO.from_row(row) for row in rows]
+
+
+@router.get("/dashboard/runs", response_model=list[RunSummaryDTO])
+async def get_runs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> list[RunSummaryDTO]:
+    """Orchestrator runs paginated, newest first."""
+    rows = await list_orchestrator_runs(session, limit=limit, offset=offset)
+    return [
+        RunSummaryDTO(
+            id=r.id,
+            started_at=r.started_at,
+            finished_at=r.finished_at,
+            status=r.status,
+            error=r.error,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/dashboard/runs/{run_id}", response_model=RunDetailDTO)
+async def get_run_detail(
+    run_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> RunDetailDTO:
+    """Drill-down stats for one run — cost, news/signals counts, execution & win rate.
+
+    Composes three module accessors (orchestrator + analysis + execution) per
+    ADR-0003 so no module reads tables it doesn't own.
+    """
+    run = await get_orchestrator_run(session, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run {run_id} not found",
+        )
+    a = await analysis_stats_for_run(session, run_id)
+    sig_ids = await signal_ids_for_run(session, run_id)
+    e = await execution_stats_for_signal_ids(session, sig_ids)
+    execution_rate = e.filled / a.signals_count if a.signals_count > 0 else None
+    win_rate = e.wins / e.closed if e.closed > 0 else None
+    return RunDetailDTO(
+        id=run.id,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        status=run.status,
+        error=run.error,
+        news_count=a.news_count,
+        signals_count=a.signals_count,
+        llm_calls_count=a.llm_calls_count,
+        cost_usd_total=a.cost_usd_total,
+        intents_count=e.intents_count,
+        filled=e.filled,
+        closed=e.closed,
+        wins=e.wins,
+        losses=e.losses,
+        realized=e.realized,
+        execution_rate=execution_rate,
+        win_rate=win_rate,
+    )
+
+
+@router.get("/dashboard/pnl", response_model=PnlSeriesDTO)
+async def get_pnl_series(
+    grain: str = Query(default="month"),
+    session: AsyncSession = Depends(get_session),
+) -> PnlSeriesDTO:
+    """Realized P&L bucketed by month or year for the dashboard P&L chart."""
+    if grain not in ("month", "year"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="grain must be 'month' or 'year'",
+        )
+    buckets = await realized_pnl_by_period(session, grain)  # type: ignore[arg-type]
+    bucket_dtos = [
+        PnlBucketDTO(
+            bucket_start=b.bucket_start,
+            realized=b.realized,
+            wins=b.wins,
+            losses=b.losses,
+            closed=b.closed,
+        )
+        for b in buckets
+    ]
+    total_realized = sum((b.realized for b in buckets), start=Decimal("0"))
+    return PnlSeriesDTO(
+        grain=grain,
+        buckets=bucket_dtos,
+        total_realized=total_realized,
+        total_wins=sum(b.wins for b in buckets),
+        total_losses=sum(b.losses for b in buckets),
+        total_closed=sum(b.closed for b in buckets),
+    )
 
 
 @router.post(

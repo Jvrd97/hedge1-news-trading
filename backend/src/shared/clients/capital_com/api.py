@@ -24,6 +24,7 @@ class EpicDTO(BaseModel):
     epic: str
     tradeable: bool
     keyword: str | None = None
+    leverage: int | None = None
 
     @classmethod
     def from_row(cls, row: object) -> EpicDTO:
@@ -31,12 +32,14 @@ class EpicDTO(BaseModel):
             epic=row.epic,  # type: ignore[attr-defined]
             tradeable=row.tradeable,  # type: ignore[attr-defined]
             keyword=row.keyword,  # type: ignore[attr-defined]
+            leverage=row.leverage,  # type: ignore[attr-defined]
         )
 
 
 class EpicPatch(BaseModel):
     tradeable: bool | None = None
     keyword: str | None = None
+    leverage: int | None = None
 
 
 class RefreshResult(BaseModel):
@@ -64,15 +67,19 @@ async def update_epic(
     body: EpicPatch,
     session: AsyncSession = Depends(get_session),
 ) -> EpicDTO:
-    """Update `tradeable` and/or `keyword` for one epic. 404 if not found."""
-    if body.tradeable is None and body.keyword is None:
+    """Update `tradeable`, `keyword`, and/or `leverage` for one epic. 404 if not found."""
+    if body.tradeable is None and body.keyword is None and body.leverage is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="At least one of `tradeable` or `keyword` must be provided",
+            detail="At least one of `tradeable`, `keyword`, or `leverage` must be provided",
         )
     try:
         row = await repo.update_epic(
-            session, epic, tradeable=body.tradeable, keyword=body.keyword
+            session,
+            epic,
+            tradeable=body.tradeable,
+            keyword=body.keyword,
+            leverage=body.leverage,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

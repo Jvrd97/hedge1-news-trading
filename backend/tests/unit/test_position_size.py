@@ -1,4 +1,10 @@
-"""Unit tests: _compute_size — confidence scaling + deal-step rounding (zero I/O)."""
+"""Unit tests: _compute_size — confidence scaling + deal-step rounding (zero I/O).
+
+`_compute_size` is now a pure helper that takes a pre-resolved `leverage`
+Decimal. Per-epic leverage lookup lives in the async `_resolve_leverage`
+helper exercised by the risk integration tests, so this module can keep
+running without a Postgres testcontainer.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,7 @@ def _size(
     confidence: str = "1.0",
     mid: str = "100",
     step: str = "1",
+    leverage: str = "20",
 ) -> Decimal:
     return _compute_size(
         equity=Decimal(equity),
@@ -20,37 +27,32 @@ def _size(
         confidence=Decimal(confidence),
         mid_price=Decimal(mid),
         deal_size_step=Decimal(step),
+        leverage=Decimal(leverage),
     )
 
 
-# NOTE: `_compute_size` currently multiplies notional by a flat demo factor of
-# 100 (see _DEMO_NOTIONAL_MULTIPLIER in src/risk/services.py). The expectations
-# below incorporate that multiplier. When per-epic sizing is introduced, the
-# multiplier disappears and these expected values shrink by 100×.
-
-
 def test_basic_sizing() -> None:
-    # notional = 1000 * 0.10 * 1.0 * 100 = 10_000; size = 10_000 / 100 = 100
-    assert _size() == Decimal("100")
+    # notional = 1000 * 0.10 * 1.0 * 20 = 2_000; size = 2_000 / 100 = 20
+    assert _size() == Decimal("20")
 
 
 def test_confidence_scales_size_down() -> None:
-    # notional = 1000 * 0.10 * 0.5 * 100 = 5_000; size = 5_000 / 100 = 50
-    assert _size(confidence="0.5", step="0.1") == Decimal("50.0")
+    # notional = 1000 * 0.10 * 0.5 * 20 = 1_000; size = 1_000 / 100 = 10
+    assert _size(confidence="0.5", step="0.1") == Decimal("10.0")
 
 
 def test_rounds_down_to_deal_step() -> None:
-    # notional = 10_000; raw = 10_000 / 30 = 333.33...; step 1 -> 333
-    assert _size(mid="30", step="1") == Decimal("333")
+    # notional = 2_000; raw = 2_000 / 30 = 66.66...; step 1 -> 66
+    assert _size(mid="30", step="1") == Decimal("66")
 
 
 def test_max_position_pct_caps_notional() -> None:
-    # 25% of 2000 at confidence 1.0, mid 50, ×100 -> notional 50_000, size 1000
-    assert _size(equity="2000", pct="0.25", mid="50") == Decimal("1000")
+    # 25% of 2000 at confidence 1.0, mid 50, x20 -> notional 10_000, size 200
+    assert _size(equity="2000", pct="0.25", mid="50") == Decimal("200")
 
 
 def test_tiny_notional_rounds_to_zero() -> None:
-    # notional = 1000 * 0.10 * 0.001 * 100 = 10; raw = 10 / 5440 ≈ 0.0018;
+    # notional = 1000 * 0.10 * 0.001 * 20 = 2; raw = 2 / 5440 ≈ 0.00037;
     # step 0.1 -> 0
     assert _size(confidence="0.001", mid="5440", step="0.1") == Decimal("0")
 
@@ -58,3 +60,10 @@ def test_tiny_notional_rounds_to_zero() -> None:
 def test_non_positive_price_returns_zero() -> None:
     assert _size(mid="0") == Decimal("0")
     assert _size(mid="-5") == Decimal("0")
+
+
+def test_leverage_scales_notional() -> None:
+    # Doubling leverage doubles the resulting size (linear in notional).
+    base = _size(leverage="10")
+    doubled = _size(leverage="20")
+    assert doubled == base * 2

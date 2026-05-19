@@ -25,6 +25,11 @@ async def get_tradeable_epics(session: AsyncSession) -> list[CapitalComEpic]:
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
+async def get_leverage_for_epic(session: AsyncSession, epic_name: str) -> int | None:
+    stmt = select(CapitalComEpic.leverage).where(CapitalComEpic.epic == epic_name)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
 
 async def update_epic(
     session: AsyncSession,
@@ -32,6 +37,7 @@ async def update_epic(
     *,
     tradeable: bool | None = None,
     keyword: str | None = None,
+    leverage: int | None = None,
 ) -> CapitalComEpic:
     """Partial update — only fields with non-None args are written. Empty
     string keyword is treated as "clear" (stored as NULL) so the UI can wipe a
@@ -50,6 +56,8 @@ async def update_epic(
         epic.tradeable = tradeable
     if keyword is not None:
         epic.keyword = keyword.strip() or None
+    if leverage is not None:
+        epic.leverage = leverage
     await session.commit()
     await session.refresh(epic)
     return epic

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -16,7 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.shared.db.base import Base
@@ -35,9 +34,12 @@ class LLMCall(Base):
         Numeric(10, 6), nullable=False, default=Decimal("0")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # AI stats tab (slice 1). All nullable — pre-migration rows keep working.
-    # run_id stays NULL until slice 2 threads it through the orchestrator.
-    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Stamped from the orchestrator tick so runs-detail aggregations can
+    # join llm_calls to orchestrator_runs. NULL on legacy rows written
+    # before migration c0d1e2f3a4b5.
+    run_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("orchestrator_runs.id"), nullable=True
+    )
     qwen_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     raw_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 

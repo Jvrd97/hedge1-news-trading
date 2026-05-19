@@ -13,10 +13,19 @@
  * except `/api/orchestrator/schedule` for the countdown.
  */
 
-import { useEffect, useState } from "react";
+import {
+  AreaSeries,
+  createChart,
+  type IChartApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import { useEffect, useRef, useState } from "react";
 
 import { useAccountQuery, useSyncAccountMutation } from "@/api/account";
 import { useEpicsQuery } from "@/api/epics";
+import { useEquitySeriesQuery, type EquitySeries } from "@/api/equity";
+import { usePnlSeriesQuery, type PnlBucket, type PnlGrain } from "@/api/pnl";
+import { useRunsListQuery } from "@/api/runs";
 import { useLlmStatsQuery } from "@/api/llm";
 import { useBackfillPricesMutation } from "@/api/prices";
 import { useScheduleQuery } from "@/api/schedule";
@@ -466,6 +475,334 @@ function EpicsCard() {
   );
 }
 
+// ── equity-curve chart ─────────────────────────────────────────────────────
+
+const EQUITY_RANGES: Array<{ label: string; days: number }> = [
+  { label: "24h", days: 1 },
+  { label: "7d", days: 7 },
+  { label: "30d", days: 30 },
+  { label: "1y", days: 365 },
+];
+
+function EquityChart({ series }: { series: EquitySeries }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const chart: IChartApi = createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { color: "transparent" },
+        textColor: "#a1a1aa",
+      },
+      grid: {
+        vertLines: { color: "#27272a" },
+        horzLines: { color: "#27272a" },
+      },
+      timeScale: { timeVisible: true, borderColor: "#27272a" },
+      rightPriceScale: { borderColor: "#27272a" },
+    });
+    const line = chart.addSeries(AreaSeries, {
+      lineColor: "#34d399",
+      topColor: "rgba(52, 211, 153, 0.25)",
+      bottomColor: "rgba(52, 211, 153, 0.02)",
+      lineWidth: 2,
+    });
+    // lightweight-charts requires strictly ascending unique timestamps. The
+    // backend already orders snapshots oldest-first; collapse same-second
+    // duplicates so a fast double-sync can't trip the asc-ordered assertion.
+    const seen = new Set<number>();
+    const data = series.points
+      .map((p) => ({
+        time: Math.floor(Date.parse(p.synced_at) / 1000) as UTCTimestamp,
+        value: Number(p.equity),
+      }))
+      .filter((d) => Number.isFinite(d.value) && Number.isFinite(d.time as number))
+      .filter((d) => {
+        if (seen.has(d.time as number)) return false;
+        seen.add(d.time as number);
+        return true;
+      });
+    line.setData(data);
+    chart.timeScale().fitContent();
+    return () => chart.remove();
+  }, [series]);
+
+  return <div ref={containerRef} className="h-56 w-full" />;
+}
+
+function EquityCard() {
+  const [days, setDays] = useState(30);
+  const { data, isLoading, isError } = useEquitySeriesQuery(days);
+  const currency = data?.currency === "EUR" ? "€" : "$";
+  const ath = data?.ath !== null && data?.ath !== undefined ? Number(data.ath) : null;
+  const atl = data?.atl !== null && data?.atl !== undefined ? Number(data.atl) : null;
+  const current =
+    data?.current !== null && data?.current !== undefined ? Number(data.current) : null;
+  const aboveAtl = current !== null && atl !== null ? current - atl : null;
+  const belowAth = current !== null && ath !== null ? ath - current : null;
+  return (
+    <Card className="lg:col-span-2 xl:col-span-3">
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <CardTitle className="text-base">Equity curve</CardTitle>
+            <CardDescription className="text-xs">
+              All-time {data?.points.length ?? 0} points in window
+            </CardDescription>
+          </div>
+          <div className="flex gap-1">
+            {EQUITY_RANGES.map((r) => (
+              <Button
+                key={r.label}
+                size="sm"
+                variant={days === r.days ? "default" : "outline"}
+                onClick={() => setDays(r.days)}
+                className="h-7 text-[11px] px-2"
+              >
+                {r.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+          <Stat
+            label="Current"
+            value={current !== null ? formatMoney(current, currency) : "—"}
+          />
+          <Stat
+            label="All-time high"
+            value={ath !== null ? formatMoney(ath, currency) : "—"}
+            positive
+          />
+          <Stat
+            label="All-time low"
+            value={atl !== null ? formatMoney(atl, currency) : "—"}
+            positive={false}
+          />
+          <Stat
+            label="Δ from ATL / ATH"
+            value={
+              aboveAtl !== null && belowAth !== null
+                ? `+${formatMoney(aboveAtl, currency)} / −${formatMoney(belowAth, currency)}`
+                : "—"
+            }
+          />
+        </div>
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : isError || !data || data.points.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No snapshots in this window. Run `hedge1-cli sync-account` or hit Sync above.
+          </p>
+        ) : (
+          <EquityChart series={data} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── realized P&L by month/year ─────────────────────────────────────────────
+
+function formatBucketLabel(iso: string, grain: PnlGrain): string {
+  const d = new Date(iso);
+  if (grain === "year") return String(d.getUTCFullYear());
+  const month = d.toLocaleString("en", { month: "short", timeZone: "UTC" });
+  return `${month} ${String(d.getUTCFullYear()).slice(2)}`;
+}
+
+function PnlBars({
+  buckets,
+  grain,
+  currency,
+}: {
+  buckets: PnlBucket[];
+  grain: PnlGrain;
+  currency: string;
+}) {
+  if (buckets.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">No closed trades yet.</p>
+    );
+  }
+  const values = buckets.map((b) => Number(b.realized));
+  const maxAbs = Math.max(1, ...values.map((v) => Math.abs(v)));
+  const width = 640;
+  const height = 200;
+  const padX = 32;
+  const padY = 20;
+  const barW = Math.min(
+    48,
+    Math.max(8, (width - padX * 2) / buckets.length - 4),
+  );
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const zeroY = padY + innerH / 2;
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="w-full h-48"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="Realized P&L by period"
+    >
+      <line
+        x1={padX}
+        x2={width - padX}
+        y1={zeroY}
+        y2={zeroY}
+        stroke="#52525b"
+        strokeDasharray="2,2"
+      />
+      {buckets.map((b, i) => {
+        const v = Number(b.realized);
+        const x =
+          padX +
+          (buckets.length === 1
+            ? innerW / 2 - barW / 2
+            : (i * innerW) / buckets.length + (innerW / buckets.length - barW) / 2);
+        const barH = (Math.abs(v) / maxAbs) * (innerH / 2);
+        const y = v >= 0 ? zeroY - barH : zeroY;
+        const color = v >= 0 ? "#34d399" : "#f87171";
+        return (
+          <g key={b.bucket_start}>
+            <rect x={x} y={y} width={barW} height={barH || 1} fill={color}>
+              <title>
+                {formatBucketLabel(b.bucket_start, grain)} · {currency}
+                {v.toFixed(2)} · {b.wins}W/{b.losses}L
+              </title>
+            </rect>
+            <text
+              x={x + barW / 2}
+              y={height - 4}
+              textAnchor="middle"
+              fontSize="9"
+              fill="#a1a1aa"
+            >
+              {formatBucketLabel(b.bucket_start, grain)}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function PnlCard() {
+  const [grain, setGrain] = useState<PnlGrain>("month");
+  const { data: account } = useAccountQuery();
+  const { data, isLoading, isError } = usePnlSeriesQuery(grain);
+  const currency = account?.currency === "EUR" ? "€" : "$";
+  const total = data ? Number(data.total_realized) : 0;
+  const totalTone =
+    total > 0 ? "text-emerald-400" : total < 0 ? "text-red-400" : "";
+  return (
+    <Card className="lg:col-span-2 xl:col-span-3">
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <CardTitle className="text-base">Realized P&amp;L · {grain}</CardTitle>
+            <CardDescription className="text-xs">
+              {isLoading
+                ? "Loading…"
+                : data
+                  ? `${data.total_closed} closed · ${data.total_wins}W / ${data.total_losses}L`
+                  : "—"}
+            </CardDescription>
+          </div>
+          <div className="flex gap-1">
+            {(["month", "year"] as const).map((g) => (
+              <Button
+                key={g}
+                size="sm"
+                variant={grain === g ? "default" : "outline"}
+                onClick={() => setGrain(g)}
+                className="h-7 text-[11px] px-2"
+              >
+                {g === "month" ? "Monthly" : "Yearly"}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex items-baseline gap-3">
+          <span className={`text-2xl font-semibold tabular-nums ${totalTone}`}>
+            {total >= 0 ? "+" : ""}
+            {formatMoney(total, currency)}
+          </span>
+          <span className="text-[10px] uppercase text-muted-foreground tracking-wide">
+            All time
+          </span>
+        </div>
+        {isError || !data ? (
+          <p className="text-sm text-muted-foreground">
+            P&amp;L unavailable. Check the API logs.
+          </p>
+        ) : (
+          <PnlBars buckets={data.buckets} grain={grain} currency={currency} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── orchestrator runs entry card ───────────────────────────────────────────
+
+function RunsCard() {
+  const { data, isLoading } = useRunsListQuery(20, 0);
+  const runs = data ?? [];
+  const last = runs[0];
+  const completed = runs.filter((r) => r.status === "completed").length;
+  const failed = runs.filter((r) => r.status === "failed").length;
+  const running = runs.some((r) => r.status === "running");
+  return (
+    <Card
+      className="cursor-pointer hover:bg-accent/30 transition-colors"
+      onClick={() => {
+        window.location.hash = "#/runs";
+      }}
+    >
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base">Orchestrator runs</CardTitle>
+          {running ? <Badge variant="secondary">running</Badge> : null}
+        </div>
+        <CardDescription className="text-xs">
+          {isLoading
+            ? "Loading…"
+            : runs.length === 0
+              ? "No runs yet"
+              : `${runs.length} recent · ${completed}✓ ${failed}✗ · tap to inspect`}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-1">
+        {last ? (
+          <>
+            <div className="flex items-baseline justify-between">
+              <span className="text-xs uppercase text-muted-foreground">
+                Last
+              </span>
+              <span className="font-mono text-sm">#{last.id}</span>
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {formatRelative(last.started_at)} · {last.status}
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Pipeline hasn't fired. Trigger via Run-now on the Pipeline card.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ── page composition ──────────────────────────────────────────────────────
 
 export function DashboardPage() {
@@ -479,8 +816,11 @@ export function DashboardPage() {
           </p>
         </header>
         <div className="grid gap-4 grid-cols-1 lg:grid-cols-2 xl:grid-cols-3">
+          <EquityCard />
+          <PnlCard />
           <AccountCard />
           <PipelineCard />
+          <RunsCard />
           <TradesCard />
           <LlmCard />
           <EpicsCard />

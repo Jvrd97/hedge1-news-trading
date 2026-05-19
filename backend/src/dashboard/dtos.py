@@ -108,6 +108,7 @@ class LLMCallWithNewsDTO(BaseModel):
     completion_tokens: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
+    run_id: int | None
     created_at: datetime
 
     @field_serializer("qwen_confidence")
@@ -132,6 +133,7 @@ class LLMCallWithNewsDTO(BaseModel):
             completion_tokens=row.completion_tokens,
             cost_usd=row.cost_usd,
             raw_response=row.raw_response,
+            run_id=row.run_id,
             created_at=row.created_at,
         )
 
@@ -237,3 +239,142 @@ class AccountDTO(BaseModel):
             equity=snap.equity,
             synced_at=snap.synced_at,
         )
+
+
+class EquityPointDTO(BaseModel):
+    """One point on the equity curve. `equity = balance + profit_loss`."""
+
+    synced_at: datetime
+    equity: Decimal
+    balance: Decimal
+    profit_loss: Decimal
+
+    @field_serializer("equity", "balance", "profit_loss")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class EpicStatsDTO(BaseModel):
+    """All-time stats for one Capital.com epic.
+
+    Composed at the dashboard layer from `analysis` (signals_count via
+    `signal_ids_by_epic`) and `execution` (intents/filled/closed/wins/losses
+    via `execution_stats_for_signal_ids`) so neither module reads the other's
+    tables (ADR-0003). Rates are `None` when their denominator is zero so the
+    UI can render "—" instead of NaN.
+    """
+
+    epic: str
+    signals_count: int
+    intents_count: int
+    filled: int
+    closed: int
+    wins: int
+    losses: int
+    realized: Decimal
+    execution_rate: float | None
+    win_rate: float | None
+
+    @field_serializer("realized")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class RunSummaryDTO(BaseModel):
+    """One row in the dashboard runs table."""
+
+    id: int
+    started_at: datetime
+    finished_at: datetime | None
+    status: str
+    error: str | None
+
+
+class RunDetailDTO(BaseModel):
+    """Full drill-down for one orchestrator run.
+
+    Composed at the dashboard layer from `orchestrator` (base fields),
+    `analysis` (news/signals/cost), and `execution` (trade outcomes) so each
+    module keeps ownership of its own tables (ADR-0003).
+
+    `execution_rate` = filled / signals_count when signals_count > 0 else None.
+    `win_rate` = wins / closed when closed > 0 else None.
+    """
+
+    id: int
+    started_at: datetime
+    finished_at: datetime | None
+    status: str
+    error: str | None
+    news_count: int
+    signals_count: int
+    llm_calls_count: int
+    cost_usd_total: Decimal
+    intents_count: int
+    filled: int
+    closed: int
+    wins: int
+    losses: int
+    realized: Decimal
+    execution_rate: float | None
+    win_rate: float | None
+
+    @field_serializer("cost_usd_total", "realized")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class PnlBucketDTO(BaseModel):
+    """Realized P&L for one time bucket (month or year)."""
+
+    bucket_start: datetime
+    realized: Decimal
+    wins: int
+    losses: int
+    closed: int
+
+    @field_serializer("realized")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class PnlSeriesDTO(BaseModel):
+    """JSON shape for GET /api/dashboard/pnl.
+
+    `grain` is echoed back so the frontend can label bars without re-deriving.
+    `buckets` are oldest-first; totals are convenience sums across the whole
+    series (independent of the bucket grain).
+    """
+
+    grain: str
+    buckets: list[PnlBucketDTO]
+    total_realized: Decimal
+    total_wins: int
+    total_losses: int
+    total_closed: int
+
+    @field_serializer("total_realized")
+    def _decimal_to_str(self, value: Decimal) -> str:
+        return str(value)
+
+
+class EquitySeriesDTO(BaseModel):
+    """JSON shape for GET /api/dashboard/equity.
+
+    `points` are the in-window snapshots ordered oldest-first (chart series).
+    `ath` / `atl` are all-time extremes computed across the full history,
+    independent of the window — so the dashboard can show "+€12.40 above ATL"
+    even when the visible window only spans the last 24h.
+    """
+
+    currency: str | None
+    points: list[EquityPointDTO]
+    ath: Decimal | None = Field(description="All-time highest equity")
+    atl: Decimal | None = Field(description="All-time lowest equity")
+    ath_at: datetime | None
+    atl_at: datetime | None
+    current: Decimal | None
+
+    @field_serializer("ath", "atl", "current")
+    def _opt_decimal_to_str(self, value: Decimal | None) -> str | None:
+        return None if value is None else str(value)

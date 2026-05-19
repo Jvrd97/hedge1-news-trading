@@ -16,6 +16,7 @@ import { EpicsPage } from "@/pages/EpicsPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { NewsPage } from "@/pages/NewsPage";
+import { RunsPage } from "@/pages/RunsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
 import { TickersPage } from "@/pages/TickersPage";
 import { TradesPage } from "@/pages/TradesPage";
@@ -39,6 +40,7 @@ type Route =
   | "trades"
   | "tickers"
   | "epics"
+  | "runs"
   | "ai"
   | "account"
   | "logs"
@@ -52,6 +54,7 @@ const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
   { key: "trades", label: "Trades" },
   { key: "tickers", label: "Tickers" },
   { key: "epics", label: "Epics" },
+  { key: "runs", label: "Runs" },
   { key: "ai", label: "AI" },
   { key: "account", label: "Account" },
   { key: "logs", label: "Logs" },
@@ -372,6 +375,8 @@ export function App() {
           <TickersPage />
         ) : route === "epics" ? (
           <EpicsPage />
+        ) : route === "runs" ? (
+          <RunsPage />
         ) : route === "ai" ? (
           <AiPage />
         ) : route === "account" ? (

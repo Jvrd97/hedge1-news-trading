@@ -21,19 +21,20 @@ from src.execution.api import (
 )
 from src.portfolio.api import PortfolioService
 from src.shared.clients.capital_com import CapitalClient, DealingRules
-from src.shared.clients.capital_com.repo import get_tradeable_epics
+from src.shared.clients.capital_com.repo import (
+    get_leverage_for_epic,
+    get_tradeable_epics,
+)
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
 
-# Temporary global notional multiplier. A €1000 demo balance x max_position_pct
-# x confidence is too small to clear most epics' `min_deal_size` (indices and
-# OIL_CRUDE need ≥ 1 contract). Until each row in `capital_com_epics` carries
-# its own size multiplier (planned next), we apply a flat 100x to notional so
-# trades can actually open in demo. This effectively assumes ~100x leverage —
-# fine for demo, MUST go before live trading is enabled.
-# TODO(epic-sizing): replace with capital_com_epics.size_multiplier column.
-_DEMO_NOTIONAL_MULTIPLIER: Decimal = Decimal("100")
+# Default leverage applied when an epic row has no per-instrument override
+# in `capital_com_epics.leverage`. Tuned for the €1000 demo balance so that
+# notional x confidence clears the broker's `min_deal_size` for indices/OIL.
+# Per-epic overrides are set via the Epics admin UI (PATCH /api/epics/<epic>).
+_DEFAULT_LEVERAGE: Decimal = Decimal("20")
+
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,16 @@ def _meets_min_distance(
     )
 
 
+async def _resolve_leverage(session: AsyncSession, epic_name: str) -> Decimal:
+    """Per-epic leverage from `capital_com_epics.leverage`, or the default.
+
+    Async only because the lookup is a SQL read — kept out of `_compute_size`
+    so the sizing maths stays a pure, easily unit-testable helper.
+    """
+    stored = await get_leverage_for_epic(session, epic_name)
+    return Decimal(str(stored)) if stored is not None else _DEFAULT_LEVERAGE
+
+
 def _compute_size(
     *,
     equity: Decimal,
@@ -82,18 +93,18 @@ def _compute_size(
     confidence: Decimal,
     mid_price: Decimal,
     deal_size_step: Decimal,
+    leverage: Decimal,
 ) -> Decimal:
     """Position size in instrument units, rounded DOWN to the broker's deal step.
 
     ``max_position_pct`` is a fraction of equity (e.g. ``0.02`` = 2%), so
-    ``notional = equity * max_position_pct * confidence`` and
-    ``size = notional / mid_price``. Leverage is treated as 1x in slice #1 — the
-    Capital client does not yet expose per-instrument leverage. Returns
-    ``Decimal("0")`` for a non-positive price or step (caller then rejects).
+    ``notional = equity * max_position_pct * confidence * leverage`` and
+    ``size = notional / mid_price``. Returns ``Decimal("0")`` for a non-positive
+    price or step (caller then rejects).
     """
     if mid_price <= 0 or deal_size_step <= 0:
         return Decimal("0")
-    notional = equity * max_position_pct * confidence * _DEMO_NOTIONAL_MULTIPLIER
+    notional = equity * max_position_pct * confidence * leverage
     raw_size = notional / mid_price
     steps = (raw_size / deal_size_step).to_integral_value(rounding=ROUND_DOWN)
     return steps * deal_size_step
@@ -167,12 +178,14 @@ class RiskServiceImpl:
             logger.warning("risk_skip_min_distance signal_id=%d", signal.id)
             return None
 
+        leverage = await _resolve_leverage(self._session, epic)
         size = _compute_size(
             equity=inputs.equity,
             max_position_pct=self._max_position_pct,
             confidence=signal.confidence,
             mid_price=inputs.quote.mid(),
             deal_size_step=inputs.dealing_rules.deal_size_step,
+            leverage=leverage,
         )
         if size < inputs.dealing_rules.min_deal_size:
             logger.warning(

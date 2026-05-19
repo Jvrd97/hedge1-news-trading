@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,10 +46,26 @@ async def latest_account_snapshot(session: AsyncSession) -> AccountSnapshotDTO:
     return snapshot_to_dto(row)
 
 
+async def list_account_snapshots(
+    session: AsyncSession,
+    *,
+    since: datetime | None = None,
+) -> list[AccountSnapshotDTO]:
+    """Equity-curve series, oldest first. Empty list when no snapshots exist.
+
+    Cross-module accessor for the dashboard equity card (ADR-0003): the
+    dashboard never reads `account_snapshots` directly. `since` filters the
+    window — callers pass `None` to derive all-time high/low.
+    """
+    rows = await repo.list_snapshots(session, since=since)
+    return [snapshot_to_dto(row) for row in rows]
+
+
 __all__ = [
     "AccountSnapshotDTO",
     "NoSnapshotError",
     "PortfolioService",
     "latest_account_snapshot",
+    "list_account_snapshots",
     "portfolio_service_cm",
 ]
