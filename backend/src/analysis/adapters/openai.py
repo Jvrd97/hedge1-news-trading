@@ -28,6 +28,26 @@ from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
 
+
+def log_cached_prompt_tokens(model: str, usage: dict[str, Any]) -> None:
+    """Surface prompt-cache hits when the provider reports them.
+
+    OpenAI / DeepSeek / Gemini auto-cache a stable prompt prefix (our news
+    pack leads the prompt, the transcript trails it). The cached count rides in
+    `usage.prompt_tokens_details.cached_tokens`; logging it lets us confirm the
+    consilium is paying the discounted rate on the resent pack rather than full
+    price every turn (A in the full-text plan)."""
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        return
+    raw = details.get("cached_tokens")
+    cached = int(raw) if isinstance(raw, (int, float)) else 0
+    if cached > 0:
+        logger.info(
+            "consilium prompt cache hit model=%s cached_tokens=%d", model, cached
+        )
+
+
 _CHAT_URL = "https://api.openai.com/v1/chat/completions"
 
 # Sole filter tier — the Qwen primary was removed (unreliable in current env).
@@ -366,9 +386,10 @@ async def _openai_call(
     except Exception as exc:
         logger.warning("openai consilium call failed — fail-closed: %s", exc)
         return None
-    usage: dict[str, int] = data.get("usage", {})
+    usage: dict[str, Any] = data.get("usage", {}) or {}
     prompt_tokens = int(usage.get("prompt_tokens", 0))
     completion_tokens = int(usage.get("completion_tokens", 0))
+    log_cached_prompt_tokens(model, usage)
     cost_usd = (
         Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_GPT55
         + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_GPT55

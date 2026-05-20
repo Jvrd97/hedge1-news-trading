@@ -66,6 +66,21 @@ logger = logging.getLogger(__name__)
 # Module-level so it shows up in structured logs (ADR-0016).
 _CRITICAL_ALERT = "critical_alert"
 
+# Per-article body cap in the consilium prompt. The scraped `full_text` gives
+# agents real substance over the Currents `snippet`, but the pack is resent on
+# every turn, so an uncapped body multiplies token spend against the daily LLM
+# cap (ADR-0015). The lede carries the gist; 2000 chars ≈ 500 tokens/article.
+_FULLTEXT_PROMPT_CAP = 2000
+
+
+def _consilium_body(item: ClassifiedNewsItem) -> str:
+    """Pick the article text shown to the consilium: the scraped body (capped),
+    falling back to the Currents snippet when the scrape was blocked
+    (`full_text is None`, e.g. publisher 403/404)."""
+    if item.full_text:
+        return item.full_text[:_FULLTEXT_PROMPT_CAP]
+    return item.snippet
+
 
 class AnalysisServiceImpl:
     def __init__(
@@ -235,6 +250,7 @@ class AnalysisServiceImpl:
                         direction=c.direction,
                         confidence=c.confidence,
                         published_at=news.published_at,
+                        full_text=news.full_text,
                     )
                 )
         return by_asset
@@ -270,7 +286,7 @@ class AnalysisServiceImpl:
             classified_items, key=lambda i: (i.published_at, i.news_id)
         )
         news_items: list[tuple[str, str, str, Decimal]] = [
-            (item.title, item.snippet, item.direction, item.confidence)
+            (item.title, _consilium_body(item), item.direction, item.confidence)
             for item in ordered_items
         ]
         moderator = Moderator(

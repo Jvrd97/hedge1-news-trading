@@ -30,6 +30,7 @@ from src.analysis.adapters.openai import (
     _post_with_429_retry,
     _prompt_messages,
     _vote_from_parsed,
+    log_cached_prompt_tokens,
 )
 from src.analysis.concurrency import openai_semaphore
 from src.analysis.consilium.schemas import ChatReply, VoteReply
@@ -167,6 +168,7 @@ class OpenRouterClient:
         usage: dict[str, object] = data.get("usage", {}) or {}
         prompt_tokens = _safe_int(usage.get("prompt_tokens"))
         completion_tokens = _safe_int(usage.get("completion_tokens"))
+        log_cached_prompt_tokens(self._model, usage)
         cost_usd = _extract_cost_usd(usage, prompt_tokens, completion_tokens)
         if cost_tracker is not None:
             await cost_tracker.record(cost_usd)
@@ -277,6 +279,7 @@ class OpenRouterClient:
         usage: dict[str, object] = data.get("usage", {}) or {}
         prompt_tokens = _safe_int(usage.get("prompt_tokens"))
         completion_tokens = _safe_int(usage.get("completion_tokens"))
+        log_cached_prompt_tokens(self._model, usage)
         cost_usd = _extract_cost_usd(usage, prompt_tokens, completion_tokens)
         if cost_tracker is not None:
             await cost_tracker.record(cost_usd)

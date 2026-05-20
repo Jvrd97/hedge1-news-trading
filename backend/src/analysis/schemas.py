@@ -124,6 +124,9 @@ class ClassifiedNewsItem:
     direction: str
     confidence: Decimal
     published_at: datetime
+    # Scraped article body. None when the publisher blocked the scrape (403/404)
+    # — the consilium pack falls back to `snippet` in that case.
+    full_text: str | None = None
 
 
 @dataclass(frozen=True)

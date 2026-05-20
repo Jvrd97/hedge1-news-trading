@@ -365,9 +365,13 @@ def _render_context(
     rsi: Decimal | None,
     sma: Decimal | None,
 ) -> str:
-    pack = "\n".join(
-        f"- [{d} {float(c):.2f}] {title}: {snippet or '(no snippet)'}"
-        for title, snippet, d, c in news_items
+    # The second tuple element is the article body — scraped `full_text`
+    # (capped) when available, else the Currents snippet (analysis.services
+    # picks it). Each item is rendered on its own block so a full body stays
+    # readable in the prompt.
+    pack = "\n\n".join(
+        f"- [{d} {float(c):.2f}] {title}\n  {body or '(no body)'}"
+        for title, body, d, c in news_items
     ) or "(no news)"
     return (
         f"Asset: {asset}\n"
