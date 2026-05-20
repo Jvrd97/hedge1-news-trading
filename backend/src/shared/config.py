@@ -76,7 +76,7 @@ class Settings(BaseSettings):
         description="OpenRouter model slug for the consilium analyst (DeepSeek).",
     )
     consilium_critic_model: str = Field(
-        default="google/gemini-pro-latest",
+        default="~google/gemini-pro-latest",
         description=(
             "OpenRouter model slug for the consilium critic (Gemini). The "
             "critic holds the veto in the aggregation rule (consilium-04)."
