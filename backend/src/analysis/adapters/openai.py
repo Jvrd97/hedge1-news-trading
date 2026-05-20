@@ -399,6 +399,25 @@ async def _openai_call(
     return data, prompt_tokens, completion_tokens, cost_usd
 
 
+_CONFIDENCE_MAX = Decimal("1")
+_PERCENT_DIVISOR = Decimal("100")
+
+
+def _normalize_confidence(value: Decimal | None) -> Decimal | None:
+    """Coerce a model confidence into [0, 1].
+
+    Models are inconsistent about scale: a `0.75` and a `75` both mean "75%".
+    The verdict/synthesis columns are NUMERIC(5,4) (abs < 10), so a percent-
+    scale value overflows on commit and aborts the whole synth wave. Treat any
+    value > 1 as a percent and rescale, then clamp."""
+    if value is None:
+        return None
+    rescaled = value / _PERCENT_DIVISOR if value > _CONFIDENCE_MAX else value
+    if rescaled < 0:
+        return Decimal("0")
+    return min(rescaled, _CONFIDENCE_MAX)
+
+
 def _vote_from_parsed(
     parsed: dict[str, Any],
     *,
@@ -419,7 +438,7 @@ def _vote_from_parsed(
     def _opt_decimal(value: object) -> Decimal | None:
         return Decimal(str(value)) if isinstance(value, (int, float)) else None
 
-    confidence = _opt_decimal(parsed.get("confidence"))
+    confidence = _normalize_confidence(_opt_decimal(parsed.get("confidence")))
     rationale = parsed.get("rationale")
     if not isinstance(rationale, str):
         rationale = None
