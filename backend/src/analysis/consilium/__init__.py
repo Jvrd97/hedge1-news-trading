@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from src.analysis.consilium.aggregator import AggregatedDecision, aggregate
 from src.analysis.consilium.moderator import (
+    ANALYST_AGENT,
     CONSILIUM_ROUNDS,
-    DEEPSEEK_AGENT,
-    GEMINI_AGENT,
-    GPT_AGENT,
+    COORDINATOR_AGENT,
+    CRITIC_AGENT,
     HARD_CAP_TURNS,
     MAX_TURNS_PER_AGENT,
     MIN_TURNS_PER_AGENT,
@@ -22,10 +22,10 @@ from src.analysis.consilium.moderator import (
 from src.analysis.consilium.schemas import ConsiliumResult, Turn, Verdict
 
 __all__ = [
+    "ANALYST_AGENT",
     "CONSILIUM_ROUNDS",
-    "DEEPSEEK_AGENT",
-    "GEMINI_AGENT",
-    "GPT_AGENT",
+    "COORDINATOR_AGENT",
+    "CRITIC_AGENT",
     "HARD_CAP_TURNS",
     "MAX_TURNS_PER_AGENT",
     "MIN_TURNS_PER_AGENT",

@@ -15,9 +15,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from src.analysis.consilium import (
-    DEEPSEEK_AGENT,
-    GEMINI_AGENT,
-    GPT_AGENT,
+    ANALYST_AGENT,
+    CRITIC_AGENT,
+    COORDINATOR_AGENT,
     MIN_TURNS_PER_AGENT,
     Moderator,
 )
@@ -67,12 +67,12 @@ def _agent(*, vote: VoteReply, consensus: bool | None = None) -> AsyncMock:
 
 def _moderator(coordinator: AsyncMock, deepseek: AsyncMock, gemini: AsyncMock) -> Moderator:
     return Moderator(
-        coordinator=(GPT_AGENT, "coordinator", coordinator),
+        coordinator=(COORDINATOR_AGENT, "coordinator", coordinator),
         analysts=[
-            (DEEPSEEK_AGENT, "analyst", deepseek),
-            (GEMINI_AGENT, "critic", gemini),
+            (ANALYST_AGENT, "analyst", deepseek),
+            (CRITIC_AGENT, "critic", gemini),
         ],
-        critic_agent=GEMINI_AGENT,
+        critic_agent=CRITIC_AGENT,
         veto_threshold=0.8,
     )
 
@@ -158,7 +158,7 @@ async def test_early_stop_respects_min_turns_then_stops() -> None:
     per_agent: dict[str, int] = {}
     for turn in result.turns:
         per_agent[turn.agent] = per_agent.get(turn.agent, 0) + 1
-    for agent in (GPT_AGENT, DEEPSEEK_AGENT, GEMINI_AGENT):
+    for agent in (COORDINATOR_AGENT, ANALYST_AGENT, CRITIC_AGENT):
         assert per_agent[agent] >= MIN_TURNS_PER_AGENT
     # Consensus probe is only consulted after the floor, so it fired.
     assert coordinator.check_consensus.await_count >= 1
@@ -178,9 +178,9 @@ async def test_majority_buy_drives_synthesis_with_coordinator_prices() -> None:
     # Prices come from the coordinator's vote.
     assert result.synthesis.entry_price_estimate == Decimal("5800")
     assert {v.agent for v in result.verdicts} == {
-        GPT_AGENT,
-        DEEPSEEK_AGENT,
-        GEMINI_AGENT,
+        COORDINATOR_AGENT,
+        ANALYST_AGENT,
+        CRITIC_AGENT,
     }
 
 
@@ -193,7 +193,7 @@ async def test_gemini_veto_forces_none_and_marks_verdict() -> None:
 
     assert result is not None
     assert result.synthesis.direction == "NONE"
-    gemini_verdict = next(v for v in result.verdicts if v.agent == GEMINI_AGENT)
+    gemini_verdict = next(v for v in result.verdicts if v.agent == CRITIC_AGENT)
     assert gemini_verdict.has_veto is True
 
 
@@ -218,8 +218,8 @@ async def test_failed_analyst_vote_degrades_run() -> None:
 
     assert result is not None
     assert result.degraded is True
-    assert GEMINI_AGENT in (result.degraded_reason or "")
-    assert {v.agent for v in result.verdicts} == {GPT_AGENT, DEEPSEEK_AGENT}
+    assert CRITIC_AGENT in (result.degraded_reason or "")
+    assert {v.agent for v in result.verdicts} == {COORDINATOR_AGENT, ANALYST_AGENT}
 
 
 async def test_all_chat_failing_returns_none() -> None:
@@ -239,8 +239,8 @@ async def test_constructor_rejects_unknown_critic() -> None:
     deepseek = _agent(vote=_vote("BUY", 0.7))
     with pytest.raises(ValueError, match="critic"):
         Moderator(
-            coordinator=(GPT_AGENT, "coordinator", coordinator),
-            analysts=[(DEEPSEEK_AGENT, "analyst", deepseek)],
+            coordinator=(COORDINATOR_AGENT, "coordinator", coordinator),
+            analysts=[(ANALYST_AGENT, "analyst", deepseek)],
             critic_agent="NONEXISTENT",
             veto_threshold=0.8,
         )

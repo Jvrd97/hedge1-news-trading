@@ -39,9 +39,9 @@ from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.concurrency import db_semaphore
 from src.analysis.consilium import (
-    DEEPSEEK_AGENT,
-    GEMINI_AGENT,
-    GPT_AGENT,
+    ANALYST_AGENT,
+    COORDINATOR_AGENT,
+    CRITIC_AGENT,
     ConsiliumResult,
     Moderator,
     Turn,
@@ -92,6 +92,7 @@ class AnalysisServiceImpl:
         daily_budget_usd: Decimal,
         openai_api_key: str | None,
         openrouter_api_key: str | None,
+        coordinator_model: str,
         analyst_model: str,
         critic_model: str,
         veto_threshold: float,
@@ -99,10 +100,16 @@ class AnalysisServiceImpl:
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
+        # Stages 1-2 (filter + classify) stay on gpt-4o-mini via OpenAIClient.
         self._openai = OpenAIClient(http, openai_api_key)
-        # Consilium analyst (DeepSeek) + critic (Gemini), both via OpenRouter.
-        # The mandatory-key check happens at `analysis_service_cm` entry so a
+        # Stage 3 consilium: three seats (coordinator/analyst/critic), each an
+        # OpenRouter client. v1 points all three at DeepSeek (cheap; roles do
+        # the differentiating) but the per-seat model is configurable. The
+        # mandatory-key check happens at `analysis_service_cm` entry so a
         # misconfigured run fails fast rather than at the first synthesis.
+        self._coordinator = OpenRouterClient(
+            http, openrouter_api_key, model=coordinator_model
+        )
         self._analyst = OpenRouterClient(
             http, openrouter_api_key, model=analyst_model
         )
@@ -290,12 +297,12 @@ class AnalysisServiceImpl:
             for item in ordered_items
         ]
         moderator = Moderator(
-            coordinator=(GPT_AGENT, "coordinator", self._openai),
+            coordinator=(COORDINATOR_AGENT, "coordinator", self._coordinator),
             analysts=[
-                (DEEPSEEK_AGENT, "analyst", self._analyst),
-                (GEMINI_AGENT, "critic", self._critic),
+                (ANALYST_AGENT, "analyst", self._analyst),
+                (CRITIC_AGENT, "critic", self._critic),
             ],
-            critic_agent=GEMINI_AGENT,
+            critic_agent=CRITIC_AGENT,
             veto_threshold=self._veto_threshold,
         )
         try:

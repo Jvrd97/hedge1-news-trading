@@ -164,6 +164,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
                     openai_api_key=settings.openai_api_key,
                     openrouter_api_key=settings.openrouter_api_key,
+                    coordinator_model=settings.consilium_coordinator_model,
                     analyst_model=settings.consilium_analyst_model,
                     critic_model=settings.consilium_critic_model,
                     veto_threshold=settings.consilium_veto_threshold,

@@ -70,8 +70,9 @@ def _svc() -> AnalysisServiceImpl:
         daily_budget_usd=Decimal("10"),
         openai_api_key="k",
         openrouter_api_key="k",
+        coordinator_model="deepseek/x",
         analyst_model="deepseek/x",
-        critic_model="~google/gemini-pro-latest",
+        critic_model="deepseek/x",
         veto_threshold=0.8,
         classifier_assets=("GOLD",),
     )
@@ -93,8 +94,8 @@ async def test_run_synth_wave_streams_turns_into_progress(
 ) -> None:
     progress.start()
     svc = _svc()
-    # Swap the three consilium adapters for deterministic mocks.
-    svc._openai = _agent(_vote("BUY", with_prices=True), consensus=True)
+    # Swap the three consilium seats for deterministic mocks.
+    svc._coordinator = _agent(_vote("BUY", with_prices=True), consensus=True)
     svc._analyst = _agent(_vote("BUY"))
     svc._critic = _agent(_vote("SELL"))
 
@@ -147,12 +148,12 @@ async def test_run_synth_wave_streams_turns_into_progress(
     assert snap["consilium_turns"], "expected live turns in snapshot"
     assert all(t["asset"] == "GOLD" for t in snap["consilium_turns"])
     assert {t["agent"] for t in snap["consilium_turns"]} == {
-        "GPT",
-        "DEEPSEEK",
-        "GEMINI",
+        "COORDINATOR",
+        "ANALYST",
+        "CRITIC",
     }
     assert {v["agent"] for v in snap["consilium_verdicts"]} == {
-        "GPT",
-        "DEEPSEEK",
-        "GEMINI",
+        "COORDINATOR",
+        "ANALYST",
+        "CRITIC",
     }

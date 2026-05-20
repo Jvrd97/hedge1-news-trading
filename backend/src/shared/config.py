@@ -71,15 +71,23 @@ class Settings(BaseSettings):
             "(consilium-03+); absence raises at analysis_service_cm entry."
         ),
     )
+    consilium_coordinator_model: str = Field(
+        default="deepseek/deepseek-v4-pro",
+        description=(
+            "OpenRouter model slug for the consilium coordinator seat. v1 runs "
+            "all three seats on DeepSeek (roles differentiate them); overridable "
+            "per seat."
+        ),
+    )
     consilium_analyst_model: str = Field(
         default="deepseek/deepseek-v4-pro",
-        description="OpenRouter model slug for the consilium analyst (DeepSeek).",
+        description="OpenRouter model slug for the consilium analyst seat.",
     )
     consilium_critic_model: str = Field(
-        default="~google/gemini-pro-latest",
+        default="deepseek/deepseek-v4-pro",
         description=(
-            "OpenRouter model slug for the consilium critic (Gemini). The "
-            "critic holds the veto in the aggregation rule (consilium-04)."
+            "OpenRouter model slug for the consilium critic seat. The critic "
+            "holds the veto in the aggregation rule (consilium-04)."
         ),
     )
     consilium_veto_threshold: float = Field(
@@ -90,7 +98,7 @@ class Settings(BaseSettings):
         ),
     )
     daily_llm_budget_usd: float = Field(
-        default=1.0,
+        default=5.0,
         description="Maximum USD spend on LLM calls per calendar day.",
     )
     max_position_pct: Decimal = Field(

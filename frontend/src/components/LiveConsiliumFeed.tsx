@@ -17,20 +17,20 @@ interface AgentTone {
 }
 
 const AGENT_TONES: Record<string, AgentTone> = {
-  GPT: {
+  COORDINATOR: {
     border: "border-blue-500",
     badge: "bg-blue-500/15 text-blue-300",
-    label: "GPT",
+    label: "Coordinator",
   },
-  DEEPSEEK: {
+  ANALYST: {
     border: "border-purple-500",
     badge: "bg-purple-500/15 text-purple-300",
-    label: "DeepSeek",
+    label: "Analyst",
   },
-  GEMINI: {
+  CRITIC: {
     border: "border-amber-500",
     badge: "bg-amber-500/15 text-amber-300",
-    label: "Gemini",
+    label: "Critic",
   },
 };
 

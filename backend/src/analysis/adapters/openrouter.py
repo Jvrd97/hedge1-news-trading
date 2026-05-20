@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from src.analysis.adapters.openai import (
+    _CONSENSUS_JSON_SCHEMA,
     _SYNTHESIZER_JSON_SCHEMA,
     _SYNTHESIZER_SYSTEM_PROMPT,
     _VOTE_JSON_SCHEMA,
@@ -307,6 +308,33 @@ class OpenRouterClient:
             cost_usd=cost_usd,
             raw_response=data,
         )
+
+    async def check_consensus(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        cost_tracker: CostTracker | None = None,
+    ) -> bool:
+        """Coordinator early-stop probe (mirrors OpenAIClient.check_consensus):
+        True when the model judges the discussion has converged. Fail-closed to
+        False (keep talking) on any API error — lets a DeepSeek coordinator
+        drive the loop without the GPT adapter."""
+        result = await self._call(
+            messages,
+            response_format={
+                "type": "json_schema",
+                "json_schema": _CONSENSUS_JSON_SCHEMA,
+            },
+            cost_tracker=cost_tracker,
+        )
+        if result is None:
+            return False
+        data, _pt, _ct, _cost = result
+        try:
+            parsed = json.loads(data["choices"][0]["message"]["content"])
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return False
+        return bool(parsed.get("early_stop", False))
 
     async def final_vote(
         self,

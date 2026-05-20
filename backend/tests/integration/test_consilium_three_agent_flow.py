@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from src.analysis.consilium import DEEPSEEK_AGENT, GEMINI_AGENT, GPT_AGENT
+from src.analysis.consilium import ANALYST_AGENT, COORDINATOR_AGENT, CRITIC_AGENT
 from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.models import AssetSynthesis, ConsiliumVerdict, Signal
 from src.analysis.schemas import ClassifiedNewsItem
@@ -138,8 +138,9 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
         daily_budget_usd=Decimal("10"),
         openai_api_key="unused",
         openrouter_api_key="unused",
+        coordinator_model="deepseek/deepseek-v4-pro",
         analyst_model="deepseek/deepseek-v4-pro",
-        critic_model="google/gemini-pro-latest",
+        critic_model="deepseek/deepseek-v4-pro",
         veto_threshold=0.8,
         classifier_assets=("US500",),
     )
@@ -172,7 +173,7 @@ async def test_majority_buy_persists_synthesis_verdicts_and_signal(
     tick_id = await _insert_run(test_engine)
     news_id = await _insert_news(test_engine, "a")
     svc = _make_service(test_engine)
-    svc._openai = _client(_vote("BUY", 0.9, prices=True), coordinator=True)
+    svc._coordinator = _client(_vote("BUY", 0.9, prices=True), coordinator=True)
     svc._analyst = _client(_vote("BUY", 0.7, prices=False))
     svc._critic = _client(_vote("SELL", 0.5, prices=False))
 
@@ -197,9 +198,9 @@ async def test_majority_buy_persists_synthesis_verdicts_and_signal(
     assert synth.direction == "BUY"
     assert synth.confidence == Decimal("0.8000")  # mean(0.9, 0.7)
     assert {v.agent for v in verdicts} == {
-        GPT_AGENT,
-        DEEPSEEK_AGENT,
-        GEMINI_AGENT,
+        COORDINATOR_AGENT,
+        ANALYST_AGENT,
+        CRITIC_AGENT,
     }
     assert len(signals) == 1
     assert signals[0].direction == "BUY"
@@ -211,7 +212,7 @@ async def test_gemini_veto_persists_none_and_no_signal(
     tick_id = await _insert_run(test_engine)
     news_id = await _insert_news(test_engine, "b")
     svc = _make_service(test_engine)
-    svc._openai = _client(_vote("BUY", 0.9, prices=True), coordinator=True)
+    svc._coordinator = _client(_vote("BUY", 0.9, prices=True), coordinator=True)
     svc._analyst = _client(_vote("BUY", 0.85, prices=False))
     svc._critic = _client(_vote(None, 0.9, prices=False))  # NONE >= threshold
 
@@ -236,5 +237,5 @@ async def test_gemini_veto_persists_none_and_no_signal(
 
     assert synth.direction is None
     assert int(signal_count) == 0
-    gemini = next(v for v in verdicts if v.agent == GEMINI_AGENT)
+    gemini = next(v for v in verdicts if v.agent == CRITIC_AGENT)
     assert gemini.has_veto is True

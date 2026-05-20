@@ -41,10 +41,13 @@ logger = logging.getLogger(__name__)
 HARD_CAP_TURNS: int = 75
 
 # Stable agent identifiers — persisted in `consilium_turns.agent` and
-# `consilium_verdicts.agent`. Append new analysts here; never rename.
-GPT_AGENT = "GPT"
-DEEPSEEK_AGENT = "DEEPSEEK"
-GEMINI_AGENT = "GEMINI"
+# `consilium_verdicts.agent`. These name the three *seats* (by role), not the
+# underlying model: the actual model rides in each Turn/Verdict `model` field,
+# so the same seat can be backed by any provider. Append new seats; never
+# rename an existing one (it would orphan historical rows).
+COORDINATOR_AGENT = "COORDINATOR"
+ANALYST_AGENT = "ANALYST"
+CRITIC_AGENT = "CRITIC"
 
 # Retained from consilium-03 for backward references; the 04 loop is bounded
 # by the per-agent floor/ceiling below rather than a fixed round count.

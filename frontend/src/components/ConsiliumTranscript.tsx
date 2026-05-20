@@ -15,16 +15,23 @@ interface AgentTone {
 }
 
 const AGENT_TONES: Record<string, AgentTone> = {
-  GPT: {
+  COORDINATOR: {
     border: "border-blue-500",
     badge: "bg-blue-500/15 text-blue-300",
-    label: "GPT",
+    label: "Coordinator",
   },
-  DEEPSEEK: {
+  ANALYST: {
     border: "border-purple-500",
     badge: "bg-purple-500/15 text-purple-300",
-    label: "DeepSeek",
+    label: "Analyst",
   },
+  CRITIC: {
+    border: "border-amber-500",
+    badge: "bg-amber-500/15 text-amber-300",
+    label: "Critic",
+  },
+  // Legacy seats from pre-stage-3 runs (GPT/DeepSeek/Gemini) fall back to the
+  // default tone — kept implicit so historical transcripts still render.
 };
 
 const DEFAULT_TONE: AgentTone = {
