@@ -6,6 +6,7 @@ import type {
   PipelineProgress as Progress,
   PipelineSynthSignal,
 } from "@/api/signals";
+import { LiveConsiliumFeed } from "@/components/LiveConsiliumFeed";
 
 const PHASE_LABEL: Record<Progress["phase"], string> = {
   idle: "Idle",
@@ -480,6 +481,8 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
   const synthSignals = progress.synth_signals ?? [];
   const wave1 = progress.wave1;
   const wave2InFlight = progress.wave2_in_flight ?? [];
+  const consiliumTurns = progress.consilium_turns ?? [];
+  const consiliumVerdicts = progress.consilium_verdicts ?? [];
 
   // Default to "synth" once the synth phase has produced anything, else
   // "filter" so the user lands on the most informative view.
@@ -649,6 +652,15 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
           );
         })}
       </div>
+
+      {running && consiliumTurns.length > 0 ? (
+        <div className="rounded-md border border-border bg-muted/10 p-3">
+          <LiveConsiliumFeed
+            turns={consiliumTurns}
+            verdicts={consiliumVerdicts}
+          />
+        </div>
+      ) : null}
 
       {drill?.kind === "filter" ? (
         <Modal

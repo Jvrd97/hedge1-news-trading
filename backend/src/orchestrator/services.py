@@ -22,6 +22,8 @@ from src.analysis.api import (
     LLMBudgetExceededError,
     Outcome,
     SynthInputs,
+    Turn,
+    Verdict,
     analysis_service_cm,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
@@ -405,6 +407,27 @@ async def _run_phase2_synth(
     def _on_start(asset: str) -> None:
         progress.wave2_start(asset)
 
+    def _on_turn(asset: str, turn: Turn) -> None:
+        progress.consilium_turn_recorded(
+            asset,
+            turn_idx=turn.turn_idx,
+            agent=turn.agent,
+            role=turn.role,
+            content=turn.content,
+            model=turn.model,
+        )
+
+    def _on_verdict(asset: str, verdict: Verdict) -> None:
+        progress.consilium_verdict_recorded(
+            asset,
+            agent=verdict.agent,
+            direction=verdict.direction,
+            confidence=(
+                float(verdict.confidence) if verdict.confidence is not None else None
+            ),
+            has_veto=verdict.has_veto,
+        )
+
     def _on_complete(
         asset: str, outcome: Outcome, inputs: SynthInputs | None
     ) -> None:
@@ -467,6 +490,8 @@ async def _run_phase2_synth(
         cost_tracker=cost_tracker,
         on_start=_on_start,
         on_complete=_on_complete,
+        on_turn=_on_turn,
+        on_verdict=_on_verdict,
     )
 
 

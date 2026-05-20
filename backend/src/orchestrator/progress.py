@@ -20,6 +20,12 @@ _SNIPPET_MAX = 280
 # Tail of finished items kept in memory; an unbounded run can process thousands
 # of news, so the feed is a bounded ring buffer (newest-first).
 _FEED_MAX = 1000
+# Live consilium transcript (consilium-07): bound the in-memory stream so a tick
+# with many assets, each up to HARD_CAP_TURNS turns, can't grow the snapshot
+# without limit. The full transcript still lands in the DB via _persist_synthesis.
+_CONSILIUM_TURNS_MAX = 150
+# Per-turn content shown live is a preview, not the archive — trim it.
+_CONSILIUM_CONTENT_MAX = 500
 
 
 @dataclass
@@ -106,6 +112,39 @@ class SynthSignal:
 
 
 @dataclass
+class ConsiliumTurn:
+    """One live consilium chat turn streamed during an active tick.
+
+    Mirrors the persisted `consilium_turns` row but trimmed for the progress
+    snapshot: `content` is capped at `_CONSILIUM_CONTENT_MAX`. `asset` ties the
+    turn to the synthesis under discussion so the UI can group by instrument.
+    """
+
+    asset: str
+    turn_idx: int
+    agent: str
+    role: str
+    content: str
+    model: str
+
+
+@dataclass
+class ConsiliumVerdict:
+    """One agent's final verdict streamed live during the vote round.
+
+    `has_veto` reflects the moderator's view at stream time (False until the
+    aggregator stamps the veto); the persisted DecisionSidePanel carries the
+    authoritative flag once the run finishes.
+    """
+
+    asset: str
+    agent: str
+    direction: str | None
+    confidence: float | None
+    has_veto: bool
+
+
+@dataclass
 class ProgressCounters:
     """Atomic-enough counters for one parallel wave (analysis slice 2).
 
@@ -164,6 +203,11 @@ class ProgressState:
     # ("Synthesizing: GOLD, US500"). Tracked as a set so duplicate adds are
     # idempotent and the rendered list is stable.
     wave2_in_flight: set[str] = field(default_factory=set)
+    # Live consilium transcript (consilium-07): bounded ring buffers, oldest
+    # first, fed by the moderator's on_turn / on_verdict observers via the
+    # orchestrator. Serialized as-is (asdict handles the nested dataclasses).
+    consilium_turns: list[ConsiliumTurn] = field(default_factory=list)
+    consilium_verdicts: list[ConsiliumVerdict] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -353,6 +397,55 @@ def wave2_start(asset: str) -> None:
 def wave2_finish(asset: str) -> None:
     """Remove `asset` from the wave-2 in-flight set."""
     _STATE.wave2_in_flight.discard(asset)
+
+
+def consilium_turn_recorded(
+    asset: str,
+    *,
+    turn_idx: int,
+    agent: str,
+    role: str,
+    content: str,
+    model: str,
+) -> None:
+    """Append one live consilium chat turn to the bounded stream.
+
+    Called from the orchestrator's `on_turn` observer (which the moderator
+    fires synchronously after each turn). Oldest entries are evicted past
+    `_CONSILIUM_TURNS_MAX` so the snapshot stays bounded across assets.
+    """
+    _STATE.consilium_turns.append(
+        ConsiliumTurn(
+            asset=asset,
+            turn_idx=turn_idx,
+            agent=agent,
+            role=role,
+            content=content[:_CONSILIUM_CONTENT_MAX],
+            model=model,
+        )
+    )
+    del _STATE.consilium_turns[:-_CONSILIUM_TURNS_MAX]
+
+
+def consilium_verdict_recorded(
+    asset: str,
+    *,
+    agent: str,
+    direction: str | None,
+    confidence: float | None,
+    has_veto: bool,
+) -> None:
+    """Append one live consilium final verdict to the bounded stream."""
+    _STATE.consilium_verdicts.append(
+        ConsiliumVerdict(
+            asset=asset,
+            agent=agent,
+            direction=direction,
+            confidence=confidence,
+            has_veto=has_veto,
+        )
+    )
+    del _STATE.consilium_verdicts[:-_CONSILIUM_TURNS_MAX]
 
 
 def finish() -> None:

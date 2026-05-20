@@ -21,7 +21,7 @@ from src.analysis.consilium import (
     MIN_TURNS_PER_AGENT,
     Moderator,
 )
-from src.analysis.consilium.schemas import ChatReply, VoteReply
+from src.analysis.consilium.schemas import ChatReply, Turn, Verdict, VoteReply
 
 
 def _chat(content: str = "...") -> ChatReply:
@@ -87,6 +87,61 @@ async def _run(mod: Moderator):
         sma=None,
         cost_tracker=None,
     )
+
+
+async def test_on_turn_fires_once_per_turn_in_order() -> None:
+    """on_turn is invoked exactly once per emitted chat turn, in turn order,
+    receiving the same Turn objects that land in the result."""
+    coordinator = _agent(vote=_vote("BUY", 0.8, with_prices=True), consensus=True)
+    deepseek = _agent(vote=_vote("BUY", 0.7))
+    gemini = _agent(vote=_vote("SELL", 0.6))
+
+    seen_turns: list[Turn] = []
+    seen_verdicts: list[Verdict] = []
+    result = await _moderator(coordinator, deepseek, gemini).run(
+        asset="US500",
+        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        quote=AsyncMock(),
+        bars=[],
+        rsi=None,
+        sma=None,
+        cost_tracker=None,
+        on_turn=seen_turns.append,
+        on_verdict=seen_verdicts.append,
+    )
+
+    assert result is not None
+    assert seen_turns == result.turns
+    assert [t.turn_idx for t in seen_turns] == list(range(len(seen_turns)))
+    # One verdict streamed per agent that voted.
+    assert {v.agent for v in seen_verdicts} == {v.agent for v in result.verdicts}
+
+
+async def test_on_turn_exception_does_not_kill_run() -> None:
+    """A throwing observer must be swallowed — the consilium completes and the
+    result is unaffected."""
+    coordinator = _agent(vote=_vote("BUY", 0.8, with_prices=True), consensus=True)
+    deepseek = _agent(vote=_vote("BUY", 0.7))
+    gemini = _agent(vote=_vote("SELL", 0.6))
+
+    def _boom(_: object) -> None:
+        raise RuntimeError("observer blew up")
+
+    result = await _moderator(coordinator, deepseek, gemini).run(
+        asset="US500",
+        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        quote=AsyncMock(),
+        bars=[],
+        rsi=None,
+        sma=None,
+        cost_tracker=None,
+        on_turn=_boom,
+        on_verdict=_boom,
+    )
+
+    assert result is not None
+    assert result.synthesis.direction == "BUY"
+    assert len(result.turns) >= MIN_TURNS_PER_AGENT * 3
 
 
 async def test_early_stop_respects_min_turns_then_stops() -> None:

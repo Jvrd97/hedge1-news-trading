@@ -68,6 +68,28 @@ export interface PipelineCounters {
   in_flight: number;
 }
 
+// Live consilium transcript (consilium-07): one chat turn streamed during an
+// active tick. `content` is trimmed server-side to a preview length.
+export interface PipelineConsiliumTurn {
+  asset: string;
+  turn_idx: number;
+  agent: string;
+  role: string;
+  content: string;
+  model: string;
+}
+
+// One agent's final verdict streamed live during the vote round. `has_veto`
+// is the moderator's view at stream time; the persisted DecisionSidePanel
+// carries the authoritative flag once the run finishes.
+export interface PipelineConsiliumVerdict {
+  asset: string;
+  agent: string;
+  direction: string | null;
+  confidence: number | null;
+  has_veto: boolean;
+}
+
 export interface PipelineProgress {
   running: boolean;
   phase: PipelinePhase;
@@ -96,6 +118,10 @@ export interface PipelineProgress {
   // Parallel-wave-2 (synthesizer) in-flight asset names — populated while
   // `phase === "synthesizing"`. Sorted by the backend for stable rendering.
   wave2_in_flight?: string[];
+  // Live consilium transcript (consilium-07): bounded, oldest-first streams of
+  // chat turns and final verdicts, populated while `phase === "synthesizing"`.
+  consilium_turns?: PipelineConsiliumTurn[];
+  consilium_verdicts?: PipelineConsiliumVerdict[];
 }
 
 export interface SignalItem {

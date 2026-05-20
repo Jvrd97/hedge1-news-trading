@@ -44,6 +44,8 @@ from src.analysis.consilium import (
     GPT_AGENT,
     ConsiliumResult,
     Moderator,
+    Turn,
+    Verdict,
 )
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
@@ -248,6 +250,8 @@ class AnalysisServiceImpl:
         rsi: Decimal | None,
         sma: Decimal | None,
         cost_tracker: CostTracker | None = None,
+        on_turn: Callable[[Turn], None] | None = None,
+        on_verdict: Callable[[Verdict], None] | None = None,
     ) -> Outcome:
         """Stage-2: call gpt-5.5 once per asset and persist asset_synthesis
         (plus a signals row on BUY/SELL).
@@ -287,6 +291,8 @@ class AnalysisServiceImpl:
                 rsi=rsi,
                 sma=sma,
                 cost_tracker=cost_tracker,
+                on_turn=on_turn,
+                on_verdict=on_verdict,
             )
         except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
             self._alert("synth_llm_failure", asset=asset, tick_id=tick_id, exc=exc)
@@ -327,6 +333,8 @@ class AnalysisServiceImpl:
         on_complete: (
             Callable[[str, Outcome, SynthInputs | None], None] | None
         ) = None,
+        on_turn: Callable[[str, Turn], None] | None = None,
+        on_verdict: Callable[[str, Verdict], None] | None = None,
     ) -> dict[str, Outcome]:
         """Stage-2 parallel wave: one synth coroutine per asset, gathered.
 
@@ -370,6 +378,16 @@ class AnalysisServiceImpl:
             if inputs is None:
                 outcome = Outcome.fail("synth_inputs_unavailable")
             else:
+                # Bind the asset into the per-turn/-verdict observers so the
+                # asset-oblivious moderator callback stays (asset, payload).
+                def asset_on_turn(turn: Turn, _a: str = asset) -> None:
+                    if on_turn is not None:
+                        on_turn(_a, turn)
+
+                def asset_on_verdict(verdict: Verdict, _a: str = asset) -> None:
+                    if on_verdict is not None:
+                        on_verdict(_a, verdict)
+
                 outcome = await self.synthesize_for_asset(
                     tick_id=tick_id,
                     asset=asset,
@@ -379,6 +397,8 @@ class AnalysisServiceImpl:
                     rsi=inputs.rsi,
                     sma=inputs.sma,
                     cost_tracker=cost_tracker,
+                    on_turn=asset_on_turn,
+                    on_verdict=asset_on_verdict,
                 )
             if on_complete is not None:
                 on_complete(asset, outcome, inputs)

@@ -20,6 +20,7 @@ from src.analysis.adapters.openai import (
     _SYNTHESIZER_MODEL,
     OpenAIClient,
 )
+from src.analysis.consilium.schemas import Turn, Verdict
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import (
     LLMBudgetExceededError,
@@ -138,6 +139,8 @@ class AnalysisService(Protocol):
         rsi: Decimal | None,
         sma: Decimal | None,
         cost_tracker: CostTracker | None = None,
+        on_turn: Callable[[Turn], None] | None = None,
+        on_verdict: Callable[[Verdict], None] | None = None,
     ) -> Outcome: ...
 
     async def run_synth_wave(
@@ -149,6 +152,8 @@ class AnalysisService(Protocol):
         cost_tracker: CostTracker | None = None,
         on_start: Callable[[str], None] | None = None,
         on_complete: (Callable[[str, Outcome, SynthInputs | None], None] | None) = None,
+        on_turn: Callable[[str, Turn], None] | None = None,
+        on_verdict: Callable[[str, Verdict], None] | None = None,
     ) -> dict[str, Outcome]: ...
 
     async def list_unprocessed_signals(
@@ -347,6 +352,8 @@ __all__ = [
     "SynthesisDetail",
     "SynthesisSummary",
     "TradeSignal",
+    "Turn",
+    "Verdict",
     "analysis_service_cm",
     "analysis_stats_for_run",
     "entry_price_estimates_by_signal_ids",

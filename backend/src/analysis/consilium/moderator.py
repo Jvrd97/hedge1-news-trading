@@ -28,7 +28,7 @@ from src.analysis.consilium.schemas import (
 from src.analysis.schemas import Synthesis
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from src.analysis.api import CostTracker
     from src.prices.schemas import Candle
@@ -144,6 +144,8 @@ class Moderator:
         rsi: Decimal | None,
         sma: Decimal | None,
         cost_tracker: CostTracker | None,
+        on_turn: Callable[[Turn], None] | None = None,
+        on_verdict: Callable[[Verdict], None] | None = None,
     ) -> ConsiliumResult | None:
         import sys  # noqa: PLC0415 (deferred import: observe live monkeypatch)
 
@@ -176,19 +178,19 @@ class Moderator:
                     cost_tracker=cost_tracker,
                 )
                 if reply is not None:
-                    turns.append(
-                        Turn(
-                            turn_idx=turn_idx,
-                            agent=agent_id,
-                            role=role,
-                            content=reply.content,
-                            model=reply.model,
-                            tokens_in=reply.tokens_in,
-                            tokens_out=reply.tokens_out,
-                            cost_usd=reply.cost_usd,
-                            raw_response=reply.raw_response,
-                        )
+                    turn = Turn(
+                        turn_idx=turn_idx,
+                        agent=agent_id,
+                        role=role,
+                        content=reply.content,
+                        model=reply.model,
+                        tokens_in=reply.tokens_in,
+                        tokens_out=reply.tokens_out,
+                        cost_usd=reply.cost_usd,
+                        raw_response=reply.raw_response,
                     )
+                    turns.append(turn)
+                    _safe_notify(on_turn, turn)
                     per_agent_count[agent_id] += 1
                     turn_idx += 1
                     round_progress += 1
@@ -224,15 +226,15 @@ class Moderator:
             vote_cost += vote.cost_usd
             if agent_id == self._coordinator_agent:
                 coordinator_vote = vote
-            verdicts.append(
-                Verdict(
-                    agent=agent_id,
-                    direction=vote.direction,
-                    confidence=vote.confidence,
-                    rationale=vote.rationale,
-                    has_veto=False,
-                )
+            verdict = Verdict(
+                agent=agent_id,
+                direction=vote.direction,
+                confidence=vote.confidence,
+                rationale=vote.rationale,
+                has_veto=False,
             )
+            verdicts.append(verdict)
+            _safe_notify(on_verdict, verdict)
 
         decision = aggregate(
             verdicts,
@@ -338,6 +340,22 @@ class Moderator:
             latency_ms=0,
             cost_usd=cost_usd,
         )
+
+
+def _safe_notify[NotifyT](
+    callback: Callable[[NotifyT], None] | None, payload: NotifyT
+) -> None:
+    """Fire a live-stream observer without letting it break the tick.
+
+    Observers (e.g. the orchestrator's progress recorder) are best-effort UI
+    affordances; a raising callback must never abort the consilium run.
+    """
+    if callback is None:
+        return
+    try:
+        callback(payload)
+    except Exception:
+        logger.exception("consilium observer callback failed -- ignoring")
 
 
 def _render_context(
