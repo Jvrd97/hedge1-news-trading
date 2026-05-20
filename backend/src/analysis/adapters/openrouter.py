@@ -43,6 +43,22 @@ logger = logging.getLogger(__name__)
 
 _OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
+# Truncate the logged error body so a verbose upstream payload can't flood the
+# logs; the OpenRouter error envelope (`{"error": {...}}`) fits well inside.
+_ERROR_BODY_LOG_LIMIT = 800
+
+
+def _describe_exc(exc: Exception) -> str:
+    """Render an exception for the fail-closed log line. For an HTTP status
+    error, append the response body — that's where OpenRouter puts the real
+    reason (invalid model slug, unsupported response_format, …) which the bare
+    httpx message omits.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        body = exc.response.text[:_ERROR_BODY_LOG_LIMIT]
+        return f"{exc} body={body!r}"
+    return str(exc)
+
 # Fallback pricing for analysts whose OpenRouter response payload omits a
 # usage-cost line item. DeepSeek pricing as of 2026-05 — cheap relative to
 # gpt-5.5, kept in line with `cost_usd` accounting (ADR-0015).
@@ -143,7 +159,7 @@ class OpenRouterClient:
                 "openrouter synthesize failed for asset=%s model=%s -- fail-closed: %s",
                 asset,
                 self._model,
-                exc,
+                _describe_exc(exc),
             )
             return None
 
@@ -255,7 +271,7 @@ class OpenRouterClient:
             logger.warning(
                 "openrouter call failed model=%s -- fail-closed: %s",
                 self._model,
-                exc,
+                _describe_exc(exc),
             )
             return None
         usage: dict[str, object] = data.get("usage", {}) or {}

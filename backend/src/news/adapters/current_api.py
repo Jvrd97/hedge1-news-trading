@@ -20,7 +20,7 @@ from src.shared.db.session import get_sessionmaker
 logger = logging.getLogger(__name__)
 
 _SEARCH_URL = "https://api.currentsapi.services/v1/search"
-_RATE_LIMIT_RETRIES = 2
+_RATE_LIMIT_RETRIES = 0
 _RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
 
 
