@@ -54,3 +54,4 @@ def test_test_fixture_spread_stays_under_the_threshold() -> None:
 def test_degenerate_quote_does_not_divide_by_zero() -> None:
     """A zeroed mid is a data fault (see run11-03), not a free trade."""
     assert _quote("0", "0").spread_pct() == Decimal("0")
+

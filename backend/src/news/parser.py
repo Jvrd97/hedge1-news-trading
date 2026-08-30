@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -55,6 +56,12 @@ class _TextExtractor(HTMLParser):
         return " ".join(self._parts)
 
 
+def _domain_of(url: str) -> str:
+    """Publisher host, lowercased and without the www prefix."""
+    host = urlsplit(url).netloc.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
 class NewsParser:
     """Article-body scraper. One instance per tick is enough — the actual
     socket pool lives in the shared `httpx.AsyncClient` the caller passes
@@ -63,7 +70,35 @@ class NewsParser:
     Phase 0 parallelisation: callers wrap `fetch()` in `asyncio.gather`;
     the `scrape_semaphore()` inside caps peak in-flight requests so
     publishers don't see a thundering herd from one tick.
+
+    Refusals are counted per DOMAIN, not per URL. Keyed by URL the counter
+    could never pass 1 — an ingested article is scraped exactly once in its
+    life — so `block_scraper` was unreachable and Bloomberg cost ten seconds
+    of timeout on every new link it published (run11-17).
     """
+
+    def __init__(self) -> None:
+        # Loaded once per tick; a domain blocked mid-tick still gets tried
+        # until the next one, which is cheaper than a SELECT per URL.
+        self._blocked: frozenset[str] | None = None
+
+    async def _blocked_domains(self) -> frozenset[str]:
+        if self._blocked is None:
+            session_factory = get_sessionmaker()
+            async with session_factory() as session:
+                rows = await session.execute(
+                    select(URLWhitelistEntry.url).where(
+                        URLWhitelistEntry.block_scraper.is_(True)
+                    )
+                )
+                self._blocked = frozenset(rows.scalars().all())
+            if self._blocked:
+                logger.info(
+                    "scraper blocklist: %d domains (%s)",
+                    len(self._blocked),
+                    ", ".join(sorted(self._blocked)[:5]),
+                )
+        return self._blocked
 
     async def fetch(
         self, http: httpx.AsyncClient, url: str | None
@@ -77,6 +112,10 @@ class NewsParser:
         """
         if not url:
             return None
+        domain = _domain_of(url)
+        if domain in await self._blocked_domains():
+            logger.info("fetch skipped %s: domain is blocklisted", domain)
+            return None
         async with scrape_semaphore():
             try:
                 response = await http.get(
@@ -87,6 +126,9 @@ class NewsParser:
                 )
             except (httpx.TimeoutException, httpx.RequestError) as exc:
                 logger.warning("fetch skipped %s: %s", url, exc)
+                # A timeout is the most expensive refusal there is — ten
+                # seconds each — so it counts toward the block like a 403.
+                await self._record_block(url)
                 return None
 
         if not response.is_success:
@@ -100,19 +142,23 @@ class NewsParser:
         return text if text else None
 
     async def _record_block(self, url: str) -> None:
+        """Count one refusal against the publisher's domain."""
+        domain = _domain_of(url)
+        if not domain:
+            return
         session_factory = get_sessionmaker()
         async with session_factory() as session:
-            stmt = select(URLWhitelistEntry).where(URLWhitelistEntry.url == url)
+            stmt = select(URLWhitelistEntry).where(URLWhitelistEntry.url == domain)
             result = await session.execute(stmt)
             entry = result.scalar_one_or_none()
             if entry:
                 entry.block_score += 1
             else:
                 entry = URLWhitelistEntry(
-                    url=url,
-                    url_hash=hashlib.sha256(url.encode("utf-8")).hexdigest(),
+                    url=domain,
+                    url_hash=hashlib.sha256(domain.encode("utf-8")).hexdigest(),
                     block_score=1,
                 )
                 session.add(entry)
             await session.commit()
-            logger.info("block_score for %s: %d", url, entry.block_score)
+            logger.info("block_score for %s: %d", domain, entry.block_score)
