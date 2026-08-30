@@ -71,6 +71,13 @@ class CurrentApiClient:
                     timeout=30.0,
                 )
             if response.status_code != 429:
+                if response.is_error:
+                    # Currents API explains 4xx in the body ("invalid apikey",
+                    # quota exhausted, bad param); raise_for_status drops it.
+                    logger.error(
+                        "currents_api HTTP %d for %s kw=%r body=%r",
+                        response.status_code, label, keyword, response.text[:500],
+                    )
                 response.raise_for_status()
                 news_items: list[dict[str, Any]] = response.json().get("news", [])
                 logger.info(
