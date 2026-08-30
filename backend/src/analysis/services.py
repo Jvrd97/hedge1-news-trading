@@ -60,6 +60,7 @@ from src.analysis.schemas import (
 )
 from src.news.models import News
 from src.prices.schemas import Candle
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
@@ -99,9 +100,7 @@ class AnalysisServiceImpl:
         openrouter_api_key: str | None,
         consilium_provider: str,
         claude_cli_binary: str,
-        coordinator_model: str,
-        analyst_model: str,
-        critic_model: str,
+        consilium: ConsiliumConfig,
         veto_threshold: float,
         classifier_assets: tuple[str, ...],
     ) -> None:
@@ -121,9 +120,7 @@ class AnalysisServiceImpl:
         self._claude_cli_binary = claude_cli_binary
         self._openrouter_api_key = openrouter_api_key
         self._http = http
-        self._coordinator_model = coordinator_model
-        self._analyst_model = analyst_model
-        self._critic_model = critic_model
+        self._consilium = consilium
         self._veto_threshold = veto_threshold
         self._threshold = filter_threshold
         # `daily_budget_usd` is retained for the CostTracker hook in slice 4.
@@ -270,15 +267,20 @@ class AnalysisServiceImpl:
                 )
         return by_asset
 
-    def _seat(self, model: str) -> OpenRouterClient | ClaudeCLIClient:
+    def _seat(self, seat: SeatConfig) -> OpenRouterClient | ClaudeCLIClient:
         """Build one consilium seat on the configured transport.
 
         Called per synthesis: a CLI seat carries a session, so one instance
         must not outlive the discussion it belongs to.
         """
         if self._provider == _PROVIDER_CLAUDE_CLI:
-            return ClaudeCLIClient(model=model, binary=self._claude_cli_binary)
-        return OpenRouterClient(self._http, self._openrouter_api_key, model=model)
+            return ClaudeCLIClient(
+                model=seat.model,
+                effort=seat.effort,
+                binary=self._claude_cli_binary,
+            )
+        # OpenRouter has no effort knob — the seat's model carries the choice.
+        return OpenRouterClient(self._http, self._openrouter_api_key, model=seat.model)
 
     async def synthesize_for_asset(
         self,
@@ -318,11 +320,11 @@ class AnalysisServiceImpl:
             coordinator=(
                 COORDINATOR_AGENT,
                 "coordinator",
-                self._seat(self._coordinator_model),
+                self._seat(self._consilium.coordinator),
             ),
             analysts=[
-                (ANALYST_AGENT, "analyst", self._seat(self._analyst_model)),
-                (CRITIC_AGENT, "critic", self._seat(self._critic_model)),
+                (ANALYST_AGENT, "analyst", self._seat(self._consilium.analyst)),
+                (CRITIC_AGENT, "critic", self._seat(self._consilium.critic)),
             ],
             critic_agent=CRITIC_AGENT,
             veto_threshold=self._veto_threshold,

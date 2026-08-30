@@ -30,6 +30,7 @@ from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.models import AssetSynthesis, ConsiliumVerdict, Signal
 from src.analysis.schemas import ClassifiedNewsItem
 from src.analysis.services import AnalysisServiceImpl
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared.dto.quote import Quote
 
 
@@ -138,9 +139,13 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
         daily_budget_usd=Decimal("10"),
         openai_api_key="unused",
         openrouter_api_key="unused",
-        coordinator_model="deepseek/deepseek-v4-pro",
-        analyst_model="deepseek/deepseek-v4-pro",
-        critic_model="deepseek/deepseek-v4-pro",
+        consilium_provider="openrouter",
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(
+            coordinator=SeatConfig("deepseek/deepseek-v4-pro"),
+            analyst=SeatConfig("deepseek/deepseek-v4-pro"),
+            critic=SeatConfig("deepseek/deepseek-v4-pro"),
+        ),
         veto_threshold=0.8,
         classifier_assets=("US500",),
     )

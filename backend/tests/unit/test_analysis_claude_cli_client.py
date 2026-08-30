@@ -119,6 +119,17 @@ async def test_chat_builds_token_minimising_argv() -> None:
     assert argv[argv.index("--setting-sources") + 1] == ""
     # The system role becomes --system-prompt, not part of the piped prompt.
     assert argv[argv.index("--system-prompt") + 1] == ROLE_PROMPT
+    # No effort configured -> the flag is absent and the CLI default applies.
+    assert "--effort" not in argv
+
+
+async def test_effort_is_passed_through_when_configured() -> None:
+    runner = _FakeRunner([(0, _envelope(), "")])
+    client = ClaudeCLIClient(model="claude-opus-4-8", effort="high", runner=runner)
+
+    assert await client.chat(_messages("(none)")) is not None
+    argv = runner.argv(0)
+    assert argv[argv.index("--effort") + 1] == "high"
 
 
 async def test_first_call_opens_a_session_and_second_resumes_it() -> None:

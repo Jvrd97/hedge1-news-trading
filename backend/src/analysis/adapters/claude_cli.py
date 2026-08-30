@@ -120,11 +120,13 @@ class ClaudeCLIClient:
         self,
         *,
         model: str,
+        effort: str | None = None,
         binary: str = "claude",
         runner: Callable[[list[str], str], Awaitable[tuple[int, str, str]]]
         | None = None,
     ) -> None:
         self._model = model
+        self._effort = effort
         self._binary = binary
         self._run = runner if runner is not None else _spawn
         self._session_id: str | None = None
@@ -220,6 +222,8 @@ class ClaudeCLIClient:
         )
 
         argv = [self._binary, *_BASE_FLAGS, "--model", self._model]
+        if self._effort:
+            argv += ["--effort", self._effort]
         if system_prompt:
             argv += ["--system-prompt", system_prompt]
         if json_schema is not None:

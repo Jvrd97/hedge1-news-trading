@@ -16,6 +16,7 @@ import { DockerLogsPage } from "@/pages/DockerLogsPage";
 import { EpicsPage } from "@/pages/EpicsPage";
 import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
+import { SettingsPage } from "@/pages/SettingsPage";
 import { NewsPage } from "@/pages/NewsPage";
 import { RunsPage } from "@/pages/RunsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
@@ -46,6 +47,7 @@ type Route =
   | "account"
   | "logs"
   | "docker"
+  | "settings"
   | "chart";
 
 interface ChartRouteParams {
@@ -67,6 +69,7 @@ const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
   { key: "account", label: "Account" },
   { key: "logs", label: "Logs" },
   { key: "docker", label: "Docker" },
+  { key: "settings", label: "Settings" },
 ];
 
 function getRoute(): Route {
@@ -352,14 +355,16 @@ export function App() {
     let pulling = false;
 
     const onTouchStart = (e: TouchEvent) => {
-      if (window.scrollY <= 0) {
-        startY = e.touches[0].clientY;
+      const touch = e.touches[0];
+      if (touch && window.scrollY <= 0) {
+        startY = touch.clientY;
         pulling = true;
       }
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (!pulling) return;
-      const dy = e.touches[0].clientY - startY;
+      const touch = e.touches[0];
+      if (!pulling || !touch) return;
+      const dy = touch.clientY - startY;
       if (dy > 90) {
         pulling = false;
         window.location.reload();
@@ -421,6 +426,8 @@ export function App() {
           <LogsPage />
         ) : route === "docker" ? (
           <DockerLogsPage />
+        ) : route === "settings" ? (
+          <SettingsPage />
         ) : route === "health" ? (
           <HealthPage />
         ) : (

@@ -38,6 +38,8 @@ from src.prices.api import prices_service_cm
 from src.prices.api import rsi as prices_rsi
 from src.prices.api import sma as prices_sma
 from src.risk.api import risk_service_cm
+from src.settings import repo as settings_repo
+from src.settings.defaults import consilium_defaults
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -157,6 +159,11 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 analysis_sessionmaker = async_sessionmaker(
                     bind=_engine, expire_on_commit=False, autoflush=False
                 )
+                # Seat models/effort come from the DB so the settings UI takes
+                # effect on the next tick; env still supplies the seed values.
+                consilium = await settings_repo.load(
+                    session, defaults=consilium_defaults(settings)
+                )
                 async with analysis_service_cm(
                     analysis_sessionmaker,
                     http,
@@ -166,9 +173,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     openrouter_api_key=settings.openrouter_api_key,
                     consilium_provider=settings.consilium_provider,
                     claude_cli_binary=settings.claude_cli_binary,
-                    coordinator_model=settings.consilium_coordinator_model,
-                    analyst_model=settings.consilium_analyst_model,
-                    critic_model=settings.consilium_critic_model,
+                    consilium=consilium,
                     veto_threshold=settings.consilium_veto_threshold,
                     classifier_assets=classifier_assets,
                 ) as analysis_svc:

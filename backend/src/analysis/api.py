@@ -80,6 +80,7 @@ from src.analysis.schemas import (
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl
+from src.settings.repo import ConsiliumConfig
 from src.shared.clients.capital_com.repo import get_tradeable_epics
 from src.shared.config import get_settings
 
@@ -175,9 +176,7 @@ async def analysis_service_cm(
     openrouter_api_key: str | None,
     consilium_provider: str,
     claude_cli_binary: str,
-    coordinator_model: str,
-    analyst_model: str,
-    critic_model: str,
+    consilium: ConsiliumConfig,
     veto_threshold: float,
     classifier_assets: tuple[str, ...],
 ) -> AsyncGenerator[AnalysisService]:
@@ -214,9 +213,7 @@ async def analysis_service_cm(
         openrouter_api_key=openrouter_api_key,
         consilium_provider=consilium_provider,
         claude_cli_binary=claude_cli_binary,
-        coordinator_model=coordinator_model,
-        analyst_model=analyst_model,
-        critic_model=critic_model,
+        consilium=consilium,
         veto_threshold=veto_threshold,
         classifier_assets=classifier_assets,
     )

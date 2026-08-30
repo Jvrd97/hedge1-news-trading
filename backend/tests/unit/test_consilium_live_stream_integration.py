@@ -21,6 +21,7 @@ from src.analysis.consilium.schemas import ChatReply, Turn, Verdict, VoteReply
 from src.analysis.schemas import ClassifiedNewsItem, Outcome, SynthInputs
 from src.analysis.services import AnalysisServiceImpl
 from src.orchestrator import progress
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared.dto.quote import Quote
 
 pytestmark = pytest.mark.asyncio
@@ -70,9 +71,13 @@ def _svc() -> AnalysisServiceImpl:
         daily_budget_usd=Decimal("10"),
         openai_api_key="k",
         openrouter_api_key="k",
-        coordinator_model="deepseek/x",
-        analyst_model="deepseek/x",
-        critic_model="deepseek/x",
+        consilium_provider="openrouter",
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(
+            coordinator=SeatConfig("deepseek/x"),
+            analyst=SeatConfig("deepseek/x"),
+            critic=SeatConfig("deepseek/x"),
+        ),
         veto_threshold=0.8,
         classifier_assets=("GOLD",),
     )
