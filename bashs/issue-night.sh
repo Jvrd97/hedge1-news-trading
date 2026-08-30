@@ -20,6 +20,12 @@
 #   --skip-perms  pass --dangerously-skip-permissions instead of acceptEdits
 #   --dry-run     print the prompt for the first ticket and exit
 #
+# Sessions stream their steps into .dsh/watcher/logs/<id>.attemptN.jsonl as they work,
+# so a hung session is visible immediately. A session that dies within
+# _MIN_HEALTHY_SESSION_SECONDS without a verdict stops the entire run and writes the
+# reason to .dsh/watcher/ratelimit.stop — a run out of quota would otherwise burn
+# every remaining ticket on retries that cannot succeed.
+#
 # Sessions run STRICTLY ONE AT A TIME. hedge1 has a single Alembic chain and shared
 # Protocols in analysis/api.py: two agents editing them in parallel produce conflicting
 # migrations and a broken import graph. This is a deliberate departure from the alv
@@ -104,7 +110,11 @@ collect() {
     [ -f "$W/results/$(issue_id "$f").json" ] && continue
     echo "$ROOT/$f" >> "$LIST"
     n=$((n + 1))
-  done < <(find "$ISSUES_ROOT/backlog" "$ISSUES_ROOT/in-work" -name "*.md" 2>/dev/null | sort)
+    # in-work first: a ticket a previous session started and did not finish is
+    # further along than anything still in backlog, and sorting the paths put it
+    # last ("backlog" < "in-work"), where the cap dropped it.
+  done < <({ find "$ISSUES_ROOT/in-work" -name "*.md" 2>/dev/null | sort;
+             find "$ISSUES_ROOT/backlog" -name "*.md" 2>/dev/null | sort; })
   log "collected $(wc -l < "$LIST" | tr -d ' ') tickets → $LIST"
   sed "s|$ROOT/||" "$LIST"
 }
@@ -163,6 +173,53 @@ git push и git rebase. Один тикет — один сеанс: не бер
 EOF
 }
 
+# A session that dies in seconds without producing a verdict is an
+# infrastructure failure, not a hard ticket: the account is out of quota, or the
+# API refused the request. Retrying burns the remaining tickets for nothing, so
+# the whole run stops and says why. Ported from the alv original's
+# ratelimit.stop, which this port had dropped.
+_QUOTA_PATTERNS='usage limit|session limit|rate.?limit|quota|insufficient credit|No messages returned'
+_MIN_HEALTHY_SESSION_SECONDS=45
+
+# One line of "what the session actually did", read back out of the stream:
+# tool calls by name plus the token totals. Without it the terminal shows a
+# start line and then nothing until the verdict.
+_stream_summary() {
+  local log="$1"
+  [ -s "$log" ] || { printf 'лог пуст'; return; }
+  python3 - "$log" <<'PY_SUMMARY'
+import json, sys, collections
+tools = collections.Counter()
+turns = 0
+for line in open(sys.argv[1], errors="replace"):
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        continue
+    msg = ev.get("message") or {}
+    for block in msg.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            tools[block.get("name", "?")] += 1
+    if ev.get("type") == "assistant":
+        turns += 1
+top = ", ".join(f"{n}×{c}" for n, c in tools.most_common(4)) or "без инструментов"
+print(f"ходов {turns}, {top}")
+PY_SUMMARY
+}
+
+session_failed_fast() {  # <log> <elapsed-seconds>
+  local log="$1" elapsed="$2"
+  [ "$elapsed" -ge "$_MIN_HEALTHY_SESSION_SECONDS" ] && return 1
+  grep -qiE "$_QUOTA_PATTERNS" "$log" 2>/dev/null && return 0
+  # An empty log from a session that lasted seconds is the same symptom with
+  # the message swallowed.
+  [ ! -s "$log" ] && return 0
+  return 1
+}
+
 run_ticket() {
   local issue="$1" id result handoff attempt=1 mode=fresh status
   id="$(issue_id "$issue")"
@@ -172,10 +229,24 @@ run_ticket() {
   while [ "$attempt" -le "$RETRIES" ]; do
     log "[$id] attempt $attempt/$RETRIES (mode=$mode)"
     local prompt; prompt="$(build_prompt "$issue" "$id" "$handoff" "$mode")"
+    local t0; t0="$(date +%s)"
     if [ "$DRY" = 1 ]; then printf '%s\n' "$prompt"; return 0; fi
-    claude -p --output-format text --model opus --max-budget-usd "$BUDGET" \
-      "${PERM_FLAGS[@]}" "$prompt" > "$W/logs/$id.attempt$attempt.log" 2>&1
+    # stream-json writes every step as it happens; --output-format text buffered
+    # the whole session and left the log empty for ten minutes at a stretch,
+    # which made a hung session indistinguishable from a working one.
+    claude -p --output-format stream-json --verbose --model opus \
+      --max-budget-usd "$BUDGET" "${PERM_FLAGS[@]}" "$prompt" \
+      > "$W/logs/$id.attempt$attempt.jsonl" 2>&1
     local rc=$?
+    local attempt_log="$W/logs/$id.attempt$attempt.jsonl"
+    local elapsed=$(( $(date +%s) - t0 ))
+    if session_failed_fast "$attempt_log" "$elapsed"; then
+      log "[$id] сессия умерла за ${elapsed}s — похоже на исчерпанную квоту"
+      printf '%s\n' "$(grep -m1 -ioE "$_QUOTA_PATTERNS" "$attempt_log" 2>/dev/null || echo 'empty log')" \
+        > "$W/ratelimit.stop"
+      return 1
+    fi
+    log "[$id] сессия завершилась за ${elapsed}s, $(_stream_summary "$attempt_log")"
     if [ -f "$result" ]; then
       status="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("status",""))' "$result" 2>/dev/null)"
       log "[$id] status=$status rc=$rc"
@@ -219,7 +290,12 @@ case "$CMD" in
     [ -s "$LIST" ] || { log "nothing to do"; exit 0; }
     git rev-parse HEAD > "$START_REF_FILE"
     log "== night run start, $(wc -l < "$LIST" | tr -d ' ') tickets, one session at a time"
+    rm -f "$W/ratelimit.stop"
     while IFS= read -r issue; do
+      if [ -f "$W/ratelimit.stop" ]; then
+        log "== прогон остановлен: $(cat "$W/ratelimit.stop"). Оставшиеся тикеты не тронуты."
+        break
+      fi
       # backlog → in-work before the session starts, so a crash leaves the ticket
       # visibly in progress rather than silently back in the queue. A dry run
       # only prints the prompt, so it must leave the lifecycle untouched.
