@@ -57,10 +57,24 @@ CONSILIUM_ROUNDS: int = 1
 # Free-form chat bounds per agent (consilium-04). The coordinator may only
 # propose early-stop once every agent has spoken at least MIN_TURNS_PER_AGENT
 # times; the loop hard-stops at MAX_TURNS_PER_AGENT regardless.
-MIN_TURNS_PER_AGENT: int = 5
+#
+# The floor was 5, which forced 15 turns before the consensus probe was even
+# called: run #11 spent two thirds of its turns on "Signed off" and "Ledger
+# sealed" restating a verdict already reached, and every one of them was
+# replayed into the final vote prompt.
+MIN_TURNS_PER_AGENT: int = 2
 MAX_TURNS_PER_AGENT: int = 25
 
 _SYNTHESIS_MODEL = "consilium"
+
+# Appended to every seat's system prompt: an agent with nothing new to add
+# should say so in one token instead of ceremonially restating the verdict.
+_PASS_TOKEN = "PASS"
+_PASS_GUIDANCE = (
+    " If the discussion has covered your points and you have nothing"
+    f" substantively new to add, reply with exactly {_PASS_TOKEN} and nothing"
+    " else. Never restate agreement you have already expressed."
+)
 
 _ROLE_GUIDANCE = {
     "coordinator": (
@@ -138,6 +152,78 @@ class Moderator:
             *self._analysts,
         ]
 
+    async def _discuss(
+        self,
+        *,
+        participants: list[_Participant],
+        context: str,
+        bounds: tuple[int, int, int],
+        cost_tracker: CostTracker | None,
+        on_turn: Callable[[Turn], None] | None,
+    ) -> list[Turn]:
+        """Free-form round-robin until the coordinator calls it, or a cap hits.
+
+        Returns the transcript; an empty list means every adapter was down.
+        """
+        hard_cap, min_turns, max_turns = bounds
+        turns: list[Turn] = []
+        per_agent_count: dict[str, int] = {a: 0 for a, _, _ in participants}
+        turn_idx = 0
+
+        keep_going = True
+        while keep_going:
+            round_progress = 0
+            for agent_id, role, client in participants:
+                if turn_idx >= hard_cap or per_agent_count[agent_id] >= max_turns:
+                    keep_going = False
+                    break
+                reply = await client.chat(
+                    _chat_messages(role, context, turns),
+                    cost_tracker=cost_tracker,
+                )
+                if reply is None:
+                    continue
+                per_agent_count[agent_id] += 1
+                round_progress += 1
+                if _is_pass(reply.content):
+                    # A pass is progress, not silence: it counts toward the
+                    # floor (otherwise one quiet seat would keep the other two
+                    # talking up to MAX_TURNS_PER_AGENT) but never becomes a
+                    # Turn the next prompt has to carry.
+                    continue
+                turn = Turn(
+                    turn_idx=turn_idx,
+                    agent=agent_id,
+                    role=role,
+                    content=reply.content,
+                    model=reply.model,
+                    tokens_in=reply.tokens_in,
+                    tokens_out=reply.tokens_out,
+                    cost_usd=reply.cost_usd,
+                    raw_response=reply.raw_response,
+                )
+                turns.append(turn)
+                _safe_notify(on_turn, turn)
+                turn_idx += 1
+
+            # A round where every agent failed to speak makes no progress —
+            # bail rather than spin forever (all adapters down).
+            if round_progress == 0:
+                break
+
+            # Early-stop only once everyone has cleared the floor.
+            floor_met = all(c >= min_turns for c in per_agent_count.values())
+            if (
+                keep_going
+                and floor_met
+                and await self._coordinator.check_consensus(
+                    _consensus_messages(self._coordinator_role, context, turns),
+                    cost_tracker=cost_tracker,
+                )
+            ):
+                keep_going = False
+        return turns
+
     async def run(
         self,
         *,
@@ -163,55 +249,13 @@ class Moderator:
         participants = self._participants()
         context = _render_context(asset, news_items, quote, rsi, sma, bars)
 
-        turns: list[Turn] = []
-        per_agent_count: dict[str, int] = {a: 0 for a, _, _ in participants}
-        turn_idx = 0
-
-        keep_going = True
-        while keep_going:
-            round_progress = 0
-            for agent_id, role, client in participants:
-                if (
-                    turn_idx >= hard_cap
-                    or per_agent_count[agent_id] >= max_turns
-                ):
-                    keep_going = False
-                    break
-                reply = await client.chat(
-                    _chat_messages(role, context, turns),
-                    cost_tracker=cost_tracker,
-                )
-                if reply is not None:
-                    turn = Turn(
-                        turn_idx=turn_idx,
-                        agent=agent_id,
-                        role=role,
-                        content=reply.content,
-                        model=reply.model,
-                        tokens_in=reply.tokens_in,
-                        tokens_out=reply.tokens_out,
-                        cost_usd=reply.cost_usd,
-                        raw_response=reply.raw_response,
-                    )
-                    turns.append(turn)
-                    _safe_notify(on_turn, turn)
-                    per_agent_count[agent_id] += 1
-                    turn_idx += 1
-                    round_progress += 1
-
-            # A round where every agent failed to speak makes no progress —
-            # bail rather than spin forever (all adapters down).
-            if round_progress == 0:
-                break
-
-            # Early-stop only once everyone has cleared the floor.
-            floor_met = all(c >= min_turns for c in per_agent_count.values())
-            if keep_going and floor_met and await self._coordinator.check_consensus(
-                _chat_messages(self._coordinator_role, context, turns),
-                cost_tracker=cost_tracker,
-            ):
-                keep_going = False
-
+        turns = await self._discuss(
+            participants=participants,
+            context=context,
+            bounds=(hard_cap, min_turns, max_turns),
+            cost_tracker=cost_tracker,
+            on_turn=on_turn,
+        )
         if not turns:
             return None
 
@@ -404,12 +448,40 @@ def _chat_messages(
     role: str, context: str, turns: list[Turn]
 ) -> list[dict[str, str]]:
     return [
-        {"role": "system", "content": _ROLE_GUIDANCE.get(role, "")},
+        {"role": "system", "content": _ROLE_GUIDANCE.get(role, "") + _PASS_GUIDANCE},
         {
             "role": "user",
             "content": (
                 f"{context}\n\nDiscussion so far:\n{_transcript(turns)}\n\n"
                 f"Add your next contribution as the {role}."
+            ),
+        },
+    ]
+
+
+def _is_pass(content: str) -> bool:
+    """True when a seat declined to add anything this round."""
+    return content.strip().strip(".*_`").upper() == _PASS_TOKEN
+
+
+def _consensus_messages(
+    role: str, context: str, turns: list[Turn]
+) -> list[dict[str, str]]:
+    """Ask the coordinator whether the discussion is finished.
+
+    Kept separate from `_chat_messages`: reusing the "add your next
+    contribution" prompt asked for a reply and then read a boolean out of it,
+    and on the CLI transport the byte-identical prompt collapsed the session
+    delta to nothing (see run11-15).
+    """
+    return [
+        {"role": "system", "content": _ROLE_GUIDANCE.get(role, "")},
+        {
+            "role": "user",
+            "content": (
+                f"{context}\n\nDiscussion so far:\n{_transcript(turns)}\n\n"
+                "Has the consilium reached a stable conclusion? Answer true"
+                " only when further turns would add no new argument."
             ),
         },
     ]

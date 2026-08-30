@@ -143,6 +143,30 @@ async def test_on_turn_exception_does_not_kill_run() -> None:
     assert len(result.turns) >= MIN_TURNS_PER_AGENT * 3
 
 
+async def test_pass_counts_toward_the_floor_without_entering_the_transcript() -> None:
+    """A seat with nothing to add says PASS.
+
+    The pass must still advance that agent's floor counter — otherwise one
+    quiet seat keeps the other two talking up to MAX_TURNS_PER_AGENT — but it
+    must never become a Turn that the next prompt and the final vote carry.
+    Run #11 spent two thirds of its turns on exactly this kind of filler.
+    """
+    coordinator = _agent(vote=_vote("BUY", 0.8, with_prices=True), consensus=True)
+    analyst = _agent(vote=_vote("BUY", 0.7))
+    critic = _agent(vote=_vote("SELL", 0.6))
+    critic.chat.return_value = _chat("PASS")
+
+    result = await _run(_moderator(coordinator, analyst, critic))
+
+    assert result is not None
+    assert all(t.content != "PASS" for t in result.turns)
+    assert CRITIC_AGENT not in {t.agent for t in result.turns}
+    # The silent seat did not stall the loop: the floor was reached and the
+    # coordinator's early-stop probe ran.
+    assert critic.chat.await_count == MIN_TURNS_PER_AGENT
+    assert coordinator.check_consensus.await_count >= 1
+
+
 async def test_early_stop_respects_min_turns_then_stops() -> None:
     """The coordinator says 'stop' as early as allowed; the loop must still
     give every agent at least MIN_TURNS_PER_AGENT turns first."""
