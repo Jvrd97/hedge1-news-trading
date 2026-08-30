@@ -35,25 +35,32 @@ age_of() {
 }
 
 snapshot() {
-  local ticket id log a err n stream
+  local ticket id log a err n stream stream_any
   printf '%s  night run\n' "$(date '+%F %T')"
   hr
 
   ticket="$(find "$ISSUES_ROOT/in-work" -name '*.md' 2>/dev/null | head -1)"
   if [ -n "$ticket" ]; then
     id="$(basename "$ticket" .md)"
-    log="$(find "$W/logs" -name "$id.attempt*.log" 2>/dev/null | sort | tail -1)"
+    # Newest by mtime, not by name: a .log from an earlier run sorts after the
+    # .jsonl the current session is writing.
+    log="$(ls -t "$W/logs/$id".attempt* 2>/dev/null | head -1)"
     printf 'В РАБОТЕ  %s\n' "$id"
     # Attempt history first: a ticket on its third try after two instant
     # failures looks identical to a healthy long session unless you show this.
     local n=0
-    for a in "$W/logs/$id".attempt*.jsonl "$W/logs/$id".attempt*.log; do
+    # Only this run's attempts: .log files are from before the switch to
+    # stream-json and would be counted as extra attempts.
+    for a in $(ls -t "$W/logs/$id".attempt* 2>/dev/null | head -4 | tail -r 2>/dev/null || ls -t "$W/logs/$id".attempt* 2>/dev/null | head -4); do
       [ -f "$a" ] || continue
       n=$((n + 1))
       local err
-      err="$(grep -v 'Permission ask rule' "$a" 2>/dev/null | grep -m1 -iE 'error|limit|refus' | cut -c1-60)"
-      printf '          попытка %s: %s байт, %s назад%s\n' \
-        "$n" "$(wc -c < "$a" | tr -d ' ')" "$(age_of "$a")" \
+      # A fatal line, not any mention of the word "error" — hook_response events
+      # in the stream contain it routinely.
+      err="$(grep -v 'Permission ask rule' "$a" 2>/dev/null \
+        | grep -m1 -oE '^Error: .{0,50}|usage limit[^"]{0,40}|rate.?limit[^"]{0,40}')"
+      printf '          %-28s %8s байт, %s назад%s\n' \
+        "$(basename "$a")" "$(wc -c < "$a" | tr -d ' ')" "$(age_of "$a")" \
         "${err:+  ← $err}"
     done
     [ "$n" = 0 ] && printf '          (лог ещё не создан)\n'
@@ -129,6 +136,31 @@ PY
   done
   [ "$any" = 0 ] && printf '  (пока нет)\n'
   hr
+
+  # The account's five-hour window: at 100% sessions die in seconds with no
+  # usable message, which is what stalled the first run. Overage is rejected
+  # (out_of_credits), so there is no spending your way past it.
+  local stream_any
+  stream_any="$(ls -t "$W/logs"/*.jsonl 2>/dev/null | head -1)"
+  if [ -s "${stream_any:-}" ]; then
+    python3 - "$stream_any" <<'PY_QUOTA'
+import json, re, sys
+from datetime import datetime
+util = resets = None
+for line in open(sys.argv[1], errors="replace"):
+    m = re.search(r'"five_hour":\{"utilization":([0-9.]+)', line)
+    if m:
+        util = float(m.group(1))
+    r = re.search(r'"resetsAt":(\d+)', line)
+    if r:
+        resets = int(r.group(1))
+if util is not None:
+    bar = "█" * int(util * 20) + "░" * (20 - int(util * 20))
+    when = datetime.fromtimestamp(resets).strftime("%H:%M") if resets else "?"
+    print(f"КВОТА    {bar} {util:.0%} пятичасового окна, сброс в {when}")
+PY_QUOTA
+    hr
+  fi
 
   printf 'ОЧЕРЕДЬ  '
   for d in backlog in-work in-review done; do
