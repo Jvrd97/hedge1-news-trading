@@ -132,6 +132,41 @@ async def test_effort_is_passed_through_when_configured() -> None:
     assert argv[argv.index("--effort") + 1] == "high"
 
 
+async def test_consensus_probe_uses_its_own_session_and_keeps_the_delta() -> None:
+    """The probe must not disturb the coordinator's transcript.
+
+    Sharing one session made the probe overwrite `_last_prompt`, so the next
+    coordinator turn diffed against a byte-identical string, got an empty tail,
+    and fell back to resending the entire transcript into a session that
+    already held it — the opposite of what the resume is for (run11-15).
+    """
+    runner = _FakeRunner(
+        [
+            (0, _envelope(), ""),
+            (0, _envelope(structured={"early_stop": False}), ""),
+            (0, _envelope(), ""),
+        ]
+    )
+    client = _client(runner)
+    body = "A" * 200
+
+    await client.chat(_messages(body))
+    await client.check_consensus(_messages(body + " probe"))
+    await client.chat(_messages(body + " next turn"))
+
+    chat_session = runner.argv(0)[runner.argv(0).index("--session-id") + 1]
+    # The probe opened a session of its own rather than resuming the chat one.
+    assert "--session-id" in runner.argv(1)
+    assert runner.argv(1)[runner.argv(1).index("--session-id") + 1] != chat_session
+    # The follow-up turn resumed the chat session and sent only the new tail.
+    assert runner.argv(2)[runner.argv(2).index("--resume") + 1] == chat_session
+    # The tail carries only the new turn plus the instruction; a fallback would
+    # resend the whole rendered context.
+    assert len(runner.stdin(2)) < len(runner.stdin(0)) / 2, (
+        "the delta collapsed into a full resend"
+    )
+
+
 async def test_first_call_opens_a_session_and_second_resumes_it() -> None:
     runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
     client = _client(runner)

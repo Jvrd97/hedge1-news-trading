@@ -150,6 +150,13 @@ class ClaudeCLIClient:
         self._run = runner if runner is not None else _spawn
         self._session_id: str | None = None
         self._last_prompt: str | None = None
+        # The consensus probe gets its own session. Sharing the coordinator's
+        # made the probe's prompt overwrite `_last_prompt`, so the next
+        # coordinator turn diffed against a byte-identical string, produced an
+        # empty tail, and fell back to resending the whole transcript into a
+        # session that already held it.
+        self._probe_session_id: str | None = None
+        self._probe_last_prompt: str | None = None
 
     @property
     def model(self) -> str:
@@ -220,7 +227,7 @@ class ClaudeCLIClient:
         """Coordinator early-stop probe. False on any failure — an unreachable
         CLI must not end the discussion, only fail to shorten it."""
         envelope = await self._call(
-            messages, json_schema=_CONSENSUS_JSON_SCHEMA["schema"]
+            messages, json_schema=_CONSENSUS_JSON_SCHEMA["schema"], probe=True
         )
         if envelope is None:
             return False
@@ -231,15 +238,14 @@ class ClaudeCLIClient:
 
     # ── internals ──────────────────────────────────────────────────────────
 
-    async def _call(
-        self, messages: list[dict[str, str]], *, json_schema: object | None
-    ) -> dict[str, Any] | None:
-        system_prompt, user_prompt = _split_messages(messages)
-        resuming = self._session_id is not None
-        prompt = (
-            _delta(self._last_prompt, user_prompt) if resuming else user_prompt
-        )
-
+    def _argv(
+        self,
+        *,
+        system_prompt: str,
+        json_schema: object | None,
+        resume_id: str | None,
+    ) -> list[str]:
+        """CLI invocation for one call. `resume_id` None opens a fresh session."""
         argv = [self._binary, *_BASE_FLAGS, "--model", self._model]
         if self._effort:
             argv += ["--effort", self._effort]
@@ -247,12 +253,32 @@ class ClaudeCLIClient:
             argv += ["--system-prompt", system_prompt]
         if json_schema is not None:
             argv += ["--json-schema", json.dumps(json_schema)]
-        if resuming:
-            argv += ["--resume", str(self._session_id)]
+        if resume_id is not None:
+            argv += ["--resume", resume_id]
         else:
             # Generated here rather than read back from the response so the id
             # is known even if the first call dies mid-flight.
             argv += ["--session-id", str(uuid.uuid4())]
+        return argv
+
+    async def _call(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        json_schema: object | None,
+        probe: bool = False,
+    ) -> dict[str, Any] | None:
+        system_prompt, user_prompt = _split_messages(messages)
+        session_id = self._probe_session_id if probe else self._session_id
+        last_prompt = self._probe_last_prompt if probe else self._last_prompt
+        resuming = session_id is not None
+        prompt = _delta(last_prompt, user_prompt) if resuming else user_prompt
+
+        argv = self._argv(
+            system_prompt=system_prompt,
+            json_schema=json_schema,
+            resume_id=session_id if resuming else None,
+        )
 
         try:
             returncode, stdout, stderr = await self._run(argv, prompt)
@@ -292,9 +318,14 @@ class ClaudeCLIClient:
 
         # Only a call that actually landed advances the session: a failed first
         # call must not mute this seat for the rest of the consilium.
-        if not resuming:
-            self._session_id = argv[argv.index("--session-id") + 1]
-        self._last_prompt = user_prompt
+        if probe:
+            if not resuming:
+                self._probe_session_id = argv[argv.index("--session-id") + 1]
+            self._probe_last_prompt = user_prompt
+        else:
+            if not resuming:
+                self._session_id = argv[argv.index("--session-id") + 1]
+            self._last_prompt = user_prompt
         _log_cache_reuse(self._model, envelope.get("usage") or {})
         return envelope
 
@@ -332,6 +363,13 @@ def _delta(previous: str | None, current: str) -> str:
         common += 1
     tail = current[common:]
     if len(tail) < _MIN_DELTA_CHARS or common == 0:
+        # Worth knowing: every fallback resends a transcript the session
+        # already holds, and a run full of them means the delta is broken.
+        logger.info(
+            "claude cli delta fallback to full prompt (common=%d, tail=%d)",
+            common,
+            len(tail),
+        )
         return current
     return tail
 
