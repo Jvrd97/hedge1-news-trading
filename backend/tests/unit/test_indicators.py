@@ -77,6 +77,22 @@ def test_rsi_equal_gains_and_losses_equals_fifty() -> None:
     assert rsi(closes, period=14) == Decimal("50")
 
 
+def test_rsi_uses_only_last_period_values_when_window_longer() -> None:
+    """RSI must describe the END of the window, not its start.
+
+    Closes arrive oldest-first. Indexing the deltas from the head made a
+    24-bar window report on "-24h..-10h" and ignore every recent bar: the
+    series below rises for 15 bars and then falls for 9, which the old code
+    scored as a pinned-to-100 uptrend.
+    """
+    closes = _d(list(range(1, 16)) + list(range(14, 5, -1)))  # 15 up, 9 down
+    result = rsi(closes, period=14)
+
+    assert result < Decimal("50"), "recent decline must dominate the reading"
+    # Head-indexed math would have returned exactly 100 here.
+    assert result != Decimal("100")
+
+
 def test_rsi_raises_value_error_when_history_short() -> None:
     # need period + 1 closes (one extra for the first delta)
     with pytest.raises(ValueError):

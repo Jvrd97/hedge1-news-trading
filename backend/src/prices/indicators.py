@@ -43,7 +43,11 @@ def rsi(closes: list[Decimal], period: int) -> Decimal:
     ``[0, 100]``."""
     if len(closes) < period + 1:
         raise ValueError(f"rsi needs >= {period + 1} closes, got {len(closes)}")
-    deltas = [closes[i] - closes[i - 1] for i in range(1, period + 1)]
+    # Closes arrive oldest-first, so the deltas must come off the TAIL: indexing
+    # from the head described the start of the window and ignored the most
+    # recent bars entirely (24 hourly closes -> RSI of "-24h..-10h").
+    window = closes[-(period + 1) :]
+    deltas = [window[i] - window[i - 1] for i in range(1, period + 1)]
     gains = sum((d for d in deltas if d > _ZERO), _ZERO)
     losses = sum((-d for d in deltas if d < _ZERO), _ZERO)
     if losses == _ZERO:
