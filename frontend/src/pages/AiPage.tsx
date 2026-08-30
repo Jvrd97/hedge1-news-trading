@@ -1,3 +1,5 @@
+// [review:need-review] run11-09-filter-impact-score
+// summary: borderline caption names impact, the score the gate now compares
 import { useState } from "react";
 
 import {
@@ -64,7 +66,7 @@ function SummaryBlock({ stats }: { stats: LlmPeriodStats }) {
         <p className="text-xs text-muted-foreground">Borderline calls</p>
         <p className="text-2xl font-mono">{stats.borderline_count}</p>
         <p className="text-xs text-muted-foreground">
-          within ±0.05 of the relevance threshold
+          impact within ±0.05 of the relevance threshold
         </p>
       </div>
     </div>

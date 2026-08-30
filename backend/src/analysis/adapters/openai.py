@@ -1,5 +1,5 @@
-# [review:need-review] run11-07-veto-calibration
-# summary: both consilium vote schemas describe direction and NONE-confidence
+# [review:need-review] run11-09-filter-impact-score
+# summary: the relevance filter now returns an anchored impact score, not just confidence
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -49,6 +49,17 @@ def log_cached_prompt_tokens(model: str, usage: dict[str, Any]) -> None:
         logger.info(
             "consilium prompt cache hit model=%s cached_tokens=%d", model, cached
         )
+
+
+def _opt_float(raw: object) -> float | None:
+    """Numeric JSON field or None when the model omitted it / sent a non-number.
+
+    Structured outputs are `strict`, but a schema violation must not surface as
+    a KeyError inside a fail-closed `except` — that silently drops the article
+    instead of reporting a malformed field."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    return float(raw)
 
 
 _CHAT_URL = "https://api.openai.com/v1/chat/completions"
@@ -114,8 +125,36 @@ def _build_filter_system_prompt(
         " moving any listed instrument.\n"
         "Be permissive — when in doubt return relevant with moderate"
         " confidence. If the news is about a company that is a direct"
-        " competitor, supplier, or customer of a listed name, lean relevant."
+        " competitor, supplier, or customer of a listed name, lean relevant.\n"
+        + _IMPACT_SCALE
     )
+
+
+# `confidence` and `impact` answer different questions and the model conflates
+# them without worked anchors: run #11 passed a Tesla clickbait piece because
+# the model was 0.85 sure it was nominally relevant. `impact` is the gate,
+# `confidence` is telemetry only.
+_IMPACT_SCALE = (
+    "Return TWO independent numbers in [0, 1].\n"
+    "`confidence` — how sure you are of the `relevant` verdict itself.\n"
+    "`impact` — how much this specific article could move a listed"
+    " instrument's price in the next 1-24 hours. Judge the news, not your"
+    " own certainty. Anchors:\n"
+    " 0.0 — no price effect at all: clickbait, opinion, rumour with no"
+    " source, a rehash of week-old news, a listed company merely named in"
+    " passing.\n"
+    " 0.3 — background colour: sector commentary, analyst note, minor"
+    " product news, a small supplier's results.\n"
+    " 0.5 — a real but modest driver for one instrument: mid-cap guidance,"
+    " a routine inventory print, a single-country PMI.\n"
+    " 0.8 — a direct, dated driver: earnings or guidance from a listed name,"
+    " a central-bank rate decision, an OPEC+ production change, a major"
+    " sanction or tariff.\n"
+    " 1.0 — market-wide shock: surprise emergency policy move, war"
+    " escalation hitting energy supply, a systemic default.\n"
+    "A confident verdict on a story that moves nothing is impact 0.0, not"
+    " impact 0.85."
+)
 
 
 
@@ -129,9 +168,19 @@ _FILTER_JSON_SCHEMA: dict[str, object] = {
         "additionalProperties": False,
         "properties": {
             "relevant": {"type": "boolean"},
-            "confidence": {"type": "number"},
+            "confidence": {
+                "type": "number",
+                "description": "Certainty in the `relevant` verdict, 0.0-1.0",
+            },
+            "impact": {
+                "type": "number",
+                "description": (
+                    "Plausible 1-24h price effect on a listed instrument,"
+                    " 0.0-1.0 — see the anchors in the system prompt"
+                ),
+            },
         },
-        "required": ["relevant", "confidence"],
+        "required": ["relevant", "confidence", "impact"],
     },
 }
 
@@ -384,10 +433,17 @@ class OpenAIFilterResult:
     """Relevance verdict from the gpt-4o-mini fallback filter (ADR-0013)."""
 
     relevant: bool
-    confidence: float
+    # Telemetry only since run11-09 — see `impact` below. None when the model
+    # answered without the field.
+    confidence: float | None
     prompt_tokens: int
     completion_tokens: int
     cost_usd: Decimal
+    # How far the article could move a price (run11-09). This is what the
+    # service gates on; `confidence` only says how sure the model is of its
+    # own `relevant` verdict. None when the model answered without the field
+    # — the caller degrades to `relevant` rather than dropping the article.
+    impact: float | None = None
     # Verbatim `[{role, content}, ...]` array submitted to the filter. None
     # on fail-closed paths (the adapter returns None there anyway, so this
     # only carries the prompt on successful calls).
@@ -958,9 +1014,19 @@ class OpenAIClient:
             )
             if cost_tracker is not None:
                 await cost_tracker.record(cost_usd)
+            # Read through `.get()`: a missing key would raise KeyError inside
+            # the fail-closed `except` below, turning a perfectly parseable
+            # verdict into a dropped article.
+            impact = _opt_float(parsed.get("impact"))
+            if impact is None:
+                logger.warning(
+                    "openai filter answered without impact — gating on"
+                    " `relevant` alone for news=%r", title,
+                )
             return OpenAIFilterResult(
                 relevant=bool(parsed["relevant"]),
-                confidence=float(parsed["confidence"]),
+                confidence=_opt_float(parsed.get("confidence")),
+                impact=impact,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=cost_usd,

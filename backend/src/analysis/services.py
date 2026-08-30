@@ -1,5 +1,5 @@
-# [review:need-review] run11-05-asset-mention-check
-# summary: log when the classifier picks an epic no article text ever names
+# [review:need-review] run11-09-filter-impact-score
+# summary: the relevance gate compares impact, not the model's own confidence
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -84,6 +84,15 @@ _PROVIDER_CLAUDE_CLI = "claude_cli"
 # every turn, so an uncapped body multiplies token spend against the daily LLM
 # cap (ADR-0015). The lede carries the gist; 2000 chars ≈ 500 tokens/article.
 _FULLTEXT_PROMPT_CAP = 2000
+
+
+def _opt_decimal(value: float | None) -> Decimal | None:
+    """Float score to a Numeric column value, keeping "absent" absent.
+
+    `Decimal(str(None))` would raise; a 0.0 stand-in would be indistinguishable
+    from a score the model actually returned.
+    """
+    return None if value is None else Decimal(str(value))
 
 
 def _dedupe_by_title(items: list[ClassifiedNewsItem]) -> list[ClassifiedNewsItem]:
@@ -745,7 +754,13 @@ class AnalysisServiceImpl:
             )
             return outcome, False
 
-        is_relevant = result.relevant and result.confidence >= self._threshold
+        # The gate is `impact` — how far the news could move a price — not
+        # `confidence`, which only says how sure the model is of its own
+        # verdict (run11-09). A model with no impact score degrades to the
+        # boolean verdict rather than dropping every article.
+        is_relevant = result.relevant and (
+            result.impact is None or result.impact >= self._threshold
+        )
         decision = "relevant" if is_relevant else "irrelevant"
         await repo.record_llm_call(
             session,
@@ -755,10 +770,12 @@ class AnalysisServiceImpl:
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
             cost_usd=result.cost_usd,
-            qwen_confidence=Decimal(str(result.confidence)),
+            qwen_confidence=_opt_decimal(result.confidence),
+            impact=_opt_decimal(result.impact),
             raw_response={
                 "relevant": result.relevant,
                 "confidence": result.confidence,
+                "impact": result.impact,
             },
             prompt_text=result.prompt_text,
             run_id=tick_id,
@@ -767,12 +784,14 @@ class AnalysisServiceImpl:
         outcome = FilterOutcome(
             decision=decision,
             model="gpt-4o-mini",
-            confidence=float(result.confidence),
+            confidence=result.confidence,
+            impact=result.impact,
         )
         logger.info(
-            "openai filter: news=%r decision=%s confidence=%.4f",
+            "openai filter: news=%r decision=%s impact=%s confidence=%s",
             title,
             decision,
+            result.impact,
             result.confidence,
         )
         return outcome, is_relevant

@@ -1,3 +1,5 @@
+# [review:need-review] run11-09-filter-impact-score
+# summary: service constructor kwargs realigned so this run_id test runs again
 """`_run_filter` stamps `tick_id` onto `llm_calls.run_id`.
 
 Per Slice 0 of the dashboard runs feature, the orchestrator threads the
@@ -18,6 +20,7 @@ import pytest
 from src.analysis.adapters.openai import OpenAIFilterResult
 from src.analysis.models import LLMCall
 from src.analysis.services import AnalysisServiceImpl
+from src.settings.repo import ConsiliumConfig, SeatConfig
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,12 +54,18 @@ def _make_session_capturing_adds() -> tuple[MagicMock, list[Any]]:
 
 
 def _make_svc() -> AnalysisServiceImpl:
+    seat = SeatConfig(model="m", effort="low")
     svc = AnalysisServiceImpl(
         sessionmaker=MagicMock(),  # unused — _run_filter takes a session arg
         http=httpx.AsyncClient(),
         filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
         openai_api_key=None,
+        openrouter_api_key="k",
+        consilium_provider="openrouter",
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat),
+        veto_threshold=0.5,
         classifier_assets=("US500",),
     )
     svc._openai = _FakeOpenAI()  # type: ignore[assignment]

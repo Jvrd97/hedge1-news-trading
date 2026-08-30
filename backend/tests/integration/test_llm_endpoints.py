@@ -1,3 +1,5 @@
+# [review:need-review] run11-09-filter-impact-score
+# summary: seeded llm_calls carry impact so the stats borderline count is real
 """Integration: GET /api/llm/calls + GET /api/llm/stats.
 
 Boundary: testcontainers Postgres + ASGITransport FastAPI client.
@@ -62,7 +64,7 @@ async def _seed_calls(test_engine: AsyncEngine, news_id: int) -> None:
             LLMCall(
                 news_id=news_id, model="qwen2.5:3b", decision="relevant",
                 prompt_tokens=120, completion_tokens=15, cost_usd=Decimal("0"),
-                qwen_confidence=Decimal("0.6200"),
+                qwen_confidence=Decimal("0.6200"), impact=Decimal("0.4200"),
                 raw_response={"relevant": True, "confidence": 0.62},
                 created_at=now - timedelta(minutes=1),
             )
@@ -71,6 +73,7 @@ async def _seed_calls(test_engine: AsyncEngine, news_id: int) -> None:
             LLMCall(
                 news_id=news_id, model="qwen2.5:3b", decision="irrelevant",
                 cost_usd=Decimal("0"), qwen_confidence=Decimal("0.3000"),
+                impact=Decimal("0.1000"),
                 raw_response={"relevant": False, "confidence": 0.30},
                 created_at=now - timedelta(minutes=2),
             )
@@ -153,7 +156,8 @@ async def test_get_llm_stats_shape(test_engine: AsyncEngine) -> None:
     assert body["decision_counts"] == {"relevant": 1, "irrelevant": 1, "signal": 1}
     assert body["qwen_confidence_min"] == 0.3
     assert body["qwen_confidence_max"] == 0.62
-    # threshold 0.6, delta 0.05 -> window [0.55, 0.65]; only 0.62 qualifies
+    # Counted on `impact`, not confidence (run11-09): threshold 0.4, delta
+    # 0.05 -> window [0.35, 0.45]; only the impact-0.42 row qualifies.
     assert body["borderline_count"] == 1
 
 

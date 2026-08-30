@@ -1,5 +1,5 @@
-# [review:need-review] run11-03-price-precision
-# summary: analysis models; signal price columns widened to Numeric(28,12).
+# [review:need-review] run11-09-filter-impact-score
+# summary: analysis models; llm_calls gained the filter impact score column
 from __future__ import annotations
 
 from datetime import datetime
@@ -44,6 +44,10 @@ class LLMCall(Base):
         BigInteger, ForeignKey("orchestrator_runs.id"), nullable=True
     )
     qwen_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    # Filter-stage price-impact score, 0.0-1.0 (run11-09). What the relevance
+    # gate compares against; `qwen_confidence` is kept as telemetry. NULL on
+    # non-filter calls and on rows written before migration a4b5c6d7e8f9.
+    impact: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     raw_response: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Verbatim system + user messages array (`[{role, content}, ...]`) that
     # produced this call. NULL on legacy rows written before

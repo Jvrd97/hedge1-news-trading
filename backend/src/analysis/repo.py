@@ -1,5 +1,5 @@
-# [review:need-review] run11-07-veto-calibration
-# summary: added the consilium-verdict read used by the veto calibration report
+# [review:need-review] run11-09-filter-impact-score
+# summary: llm_calls records impact and the borderline metric counts against it
 """Data access layer for the analysis module."""
 
 from __future__ import annotations
@@ -94,6 +94,8 @@ class PeriodStats:
     qwen_confidence_min: float | None
     qwen_confidence_avg: float | None
     qwen_confidence_max: float | None
+    # Calls whose `impact` — not confidence — sits within BORDERLINE_DELTA of
+    # the filter threshold, i.e. the ones a threshold nudge would flip.
     borderline_count: int
 
 
@@ -176,6 +178,7 @@ async def record_llm_call(
     completion_tokens: int | None = None,
     cost_usd: Decimal = Decimal("0"),
     qwen_confidence: Decimal | None = None,
+    impact: Decimal | None = None,
     raw_response: dict[str, Any] | None = None,
     prompt_text: list[dict[str, Any]] | None = None,
     run_id: int | None = None,
@@ -190,6 +193,7 @@ async def record_llm_call(
             completion_tokens=completion_tokens,
             cost_usd=cost_usd,
             qwen_confidence=qwen_confidence,
+            impact=impact,
             raw_response=raw_response,
             prompt_text=prompt_text,
             run_id=run_id,
@@ -590,8 +594,12 @@ async def list_calls_by_period(
 async def period_stats(session: AsyncSession, period: Period, *, threshold: float) -> PeriodStats:
     """Decision counts + qwen-confidence min/avg/max + borderline count for a window.
 
-    `threshold` is the configured Qwen relevance threshold; a call is borderline
-    when its confidence is within `BORDERLINE_DELTA` of it.
+    `threshold` is the configured filter threshold; a call is borderline when
+    its **impact** is within `BORDERLINE_DELTA` of it. The metric follows the
+    gate: since run11-09 the filter decides on `impact`, so counting calls near
+    the threshold on `qwen_confidence` would measure a number that no longer
+    changes any decision. Rows written before the `impact` column exists are
+    NULL and drop out of the count.
     """
     window = _PERIOD_WINDOWS[period]
     # An always-true predicate when unbounded keeps every statement uniform.
@@ -620,9 +628,9 @@ async def period_stats(session: AsyncSession, period: Period, *, threshold: floa
         await session.execute(
             select(func.count()).where(
                 window_filter,
-                LLMCall.qwen_confidence.is_not(None),
-                LLMCall.qwen_confidence >= threshold_dec - delta,
-                LLMCall.qwen_confidence <= threshold_dec + delta,
+                LLMCall.impact.is_not(None),
+                LLMCall.impact >= threshold_dec - delta,
+                LLMCall.impact <= threshold_dec + delta,
             )
         )
     ).scalar_one()

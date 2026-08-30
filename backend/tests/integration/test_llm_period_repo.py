@@ -1,3 +1,5 @@
+# [review:need-review] run11-09-filter-impact-score
+# summary: the borderline aggregation is now asserted against llm_calls.impact
 """Integration: list_calls_by_period window/pagination + period_stats aggregation.
 
 Boundary: testcontainers Postgres, no HTTP.
@@ -60,6 +62,7 @@ async def _add_call(
     decision: str,
     created_at: datetime,
     qwen_confidence: Decimal | None = None,
+    impact: Decimal | None = None,
 ) -> None:
     session.add(
         LLMCall(
@@ -69,6 +72,7 @@ async def _add_call(
             cost_usd=Decimal("0"),
             created_at=created_at,
             qwen_confidence=qwen_confidence,
+            impact=impact,
         )
     )
 
@@ -164,23 +168,34 @@ async def test_period_stats_qwen_confidence_min_avg_max(
 async def test_period_stats_borderline_count_within_delta_of_threshold(
     test_engine: AsyncEngine,
 ) -> None:
-    """Borderline = qwen_confidence within ±BORDERLINE_DELTA of the threshold."""
+    """Borderline = `impact` within ±BORDERLINE_DELTA of the threshold.
+
+    The gate moved from confidence to impact in run11-09, so the metric counts
+    the calls a threshold nudge would actually flip. A row with a borderline
+    confidence but a far-from-threshold impact must not be counted.
+    """
     news_id = await _insert_news(test_engine)
     now = datetime.now(UTC)
     assert BORDERLINE_DELTA == 0.05
     async with AsyncSession(test_engine) as session:
         # threshold 0.6 -> borderline window [0.55, 0.65]
-        for conf in ("0.5000", "0.5800", "0.6200", "0.7000"):
+        for impact in ("0.5000", "0.5800", "0.6200", "0.7000"):
             await _add_call(
                 session, news_id=news_id, model="q", decision="irrelevant",
-                created_at=now, qwen_confidence=Decimal(conf),
+                created_at=now, impact=Decimal(impact),
             )
+        # borderline confidence, zero impact — the old metric counted this one
+        await _add_call(
+            session, news_id=news_id, model="q", decision="irrelevant",
+            created_at=now, qwen_confidence=Decimal("0.6000"),
+            impact=Decimal("0.0500"),
+        )
         await _add_call(session, news_id=news_id, model="gpt-4o", decision="signal", created_at=now)
         await session.commit()
 
         stats = await repo.period_stats(session, Period.DAY, threshold=_THRESHOLD)
 
-    assert stats.borderline_count == 2  # 0.58 and 0.62
+    assert stats.borderline_count == 2  # impact 0.58 and 0.62
 
 
 async def test_period_stats_empty_window(test_engine: AsyncEngine) -> None:

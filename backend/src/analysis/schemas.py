@@ -1,3 +1,5 @@
+# [review:need-review] run11-09-filter-impact-score
+# summary: FilterOutcome carries the impact score the gate now decides on
 """Pydantic schemas, clamp ranges, and OpenAI JSON schema for trade signals."""
 
 from __future__ import annotations
@@ -101,7 +103,11 @@ class FilterOutcome:
 
     decision: str  # "relevant" | "irrelevant" | "filter_down_fail_closed"
     model: str  # e.g. "qwen2.5:3b-instruct" or "gpt-4o-mini"
+    # Certainty in the verdict — telemetry. `impact` is what `decision` is
+    # gated on (run11-09); None on fail-closed rows and on models that
+    # answered without the field.
     confidence: float | None
+    impact: float | None = None
 
 
 @dataclass(frozen=True)

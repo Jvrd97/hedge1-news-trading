@@ -1,5 +1,5 @@
-# [review:need-review] run11-07-veto-calibration
-# summary: critic-veto threshold raised to 0.9 and its NONE semantics documented
+# [review:need-review] run11-09-filter-impact-score
+# summary: filter threshold recalibrated to 0.4 against the new impact scale
 from __future__ import annotations
 
 from decimal import Decimal
@@ -22,10 +22,16 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     current_api_key: str | None = Field(default=None, description="Currents API key.")
     filter_relevance_threshold: float = Field(
-        default=0.6,
+        default=0.4,
         description=(
-            "Minimum relevance confidence for a news item to pass the"
-            " filter into stage-1 classification."
+            "Minimum filter impact score for a news item to pass into stage-1"
+            " classification. Read against the anchored impact scale in the"
+            " filter prompt: 0.3 is background colour, 0.5 a real but modest"
+            " driver. 0.4 sits between them — the filter is a coarse"
+            " pre-cut, so marginal sector news still reaches the classifier"
+            " while zero-impact clickbait does not. Recalibrated from the old"
+            " 0.6, which read a confidence score on a different scale"
+            " (run11-09)."
         ),
     )
     capital_com_api_key: str | None = Field(
