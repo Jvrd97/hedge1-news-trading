@@ -388,6 +388,7 @@ async def _run_phase2_synth(
     failure) so one asset's failure does not poison the others (ADR-0024).
     """
     progress.set_phase("synthesizing")
+    settings = get_settings()
     if not any(items for items in classifications_by_asset.values()):
         return
 
@@ -420,6 +421,18 @@ async def _run_phase2_synth(
         # from a real neutral reading. `None` renders as `n/a` instead.
         rsi_val = prices_rsi_or_none(closes, _SYNTH_RSI_PERIOD)
         sma_val = prices_sma_or_none(closes, _SYNTH_SMA_PERIOD)
+        # A round trip that costs more than the thesis can earn makes the whole
+        # deliberation pointless: run #11 spent nineteen CLI calls on BTTUSD at
+        # a ~5% spread before three agents independently rediscovered the fact.
+        spread = quote.spread_pct()
+        if spread > Decimal(str(settings.max_spread_pct)):
+            logger.info(
+                "synth_skipped_wide_spread asset=%s spread_pct=%.4f max=%.4f",
+                asset,
+                float(spread),
+                settings.max_spread_pct,
+            )
+            return None
         return SynthInputs(quote=quote, bars=bars, rsi=rsi_val, sma=sma_val)
 
     def _on_start(asset: str) -> None:
@@ -541,6 +554,7 @@ async def _run_phase3(
             execution=execution_svc,
             capital_client=capital_client,
             max_position_pct=settings.max_position_pct,
+            max_spread_pct=Decimal(str(settings.max_spread_pct)),
         ) as risk_svc,
     ):
         await portfolio_svc.sync_from_broker()

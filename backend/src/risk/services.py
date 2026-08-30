@@ -29,6 +29,10 @@ from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
 
+# Mirrors Settings.max_spread_pct; kept as a module constant so a directly
+# constructed RiskService (tests, scripts) still refuses an untradeable spread.
+_DEFAULT_MAX_SPREAD_PCT = Decimal("0.02")
+
 # Default leverage applied when an epic row has no per-instrument override
 # in `capital_com_epics.leverage`. Tuned for the €1000 demo balance so that
 # notional x confidence clears the broker's `min_deal_size` for indices/OIL.
@@ -119,12 +123,16 @@ class RiskServiceImpl:
         execution: ExecutionService,
         capital_client: CapitalClient,
         max_position_pct: Decimal,
+        # Defaulted so the existing constructors (and their tests) keep
+        # working; the orchestrator passes the configured value.
+        max_spread_pct: Decimal = _DEFAULT_MAX_SPREAD_PCT,
     ) -> None:
         self._session = session
         self._portfolio = portfolio
         self._execution = execution
         self._capital = capital_client
         self._max_position_pct = max_position_pct
+        self._max_spread_pct = max_spread_pct
 
     async def evaluate_and_persist(  # noqa: PLR0911 — linear guard-clause chain; collapsing hurts readability
         self, signal: SignalDTO
@@ -176,6 +184,28 @@ class RiskServiceImpl:
             entry, take_profit, stop_loss, inputs.dealing_rules.min_stop_distance
         ):
             logger.warning("risk_skip_min_distance signal_id=%d", signal.id)
+            return None
+
+        # The broker's min-distance rule does not price the spread: a target
+        # inside the bid/ask loses money even on a correct call. Both checks
+        # below are arithmetic, not judgement — no verdict can overrule them.
+        spread = inputs.quote.spread_pct()
+        if spread > self._max_spread_pct:
+            logger.warning(
+                "risk_skip_wide_spread signal_id=%d epic=%s spread_pct=%s max=%s",
+                signal.id,
+                epic,
+                spread,
+                self._max_spread_pct,
+            )
+            return None
+        if abs(take_profit - entry) <= (inputs.quote.ask - inputs.quote.bid):
+            logger.warning(
+                "risk_skip_target_inside_spread signal_id=%d target=%s spread=%s",
+                signal.id,
+                abs(take_profit - entry),
+                inputs.quote.ask - inputs.quote.bid,
+            )
             return None
 
         leverage = await _resolve_leverage(self._session, epic)

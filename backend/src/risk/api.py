@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
-from src.risk.services import RiskServiceImpl
+from src.risk.services import _DEFAULT_MAX_SPREAD_PCT, RiskServiceImpl
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ async def risk_service_cm(
     execution: ExecutionService,
     capital_client: CapitalClient,
     max_position_pct: Decimal,
+    max_spread_pct: Decimal = _DEFAULT_MAX_SPREAD_PCT,
 ) -> AsyncIterator[RiskService]:
     yield RiskServiceImpl(
         session=session,
@@ -42,6 +43,7 @@ async def risk_service_cm(
         execution=execution,
         capital_client=capital_client,
         max_position_pct=max_position_pct,
+        max_spread_pct=max_spread_pct,
     )
 
 

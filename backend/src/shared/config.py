@@ -53,6 +53,14 @@ class Settings(BaseSettings):
         default="https://demo-api-capital.backend-capital.com",
         description="Capital.com REST base URL. Live = https://api-capital.backend-capital.com.",
     )
+    max_spread_pct: float = Field(
+        default=0.02,
+        description=(
+            "Reject an instrument whose bid/ask spread exceeds this fraction of "
+            "mid. BTTUSD sat at ~5% in run #11: the round trip cost more than any "
+            "thesis could earn, yet a full consilium deliberated on it."
+        ),
+    )
     allow_hedging_mode: bool = Field(
         default=False,
         description="Bypass the hedgingMode-OFF refusal. Default False = refuse hedging accounts.",

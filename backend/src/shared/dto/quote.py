@@ -24,3 +24,16 @@ class Quote:
     def mid(self) -> Decimal:
         """Midpoint price — the simple average of bid and ask."""
         return (self.bid + self.ask) / _MID_DIVISOR
+
+    def spread_pct(self) -> Decimal:
+        """Round-trip cost as a fraction of mid, e.g. 0.051 for BTTUSD.
+
+        A trade has to clear this twice before it earns anything, so an
+        instrument whose spread exceeds the thesis is untradeable regardless of
+        how good the news looks. Returns 0 on a degenerate quote rather than
+        dividing by zero — a mid of 0 is a data fault, caught upstream.
+        """
+        mid = self.mid()
+        if mid <= 0:
+            return Decimal("0")
+        return (self.ask - self.bid) / mid
