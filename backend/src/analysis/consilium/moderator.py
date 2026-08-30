@@ -1,5 +1,5 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: consilium context shows the labelled instrument, not a bare epic
+# [review:need-review] run11-07-veto-calibration
+# summary: the vote prompt now states what confidence means on a NONE verdict
 """Consilium moderator (consilium-04: GPT coordinator + DeepSeek + Gemini).
 
 Runs a free-form round-robin chat (coordinator → analyst → critic → ...),
@@ -506,7 +506,10 @@ def _vote_messages(
             "content": (
                 f"{context}\n\nFull discussion:\n{_transcript(turns)}\n\n"
                 "Give your final structured verdict (direction, confidence,"
-                " rationale)."
+                " rationale). If you vote NONE, confidence is not how unsure you"
+                " are — it is how disqualifying your objection is. Reserve 0.9+"
+                " for a concrete fact that makes the trade wrong; a high NONE"
+                " confidence cancels the signal even when the others agree."
             ),
         },
     ]

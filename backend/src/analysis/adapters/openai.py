@@ -1,5 +1,5 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: filter/classifier/keyword prompts render instrument names, not bare epics
+# [review:need-review] run11-07-veto-calibration
+# summary: both consilium vote schemas describe direction and NONE-confidence
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -237,6 +237,22 @@ _SYNTHESIZER_JSON_SCHEMA: dict[str, object] = {
 
 # ── consilium-04 structured schemas ───────────────────────────────────────────
 
+# `confidence` carries two different meanings depending on `direction`, and the
+# aggregation rule reads both: on BUY/SELL it feeds the majority mean, on NONE it
+# is what the critic veto is thresholded against (run11-07). Spelling that out in
+# the schema is the only place every seat and every provider sees it.
+_DIRECTION_DESCRIPTION = (
+    "BUY or SELL to back a trade; NONE to decline — either because you see no"
+    " edge, or because you found a fact that disqualifies the trade."
+)
+_CONFIDENCE_DESCRIPTION = (
+    "0.0-1.0. On BUY/SELL: how sure you are the move happens. On NONE: how"
+    " disqualifying your objection is — 0.9+ only for a concrete, verifiable"
+    " fact that makes the trade wrong (stale news, wrong asset, event already"
+    " priced in), not for general caution or missing information. A high NONE"
+    " confidence overrides an agreeing majority and cancels the signal."
+)
+
 # Final structured vote, analyst/critic flavour (no prices).
 _VOTE_JSON_SCHEMA: dict[str, object] = {
     "name": "consilium_vote",
@@ -245,8 +261,15 @@ _VOTE_JSON_SCHEMA: dict[str, object] = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
-            "confidence": {"type": "number"},
+            "direction": {
+                "type": "string",
+                "enum": ["BUY", "SELL", "NONE"],
+                "description": _DIRECTION_DESCRIPTION,
+            },
+            "confidence": {
+                "type": "number",
+                "description": _CONFIDENCE_DESCRIPTION,
+            },
             "rationale": {"type": "string"},
         },
         "required": ["direction", "confidence", "rationale"],
@@ -262,8 +285,15 @@ _VOTE_WITH_PRICES_JSON_SCHEMA: dict[str, object] = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "direction": {"type": "string", "enum": ["BUY", "SELL", "NONE"]},
-            "confidence": {"type": "number"},
+            "direction": {
+                "type": "string",
+                "enum": ["BUY", "SELL", "NONE"],
+                "description": _DIRECTION_DESCRIPTION,
+            },
+            "confidence": {
+                "type": "number",
+                "description": _CONFIDENCE_DESCRIPTION,
+            },
             "rationale": {"type": "string"},
             "entry_price_estimate": {"type": "number"},
             "take_profit_price": {"type": "number"},

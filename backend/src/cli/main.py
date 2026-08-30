@@ -1,3 +1,5 @@
+# [review:need-review] run11-07-veto-calibration
+# summary: registered the veto-stats calibration command
 """hedge1-cli — Typer app, second of three entrypoints (ADR-0010 / ADR-0021).
 
 Slice #1 ships only `--help`; business commands (`hourly-chain`, etc.)
@@ -12,6 +14,7 @@ from src.cli.commands.backfill_prices import app as backfill_prices_app
 from src.cli.commands.hourly_chain import app as hourly_chain_app
 from src.cli.commands.reconcile_trades import app as reconcile_trades_app
 from src.cli.commands.sync_account import app as sync_account_app
+from src.cli.commands.veto_stats import app as veto_stats_app
 from src.shared.logging import configure_logging
 
 app = typer.Typer(
@@ -25,6 +28,7 @@ app.add_typer(hourly_chain_app, name="hourly-chain")
 app.add_typer(sync_account_app, name="sync-account")
 app.add_typer(backfill_prices_app, name="backfill-prices")
 app.add_typer(reconcile_trades_app, name="reconcile-trades")
+app.add_typer(veto_stats_app, name="veto-stats")
 
 
 @app.callback()

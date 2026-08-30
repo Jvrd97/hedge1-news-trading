@@ -1,3 +1,5 @@
+# [review:need-review] run11-07-veto-calibration
+# summary: added the consilium-verdict read used by the veto calibration report
 """Data access layer for the analysis module."""
 
 from __future__ import annotations
@@ -453,6 +455,38 @@ async def fetch_consilium_by_synthesis(
         for r in verdict_rows
     ]
     return turns, verdicts
+
+
+async def fetch_verdicts_for_recent_runs(
+    session: AsyncSession, *, runs: int
+) -> dict[int, list[ConsiliumVerdictRow]]:
+    """Every consilium verdict of the last `runs` orchestrator ticks, grouped
+    by synthesis id — the sample the veto calibration report is computed over."""
+    recent_ticks = (
+        select(AssetSynthesis.tick_id)
+        .distinct()
+        .order_by(AssetSynthesis.tick_id.desc())
+        .limit(runs)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(ConsiliumVerdict)
+        .join(AssetSynthesis, AssetSynthesis.id == ConsiliumVerdict.synthesis_id)
+        .where(AssetSynthesis.tick_id.in_(recent_ticks))
+        .order_by(ConsiliumVerdict.synthesis_id.asc(), ConsiliumVerdict.agent.asc())
+    )
+    grouped: dict[int, list[ConsiliumVerdictRow]] = {}
+    for row in (await session.execute(stmt)).scalars().all():
+        grouped.setdefault(row.synthesis_id, []).append(
+            ConsiliumVerdictRow(
+                agent=row.agent,
+                direction=row.direction,
+                confidence=row.confidence,
+                rationale=row.rationale,
+                has_veto=row.has_veto,
+            )
+        )
+    return grouped
 
 
 async def has_classification(session: AsyncSession, news_id: int) -> bool:

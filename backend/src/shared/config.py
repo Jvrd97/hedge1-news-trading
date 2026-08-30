@@ -1,3 +1,5 @@
+# [review:need-review] run11-07-veto-calibration
+# summary: critic-veto threshold raised to 0.9 and its NONE semantics documented
 from __future__ import annotations
 
 from decimal import Decimal
@@ -109,10 +111,13 @@ class Settings(BaseSettings):
         ),
     )
     consilium_veto_threshold: float = Field(
-        default=0.8,
+        default=0.9,
         description=(
             "Critic veto fires when its verdict is NONE with confidence >= "
-            "this value — overrides a 2/3 majority into a no-trade (NONE)."
+            "this value — overrides a 2/3 majority into a no-trade (NONE). On a "
+            "NONE vote that confidence means 'how disqualifying is my "
+            "objection', so 0.9 admits only a concrete disqualifying fact. "
+            "`hedge1-cli veto-stats` prices out other values against history."
         ),
     )
     daily_llm_budget_usd: float = Field(
