@@ -38,3 +38,6 @@ newcla/
 # Build outputs
 backend/dist/
 backend/build/
+
+# Night-run state (bashs/issue-night.sh): logs, handoffs, per-ticket verdicts.
+.dsh/
