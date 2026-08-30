@@ -70,7 +70,16 @@ _NEWS_WINDOW_HARD_CAP = 200
 # would otherwise collapse the inter-run window to minutes and starve the
 # analysis of candidates. Reprocessing of the overlap is prevented by
 # `filter_unanalyzed_news_ids` (news without an LLM call), not by the window.
-_NEWS_WINDOW_LOOKBACK = timedelta(hours=6)
+# Deliberately longer than the six-hour cron period: at exactly one period a
+# single failed tick — a budget stop, one network error — dropped its news for
+# good, because the next window started where the failed one ended.
+_NEWS_WINDOW_LOOKBACK = timedelta(hours=9)
+
+# Ceiling on rows read from the window before the analyzed ones are subtracted.
+# The working cap (`_NEWS_WINDOW_HARD_CAP`) applies to what is left, so an
+# already-processed backlog cannot consume the tick's slots; this only stops an
+# unbounded read.
+_NEWS_WINDOW_READ_CAP = 2000
 # Stage-2 synthesizer market-data window per asset.
 _SYNTH_BAR_RESOLUTION = "HOUR"
 _SYNTH_BAR_LIMIT = 24
@@ -129,13 +138,25 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 # unanalyzed filter (not the window) prevents reprocessing the
                 # overlap between adjacent ticks.
                 window_start = window_end - _NEWS_WINDOW_LOOKBACK
+                # The cap belongs AFTER the analyzed items are removed. Applied
+                # in SQL it capped the window itself, so 200 slots filled with
+                # articles previous ticks had already processed: run #11 read
+                # 200 rows and found 40 worth analysing, and whatever fell off
+                # the end was never seen again.
                 news_list = await fetch_news_in_window(
                     session,
                     window_start,
                     window_end,
-                    limit=_NEWS_WINDOW_HARD_CAP,
+                    limit=_NEWS_WINDOW_READ_CAP,
                 )
-                if len(news_list) >= _NEWS_WINDOW_HARD_CAP:
+                unanalyzed_ids = await filter_unanalyzed_news_ids(
+                    session, [n.id for n in news_list]
+                )
+                unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
+                dropped = max(0, len(unanalyzed) - _NEWS_WINDOW_HARD_CAP)
+                if dropped:
+                    # Newest-first ordering is kept: spending the tick on the
+                    # freshest news beats draining the oldest tail.
                     logger.warning(
                         "news_window_truncated",
                         extra={
@@ -143,13 +164,13 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                             "window_start": window_start.isoformat(),
                             "window_end": window_end.isoformat(),
                             "hard_cap": _NEWS_WINDOW_HARD_CAP,
+                            "in_window": len(news_list),
+                            "unanalyzed": len(unanalyzed),
+                            "dropped": dropped,
                             "truncated_due_to_volume": True,
                         },
                     )
-                unanalyzed_ids = await filter_unanalyzed_news_ids(
-                    session, [n.id for n in news_list]
-                )
-                unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
+                    unanalyzed = unanalyzed[:_NEWS_WINDOW_HARD_CAP]
                 # Snapshot the live tradeable-epics set once per tick. Used
                 # both by the classifier prompt and by the UI to render
                 # asset columns dynamically.
