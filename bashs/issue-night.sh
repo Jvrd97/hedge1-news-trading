@@ -281,7 +281,14 @@ status_cmd() {
   echo "== results"
   for f in "$W"/results/*.json; do
     [ -f "$f" ] || { echo "  (пусто)"; break; }
-    python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(f"  {d.get(\"id\",\"?\"):<40} {d.get(\"status\",\"?\"):<12} {d.get(\"commit\",\"\")[:9]} {d.get(\"summary\",\"\")[:60]}")' "$f"
+    python3 - "$f" <<'PY_ROW'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"  {d.get('id','?'):<38} {d.get('status','?'):<12} "
+      f"{(d.get('commit') or '')[:9]:<10} {(d.get('summary') or '')[:52]}")
+if d.get("blockers"):
+    print(f"      блокер: {d['blockers'][:80]}")
+PY_ROW
   done
   echo "== lifecycle"
   for d in backlog in-work in-review done; do
