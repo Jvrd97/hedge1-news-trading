@@ -13,15 +13,20 @@ from decimal import Decimal
 
 from src.analysis.consilium.moderator import _render_context
 from src.analysis.schemas import ClassifiedNewsItem
-from src.analysis.services import _FULLTEXT_PROMPT_CAP, _consilium_body
+from src.analysis.services import _FULLTEXT_PROMPT_CAP, _consilium_body, _dedupe_by_title
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
 
-def _item(*, full_text: str | None) -> ClassifiedNewsItem:
+def _item(
+    *,
+    full_text: str | None = None,
+    news_id: int = 1,
+    title: str = "Fed holds rates",
+) -> ClassifiedNewsItem:
     return ClassifiedNewsItem(
-        news_id=1,
-        title="Fed holds rates",
+        news_id=news_id,
+        title=title,
         snippet="short snippet",
         direction="BUY",
         confidence=Decimal("0.8"),
@@ -86,3 +91,21 @@ def test_render_context_includes_the_price_series() -> None:
     assert "C=101" in rendered
     # Without bars the block degrades explicitly rather than vanishing.
     assert "(no bars)" in _render_context("GOLD", [], quote, None, None)
+
+
+def test_syndicated_copies_collapse_into_one_pack_entry() -> None:
+    """One article served under three URLs must not read as three sources.
+
+    Run #11: the same Kyle Torpey piece arrived from gizmodo (utm-tagged),
+    gizmodo (clean) and aol, and the consilium saw three identical BUY 0.80
+    blocks for what was a single story.
+    """
+    items = [
+        _item(news_id=1, title="The First Quantum-Resistant Bitcoin Transaction"),
+        _item(news_id=2, title="the first quantum-resistant  bitcoin transaction "),
+        _item(news_id=3, title="Fed holds rates"),
+    ]
+
+    kept = _dedupe_by_title(items)
+
+    assert [i.news_id for i in kept] == [1, 3]

@@ -79,6 +79,26 @@ _PROVIDER_CLAUDE_CLI = "claude_cli"
 _FULLTEXT_PROMPT_CAP = 2000
 
 
+def _dedupe_by_title(items: list[ClassifiedNewsItem]) -> list[ClassifiedNewsItem]:
+    """Collapse syndicated copies of one article.
+
+    Currents serves the same piece under several URLs (utm-tagged, syndicated
+    to another host), and the url_hash key treats each as a distinct story: run
+    #11 fed the consilium three identical `[BUY 0.80]` blocks for one article
+    and let them count as three independent confirmations. Keeps the first
+    occurrence, so the caller's ordering decides which copy survives.
+    """
+    seen: set[str] = set()
+    unique: list[ClassifiedNewsItem] = []
+    for item in items:
+        key = " ".join(item.title.casefold().split())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
 def _consilium_body(item: ClassifiedNewsItem) -> str:
     """Pick the article text shown to the consilium: the scraped body (capped),
     falling back to the Currents snippet when the scrape was blocked
@@ -309,8 +329,8 @@ class AnalysisServiceImpl:
         # Deterministic order in -> deterministic prompt out (slice 3 of
         # analysis-async-parallelization). Sort by published_at ASC with
         # news_id ASC as tiebreak; any caller-side shuffle becomes a no-op.
-        ordered_items = sorted(
-            classified_items, key=lambda i: (i.published_at, i.news_id)
+        ordered_items = _dedupe_by_title(
+            sorted(classified_items, key=lambda i: (i.published_at, i.news_id))
         )
         news_items: list[tuple[str, str, str, Decimal]] = [
             (item.title, _consilium_body(item), item.direction, item.confidence)
@@ -357,7 +377,7 @@ class AnalysisServiceImpl:
         # classifier confidence wins; ties broken by news_id order from the
         # input list.
         primary = max(
-            classified_items,
+            ordered_items,
             key=lambda item: (item.confidence, -item.news_id),
         )
 
