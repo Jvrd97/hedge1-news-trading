@@ -2,6 +2,7 @@ import type {
   ChartConsiliumTurn,
   ChartConsiliumVerdict,
 } from "@/api/chart";
+import { Markdown } from "@/components/Markdown";
 
 interface ConsiliumTranscriptProps {
   turns: ChartConsiliumTurn[];
@@ -110,9 +111,9 @@ export function ConsiliumTranscript({
                     </span>
                     <span>· {t.role} · {t.model}</span>
                   </div>
-                  <pre className="whitespace-pre-wrap break-words font-mono mt-1 text-foreground/80">
-                    {t.content}
-                  </pre>
+                  <div className="mt-1">
+                    <Markdown>{t.content}</Markdown>
+                  </div>
                 </li>
               );
             })}

@@ -4,6 +4,7 @@ import type {
   PipelineConsiliumTurn,
   PipelineConsiliumVerdict,
 } from "@/api/signals";
+import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 
@@ -206,9 +207,9 @@ export function LiveConsiliumFeed({ turns, verdicts }: LiveConsiliumFeedProps) {
                           className="ml-auto"
                         />
                       </div>
-                      <pre className="whitespace-pre-wrap break-words px-3 py-2 font-mono text-foreground/80">
-                        {t.content}
-                      </pre>
+                      <div className="px-3 py-2">
+                        <Markdown>{t.content}</Markdown>
+                      </div>
                     </li>
                   );
                 })}
