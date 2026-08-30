@@ -1,3 +1,5 @@
+# [review:need-review] run11-03-price-precision
+# summary: indicator unit tests; adds coverage for degenerate close windows.
 """Unit: pure indicator math (SMA / EMA / RSI). No HTTP, no DB."""
 
 from __future__ import annotations
@@ -5,7 +7,14 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from src.prices.indicators import ema, rsi, sma
+from src.prices.indicators import (
+    ema,
+    is_degenerate_window,
+    rsi,
+    rsi_or_none,
+    sma,
+    sma_or_none,
+)
 
 
 def _d(values: list[str | int]) -> list[Decimal]:
@@ -97,3 +106,70 @@ def test_rsi_raises_value_error_when_history_short() -> None:
     # need period + 1 closes (one extra for the first delta)
     with pytest.raises(ValueError):
         rsi(_d([1, 2, 3]), period=14)
+
+
+# ── degenerate windows ───────────────────────────────────────────────────────
+
+_ZEROED = _d(["0.0000"] * 25)
+_FLAT = _d(["205.5"] * 25)
+_HEALTHY = _d([str(200 + i) for i in range(25)])
+
+
+def test_degenerate_window_flags_empty_series() -> None:
+    assert is_degenerate_window([]) is True
+
+
+def test_degenerate_window_flags_zeroed_closes() -> None:
+    # What Numeric(18,4) left of a sub-cent instrument before this ticket.
+    assert is_degenerate_window(_ZEROED) is True
+
+
+def test_degenerate_window_flags_flat_series() -> None:
+    assert is_degenerate_window(_FLAT) is True
+
+
+def test_degenerate_window_accepts_a_moving_series() -> None:
+    assert is_degenerate_window(_HEALTHY) is False
+
+
+def test_rsi_or_none_returns_none_on_zeroed_closes() -> None:
+    # rsi() itself would answer a confident 50 here.
+    assert rsi_or_none(_ZEROED, period=14) is None
+
+
+def test_rsi_or_none_returns_none_on_flat_series() -> None:
+    assert rsi_or_none(_FLAT, period=14) is None
+
+
+def test_rsi_or_none_returns_none_when_history_short() -> None:
+    assert rsi_or_none(_HEALTHY[:5], period=14) is None
+
+
+def test_rsi_or_none_matches_rsi_on_a_healthy_window() -> None:
+    assert rsi_or_none(_HEALTHY, period=14) == rsi(_HEALTHY, period=14)
+
+
+def test_sma_or_none_returns_none_on_zeroed_closes() -> None:
+    # sma() itself would answer 0 here, which reads as a real price downstream.
+    assert sma_or_none(_ZEROED, period=20) is None
+
+
+def test_sma_or_none_returns_none_on_flat_series() -> None:
+    assert sma_or_none(_FLAT, period=20) is None
+
+
+def test_sma_or_none_returns_none_when_history_short() -> None:
+    assert sma_or_none(_HEALTHY[:5], period=20) is None
+
+
+def test_sma_or_none_matches_sma_on_a_healthy_window() -> None:
+    assert sma_or_none(_HEALTHY, period=20) == sma(_HEALTHY, period=20)
+
+
+def test_indicators_survive_a_sub_cent_instrument() -> None:
+    """A BTTUSD-scale series is not degenerate — only a rounded-to-zero one is."""
+    closes = _d([f"0.000000{2840 + i}" for i in range(25)])
+
+    assert is_degenerate_window(closes) is False
+    assert rsi_or_none(closes, period=14) == Decimal("100")
+    assert sma_or_none(closes, period=20) is not None

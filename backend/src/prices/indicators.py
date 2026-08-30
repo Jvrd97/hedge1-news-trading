@@ -1,3 +1,6 @@
+# [review:need-review] run11-03-price-precision
+# summary: indicator math plus the degenerate-window guard that keeps RSI/SMA
+# from reporting neutral constants on empty, zeroed or flat close series.
 """Pure technical-indicator math over closing prices.
 
 These live in `prices/` because OHLC is the source of truth — every consumer
@@ -56,3 +59,34 @@ def rsi(closes: list[Decimal], period: int) -> Decimal:
         return _ZERO
     rs = (gains / Decimal(period)) / (losses / Decimal(period))
     return _HUNDRED - (_HUNDRED / (Decimal("1") + rs))
+
+
+def is_degenerate_window(closes: list[Decimal]) -> bool:
+    """True when a close series carries no price information to read.
+
+    Three shapes qualify: an empty window, a window holding a non-positive
+    close (what a sub-cent instrument looked like while prices were stored as
+    ``Numeric(18,4)``), and a perfectly flat window. On all three the formulas
+    still answer — RSI 50, SMA 0 — and those constants are indistinguishable
+    downstream from a genuine neutral reading.
+    """
+    if not closes:
+        return True
+    if min(closes) <= _ZERO:
+        return True
+    return len(set(closes)) == 1
+
+
+def rsi_or_none(closes: list[Decimal], period: int) -> Decimal | None:
+    """RSI, or ``None`` when the window is too short or degenerate. Callers that
+    render `n/a` for missing indicators want this instead of :func:`rsi`."""
+    if len(closes) < period + 1 or is_degenerate_window(closes):
+        return None
+    return rsi(closes, period)
+
+
+def sma_or_none(closes: list[Decimal], period: int) -> Decimal | None:
+    """SMA, or ``None`` when the window is too short or degenerate."""
+    if len(closes) < period or is_degenerate_window(closes):
+        return None
+    return sma(closes, period)

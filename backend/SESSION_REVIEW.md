@@ -82,3 +82,51 @@ unit. `ruff`, `mypy --strict` и `tsc --noEmit` чисты; логика про�
 2. Метка нигде не должна попасть в enum JSON-схемы или в `Classification.asset`.
    Если модель начнёт возвращать `BTTUSD (BitTorrent, ...)`, guard на
    `raw_asset not in assets` отбросит вердикт молча.
+
+## 2026-08-30 — run11-03-price-precision
+
+Цены хранились как `Numeric(18,4)` по всей цепочке `prices → signals →
+trade_intents → trades`. Инструмент дешевле полкопейки округлялся до нуля:
+BTTUSD с котировкой 2.844E-7 лежал в базе как `0.0000`, дальше индикаторы
+считали по плоскому нулевому окну и отдавали RSI 50 / SMA 0, а промпт видел
+бесплатный актив. Ширина поднята до `Numeric(28,12)`, вырожденное окно
+индикаторов теперь даёт `None`.
+
+Тронуто 10 файлов.
+
+| Файл | Статус | Что |
+|---|---|---|
+| `src/shared/db/numeric.py` | new | `PRICE_NUMERIC` — одна ширина на все ценовые колонки |
+| `src/prices/models.py` | mod | OHLCV на `PRICE_NUMERIC` |
+| `src/analysis/models.py` | mod | три ценовые колонки `signals` |
+| `src/execution/models.py` | mod | ценовые колонки `trade_intents` и `trades` |
+| `src/prices/indicators.py` | mod | `is_degenerate_window`, `rsi_or_none`, `sma_or_none` |
+| `src/prices/api.py` | mod | реэкспорт новых функций |
+| `src/orchestrator/services.py` | mod | синт зовёт `*_or_none` вместо голых формул |
+| `alembic/versions/d1e2f3a4b5c6_price_precision.py` | new | 15 колонок на `Numeric(28,12)` + удаление обнулённых свечей |
+| `alembic/versions/c2d3e4f5a6b7_epic_name_asset_class.py` | new | переименованная ревизия (была коллизия id) |
+| `tests/unit/test_indicators.py` | mod | 11 тестов на вырожденное окно |
+| `tests/integration/test_prices_backfill.py` | mod | round-trip 2.844E-7; строковые ожидания под scale 12 |
+
+### На что смотреть ревьюеру
+
+1. **Коллизия ревизий, исправленная попутно.** `c1d2e3f4a5b6` был занят дважды —
+   `trades_active_per_asset_index` и `epic_name_asset_class` (коммит 13388ef).
+   Alembic оставлял в карте первый, второй уходил в тень, а цепочка получала две
+   головы: `alembic upgrade head` падал, то есть вся интеграционная сюита была
+   красной и `epic_name_asset_class` нигде не применялся. Отсюда вывод, что
+   переименовать его id безопасно. Если у кого-то в dev-БД он всё же отмечен —
+   надо руками поправить `alembic_version`.
+2. **Миграция удаляет строки `prices`**, где хоть одна цена `<= 0`. Значение там
+   потеряно, а не усечено; `UNIQUE(epic, ts, resolution)` даст следующему
+   `backfill-prices` их перезалить. Downgrade схему вернёт, данные — нет.
+3. **Перезалив истории не выполнен** — это операция на живой БД, не код. После
+   применения миграции нужен `hedge1-cli backfill-prices` по всем разрешениям.
+4. `size` в `trade_intents`/`trades` остался `Numeric(18,6)`: это не цена, а
+   объём, и 12 целых знаков хватает даже на миллиардные позиции в BTTUSD.
+
+Тесты **не прогонялись**: Docker выключен, корневой `conftest.py` поднимает
+Postgres в testcontainers для любого теста, включая unit. `ruff check src tests`
+и `mypy --strict src` чисты, `alembic heads` даёт одну голову, все 24 теста
+`tests/unit/test_indicators.py` прогнаны прямым вызовом функций без pytest.
+Не проверено на живой БД: сама миграция и round-trip 2.844E-7.

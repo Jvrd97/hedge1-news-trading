@@ -1,3 +1,5 @@
+# [review:need-review] run11-03-price-precision
+# summary: prices public API; re-exports the None-returning indicator variants.
 """Public API for the `prices` module (ADR-0003).
 
 Exposes a Protocol slice for cross-module use and the FastAPI route serving
@@ -18,7 +20,13 @@ from pydantic import BaseModel, ConfigDict, field_serializer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.prices import repo
-from src.prices.indicators import rsi, sma
+from src.prices.indicators import (
+    is_degenerate_window,
+    rsi,
+    rsi_or_none,
+    sma,
+    sma_or_none,
+)
 from src.prices.schemas import Candle
 from src.prices.services import PricesServiceImpl
 from src.shared.clients.capital_com import (
@@ -231,9 +239,12 @@ __all__ = [
     "QuoteDTO",
     "QuotesResponse",
     "get_history",
+    "is_degenerate_window",
     "list_tracked_epics",
     "prices_service_cm",
     "router",
     "rsi",
+    "rsi_or_none",
     "sma",
+    "sma_or_none",
 ]

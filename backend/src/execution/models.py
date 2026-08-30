@@ -1,3 +1,5 @@
+# [review:need-review] run11-03-price-precision
+# summary: execution models; intent/trade price columns widened to Numeric(28,12).
 """SQLAlchemy models for the execution module — `trade_intents` and `trades`.
 
 Idempotency is structural (ADR-0012 refined): `trade_intents.signal_id` is UNIQUE
@@ -25,6 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.shared.db.base import Base
+from src.shared.db.numeric import PRICE_NUMERIC
 
 
 class TradeIntent(Base):
@@ -39,9 +42,9 @@ class TradeIntent(Base):
     asset: Mapped[str] = mapped_column(String(50), nullable=False)
     direction: Mapped[str] = mapped_column(String(10), nullable=False)
     size: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
-    take_profit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    stop_loss_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    entry_price_estimate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    take_profit_price: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
+    stop_loss_price: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
+    entry_price_estimate: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
@@ -59,9 +62,9 @@ class Trade(Base):
     asset: Mapped[str] = mapped_column(String(50), nullable=False)
     direction: Mapped[str] = mapped_column(String(10), nullable=False)
     size: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
-    entry_price_estimate: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    take_profit_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
-    stop_loss_price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    entry_price_estimate: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
+    take_profit_price: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
+    stop_loss_price: Mapped[Decimal] = mapped_column(PRICE_NUMERIC, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     broker_deal_reference: Mapped[str | None] = mapped_column(String(64), nullable=True)
     broker_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -71,7 +74,7 @@ class Trade(Base):
     closed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    closed_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    closed_price: Mapped[Decimal | None] = mapped_column(PRICE_NUMERIC, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

@@ -1,3 +1,5 @@
+# [review:need-review] run11-03-price-precision
+# summary: analysis models; signal price columns widened to Numeric(28,12).
 from __future__ import annotations
 
 from datetime import datetime
@@ -19,6 +21,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.shared.db.base import Base
+from src.shared.db.numeric import PRICE_NUMERIC
 
 
 class LLMCall(Base):
@@ -66,10 +69,10 @@ class Signal(Base):
     stop_loss_pct: Mapped[Decimal] = mapped_column(Numeric(8, 4), nullable=False)
     # Absolute prices the LLM emits from the quote in its prompt (ADR-0023).
     # Nullable: signals created before migration 0009 have none.
-    take_profit_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
-    stop_loss_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(PRICE_NUMERIC, nullable=True)
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(PRICE_NUMERIC, nullable=True)
     entry_price_estimate: Mapped[Decimal | None] = mapped_column(
-        Numeric(18, 4), nullable=True
+        PRICE_NUMERIC, nullable=True
     )
     quote_fetched_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

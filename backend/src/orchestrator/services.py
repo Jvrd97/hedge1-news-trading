@@ -1,5 +1,6 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: read instrument labels once per tick and pass them to analysis
+# [review:need-review] run11-03-price-precision
+# summary: read instrument labels once per tick, pass them to analysis, and skip
+# RSI/SMA on degenerate close windows instead of reporting 50/0
 """run_hourly_chain — Postgres advisory lock + news ingestion + analysis fan-out.
 
 Advisory lock is session-level (pg_try_advisory_lock) — held on a dedicated
@@ -38,8 +39,8 @@ from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
 from src.prices.api import get_history as prices_get_history
 from src.prices.api import prices_service_cm
-from src.prices.api import rsi as prices_rsi
-from src.prices.api import sma as prices_sma
+from src.prices.api import rsi_or_none as prices_rsi_or_none
+from src.prices.api import sma_or_none as prices_sma_or_none
 from src.risk.api import risk_service_cm
 from src.settings import repo as settings_repo
 from src.settings.defaults import consilium_defaults
@@ -408,16 +409,11 @@ async def _run_phase2_synth(
             limit=_SYNTH_BAR_LIMIT,
         )
         closes = [bar.close for bar in bars]
-        rsi_val = (
-            prices_rsi(closes, _SYNTH_RSI_PERIOD)
-            if len(closes) > _SYNTH_RSI_PERIOD
-            else None
-        )
-        sma_val = (
-            prices_sma(closes, _SYNTH_SMA_PERIOD)
-            if len(closes) >= _SYNTH_SMA_PERIOD
-            else None
-        )
+        # `*_or_none` also rejects degenerate windows (zeroed or flat closes):
+        # the raw formulas answer 50/0 there, which the prompt cannot tell apart
+        # from a real neutral reading. `None` renders as `n/a` instead.
+        rsi_val = prices_rsi_or_none(closes, _SYNTH_RSI_PERIOD)
+        sma_val = prices_sma_or_none(closes, _SYNTH_SMA_PERIOD)
         return SynthInputs(quote=quote, bars=bars, rsi=rsi_val, sma=sma_val)
 
     def _on_start(asset: str) -> None:

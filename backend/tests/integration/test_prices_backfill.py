@@ -1,3 +1,6 @@
+# [review:need-review] run11-03-price-precision
+# summary: backfill integration test; price assertions follow Numeric(28,12) and
+# a sub-cent instrument now round-trips without loss.
 """Integration: prices.backfill + repo upsert + GET /api/prices/{epic}/history.
 
 Boundary: testcontainers Postgres + respx-mocked Capital.com + ASGITransport FastAPI.
@@ -170,6 +173,37 @@ async def test_upsert_same_epic_ts_twice_keeps_one_row_with_refreshed_values(
     assert rows[0].volume == Decimal("2000.0000")
 
 
+async def test_sub_cent_instrument_round_trips_without_rounding_to_zero(
+    test_engine: AsyncEngine,  # type: ignore[type-arg]
+) -> None:
+    """BTTUSD trades at ~2.844E-7. Numeric(18,4) stored that as 0.0000, which
+    then read downstream as a free asset with a flat price history."""
+    close = Decimal("0.000000284400")
+    candle = Candle(
+        epic="BTTUSD",
+        ts=datetime(2026, 5, 14, tzinfo=UTC),
+        resolution="DAY",
+        open=Decimal("0.000000283100"),
+        high=Decimal("0.000000291700"),
+        low=Decimal("0.000000280500"),
+        close=close,
+        volume=Decimal("123456789.000000000000"),
+    )
+
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        await upsert_candles(session, [candle])
+        await session.commit()
+
+    async with AsyncSession(test_engine) as session:
+        stored = (
+            await session.execute(select(Price).where(Price.epic == "BTTUSD"))
+        ).scalar_one()
+
+    assert stored.close == close
+    assert stored.close > Decimal("0")
+    assert stored.high > stored.low
+
+
 # ── GET /api/prices/{epic}/history ───────────────────────────────────────────
 
 
@@ -208,9 +242,9 @@ async def test_history_endpoint_returns_candle_dtos(
     assert first["epic"] == "US500"
     assert first["resolution"] == "DAY"
     # mid of bid 5400 / ask 5402
-    assert first["open"] == "5401.0000"
-    assert first["close"] == "5451.0000"
-    assert first["volume"] == "10000.0000"
+    assert first["open"] == "5401.000000000000"
+    assert first["close"] == "5451.000000000000"
+    assert first["volume"] == "10000.000000000000"
 
 
 async def test_history_endpoint_empty_array_for_unknown_epic(database_url: str) -> None:
