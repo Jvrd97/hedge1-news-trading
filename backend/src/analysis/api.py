@@ -1,5 +1,6 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: expose get_instrument_labels and label the keyword-suggestion call
+# [review:need-review] run11-05-asset-mention-check
+# summary: expose get_instrument_labels/get_instrument_terms and label the
+# keyword-suggestion call
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -30,7 +31,12 @@ from src.analysis.exceptions import (
     LLMTimeoutError,
     LLMValidationError,
 )
-from src.analysis.instruments import InstrumentLabels, format_instrument_label
+from src.analysis.instruments import (
+    InstrumentLabels,
+    InstrumentTerms,
+    build_mention_terms,
+    format_instrument_label,
+)
 from src.analysis.repo import (
     ChainClassification,
     ConsiliumTurnRow,
@@ -184,6 +190,7 @@ async def analysis_service_cm(
     veto_threshold: float,
     classifier_assets: tuple[str, ...],
     instrument_labels: InstrumentLabels | None = None,
+    instrument_terms: InstrumentTerms | None = None,
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
 
@@ -222,6 +229,7 @@ async def analysis_service_cm(
         veto_threshold=veto_threshold,
         classifier_assets=classifier_assets,
         instrument_labels=instrument_labels,
+        instrument_terms=instrument_terms,
     )
 
 
@@ -249,6 +257,18 @@ async def get_instrument_labels(session: AsyncSession) -> dict[str, str]:
         row.epic: format_instrument_label(row.epic, row.name, row.asset_class)
         for row in rows
     }
+
+
+async def get_instrument_terms(session: AsyncSession) -> dict[str, tuple[str, ...]]:
+    """Mention-check dictionary for the live tradeable set: epic -> terms.
+
+    Read alongside `get_instrument_labels` once per tick. Built from the
+    broker's `name` column, never from `keyword`: the keyword is what we
+    *search* news with (the BTTUSD row may carry "bitcoin"), so matching on
+    it would confirm the very mislabelling the check looks for.
+    """
+    rows = await get_tradeable_epics(session)
+    return {row.epic: build_mention_terms(row.epic, row.name) for row in rows}
 
 
 async def suggest_keywords_for_epic(epic: str) -> str:
@@ -401,6 +421,7 @@ __all__ = [
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
     "get_instrument_labels",
+    "get_instrument_terms",
     "get_openai_models",
     "get_synthesis_by_id",
     "list_analyzed_news_ids",

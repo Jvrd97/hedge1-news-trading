@@ -1,5 +1,5 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: thread instrument labels into filter/classifier/consilium prompts
+# [review:need-review] run11-05-asset-mention-check
+# summary: log when the classifier picks an epic no article text ever names
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -52,7 +52,11 @@ from src.analysis.consilium import (
 )
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
-from src.analysis.instruments import InstrumentLabels
+from src.analysis.instruments import (
+    InstrumentLabels,
+    InstrumentTerms,
+    asset_is_mentioned,
+)
 from src.analysis.schemas import (
     Classification,
     ClassifiedNewsItem,
@@ -133,6 +137,7 @@ class AnalysisServiceImpl:
         veto_threshold: float,
         classifier_assets: tuple[str, ...],
         instrument_labels: InstrumentLabels | None = None,
+        instrument_terms: InstrumentTerms | None = None,
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
@@ -160,6 +165,10 @@ class AnalysisServiceImpl:
         # epic -> "EPIC (Name, ASSET_CLASS)" for prompt text only; every
         # identifier downstream stays the bare epic.
         self._instrument_labels = instrument_labels
+        # epic -> terms that count as naming it in an article. Observability
+        # only: a classification whose asset is never mentioned still gets
+        # persisted (see `_check_asset_mention`).
+        self._instrument_terms = instrument_terms
 
     # ── public coroutines ──────────────────────────────────────────────────
 
@@ -232,6 +241,13 @@ class AnalysisServiceImpl:
             if result is None:
                 logger.warning("classify_news returned None news_id=%d", news_id)
                 return Outcome.fail("classifier_unavailable", filter=filter_outcome)
+
+            if result.asset is not None:
+                self._check_asset_mention(
+                    news_id=news_id,
+                    asset=result.asset,
+                    text=f"{title}\n{snippet}\n{text}",
+                )
 
         # Open a fresh session for the persistence step so a retry has a
         # clean transactional baseline.
@@ -762,6 +778,36 @@ class AnalysisServiceImpl:
         return outcome, is_relevant
 
     # ── observability ─────────────────────────────────────────────────────
+
+    def _check_asset_mention(self, *, news_id: int, asset: str, text: str) -> None:
+        """Log when the classifier picked an epic the article never names.
+
+        Run #11 turned a Bitcoin headline into a `BTTUSD` (BitTorrent) signal.
+        run11-01 made the prompt spell the instrument out; this measures how
+        often the classifier still invents an asset. Deliberately logs only —
+        dropping such classifications would silently change what reaches
+        stage 2, and we do not yet know the false-positive rate of the term
+        dictionary.
+
+        Silent when the epic has no terms at all: rows loaded before the
+        broker name columns existed would otherwise alarm on every article.
+        """
+        if self._instrument_terms is None:
+            return
+        terms = self._instrument_terms.get(asset)
+        if not terms:
+            return
+        if asset_is_mentioned(text, terms):
+            return
+        logger.warning(
+            "classification_asset_unmentioned",
+            extra={
+                "component": "analysis",
+                "news_id": news_id,
+                "asset": asset,
+                "terms": list(terms),
+            },
+        )
 
     def _alert(
         self, event: str, *, exc: BaseException, **context: object
