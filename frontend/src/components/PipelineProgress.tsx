@@ -599,12 +599,9 @@ export function PipelineProgress({ progress }: PipelineProgressProps) {
       </div>
 
       {/* per-asset columns — count grows/shrinks with classifier_assets */}
-      <div
-        className="grid grid-cols-1 gap-3 md:grid-cols-2"
-        style={{
-          gridTemplateColumns: `repeat(auto-fit, minmax(180px, 1fr))`,
-        }}
-      >
+      {/* Capped at four columns: auto-fit stretched nine epics into one
+          unreadable row on a wide screen. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {assetColumns.map((col) => {
           const isCollapsed = collapsed.has(col.id);
           const filterCount = filterBuckets[col.id]?.length ?? 0;
