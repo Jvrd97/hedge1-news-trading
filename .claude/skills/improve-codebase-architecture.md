@@ -64,7 +64,7 @@ description: "Use to scan the codebase for shallow modules and propose deepening
 
 ### 4. Output
 
-Сохрани результат в `docs/architecture-review-<date>.md` со списком кандидатов, отсортированных по приоритету.
+Сохрани результат в `docs/current/architecture/reviews/architecture-review-<date>.md` со списком кандидатов, отсортированных по приоритету.
 
 **НЕ делай рефакторинг сам** — только предложения. Пользователь решит, что взять в спринт. Каждый approved кандидат → новый issue в kanban через `prd-to-issues`-подобный процесс.
 

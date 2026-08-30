@@ -13,7 +13,7 @@ ENV_FILE ?= $(shell \
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics
+.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics deploy claude-check ship
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -104,4 +104,43 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 	@sleep 3
 	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 
+deploy:  ## Alias for update-prod — the one command CI runs over SSH.
+	$(MAKE) update-prod
 
+claude-check:  ## Verify the Claude CLI inside hedge1-web is installed AND authenticated.
+	@echo "→ binary"
+	@$(COMPOSE) exec -T hedge1-web claude --version
+	@echo "→ auth"
+	@$(COMPOSE) exec -T hedge1-web claude auth status \
+		| grep -q '"loggedIn": true' \
+		&& echo "  ✓ authenticated" \
+		|| { echo "  ✗ not authenticated — set CLAUDE_CODE_OAUTH_TOKEN in $(ENV_FILE) and re-run 'make up'"; exit 1; }
+	@echo "→ round trip"
+	@$(COMPOSE) exec -T hedge1-web claude -p "reply with the single word OK" \
+		--output-format json --tools "" --disable-slash-commands \
+		--setting-sources "" --strict-mcp-config \
+		--system-prompt "Answer in one word." \
+		--model "$${CONSILIUM_CRITIC_MODEL:-claude-opus-4-8}" \
+		| grep -q '"is_error":false' \
+		&& echo "  ✓ CLI round trip OK" \
+		|| { echo "  ✗ CLI call failed"; exit 1; }
+
+ship:  ## Проверки -> AI-сообщение коммита -> commit -> push (обёртка над ai-commit).
+	@command -v ai-commit >/dev/null 2>&1 \
+		|| { echo "✗ ai-commit не найден в PATH (ожидается ~/.local/bin/ai-commit)"; exit 1; }
+	@echo "→ линт и типы"
+	@echo "  push в main запускает workflow deploy — красный CI дешевле поймать здесь"
+	@$(MAKE) lint
+	@echo "→ в коммит уйдёт:"
+	@git add -An | sed 's/^/    /' | head -40
+	@count=$$(git add -An | wc -l | tr -d " "); \
+		echo "  всего файлов: $$count"; \
+		if [ "$$count" -gt 300 ]; then \
+			echo "✗ подозрительно много — проверь .gitignore, ai-commit делает git add -A"; \
+			exit 1; \
+		fi
+	@branch=$$(git rev-parse --abbrev-ref HEAD); \
+		if [ "$$branch" = "main" ]; then \
+			echo "→ ветка main: push развернёт прод через workflow deploy"; \
+		fi
+	ai-commit

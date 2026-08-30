@@ -6,7 +6,7 @@ Spawn `architecture-reviewer` sub-agent.
 
 ## Process
 
-The reviewer will audit `docs/architecture/` and `docs/adr/` for:
+The reviewer will audit `docs/current/architecture/` and `docs/<PHASE-NN>/ADRs/` (plus `docs/GENERAL/ADRs/` for cross-phase decisions) for:
 
 1. **Diagram-prose consistency** — every box and arrow explained
 2. **C4 level discipline** — no mixing levels in same diagram
@@ -19,7 +19,9 @@ The reviewer will audit `docs/architecture/` and `docs/adr/` for:
 
 ## Output
 
-The reviewer returns a report in chat (and saves to `docs/architecture/_review-YYYY-MM-DD.md`):
+The reviewer returns a report in chat (and saves to `docs/current/architecture/reviews/_review-YYYY-MM-DD.md`).
+Formatting follows the `review-format` skill: per-finding blocks (heading +
+Where/What/Fix bullets), one fact per bullet, no `;`-chained lists.
 
 ```markdown
 # Architecture Review: <date>
@@ -28,15 +30,28 @@ The reviewer returns a report in chat (and saves to `docs/architecture/_review-Y
 **Findings**: 🔴 X critical | 🟡 Y warnings | 🔵 Z suggestions
 
 ## 🔴 Critical issues
-[list with file, issue, why critical, fix]
+
+### 1. <Short title>
+
+- **Where**: <file>
+- **What**: <one sentence>
+- **Why critical**: <one sentence>
+- **Fix**: <one sentence>
 
 ## 🟡 Warnings
-[list with file, issue, fix]
+
+### 1. <Short title>
+
+- **Where**: <file>
+- **What**: <one sentence>
+- **Fix**: <one sentence>
 
 ## 🔵 Suggestions
-[list with file, suggestion]
+
+- <file> — <suggestion, one per bullet>
 
 ## Summary
+
 - Strongest area: ...
 - Weakest area: ...
 - Recommended next session: ...

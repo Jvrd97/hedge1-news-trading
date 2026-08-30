@@ -6,6 +6,7 @@ analysis.services, or analysis.adapters directly.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -172,6 +173,8 @@ async def analysis_service_cm(
     daily_budget_usd: Decimal,
     openai_api_key: str | None,
     openrouter_api_key: str | None,
+    consilium_provider: str,
+    claude_cli_binary: str,
     coordinator_model: str,
     analyst_model: str,
     critic_model: str,
@@ -184,11 +187,20 @@ async def analysis_service_cm(
     so callers MUST pass a `async_sessionmaker[AsyncSession]` rather than
     a single session.
 
-    `openrouter_api_key` is MANDATORY for the consilium pipeline
-    (consilium-03 acceptance): missing keys fail fast at entry rather than
-    silently falling back to single-agent runs.
+    Credentials fail fast at entry rather than letting a run degrade into a
+    silent single-agent fallback. Which credential is required depends on
+    `consilium_provider`: the OpenRouter transport needs an API key, the
+    Claude CLI transport needs an authenticated binary on the host instead
+    (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN).
     """
-    if openrouter_api_key is None:
+    if consilium_provider == "claude_cli":
+        if shutil.which(claude_cli_binary) is None:
+            raise RuntimeError(
+                f"CONSILIUM_PROVIDER=claude_cli but {claude_cli_binary!r} is "
+                "not on PATH. Install the Claude Code CLI in the image or set "
+                "CLAUDE_CLI_BINARY to its full path."
+            )
+    elif openrouter_api_key is None:
         raise RuntimeError(
             "OPENROUTER_API_KEY is required for the consilium pipeline "
             "(consilium-03). Set the env var or wire a per-deployment secret."
@@ -200,6 +212,8 @@ async def analysis_service_cm(
         daily_budget_usd=daily_budget_usd,
         openai_api_key=openai_api_key,
         openrouter_api_key=openrouter_api_key,
+        consilium_provider=consilium_provider,
+        claude_cli_binary=claude_cli_binary,
         coordinator_model=coordinator_model,
         analyst_model=analyst_model,
         critic_model=critic_model,

@@ -8,6 +8,7 @@
 - **Любая нетривиальная задача начинается с `/grill-me`** для выравнивания понимания. Не переходи в имплементацию, пока не достигнут shared understanding.
 - **Smart Zone budget**: если контекст >50% от лимита — сначала `/clear`, потом продолжаем.
 - **Один тикет = один сеанс.** Не комбинируй несколько задач в одном чате.
+- **Lifecycle тикетов (PRD / ADR / concern / triage-item).** Папки: `backlog → in-work → done | rejected`. Когда берёшь айтем из `backlog/` в работу (grill, имплементация) — сразу `mv` его в `in-work/` соответствующего типа. По завершении — `mv` в `done/`. Если по ходу выяснилось, что айтем не нужен или неверен — проставь в frontmatter `status: rejected`, допиши в тело секцию `## Rejected (YYYY-MM-DD)` с причиной, затем `mv` в `rejected/`. `issues/` в `.gitignore` — это обычный `mv`, не `git mv`; переносы не коммитим. Целевую папку создавай, если её нет. Имя папки `in-work` (с дефисом) едино для всех типов.
 
 ## 2. Implementation Rules
 
@@ -47,29 +48,17 @@
 
 ## 4. Architecture Constraints
 
-См. полную архитектуру в [`docs/architecture/`](../docs/architecture/) и решения в [`docs/adr/`](../docs/adr/).
-
-**Modular monolith — обязательные правила:**
-
-- **Module-first layout** — `src/<module>/{api,services,models,repo,adapters}.py`. Никакого layer-first (`src/models/`, `src/services/`). См. [ADR-0002](../docs/adr/0002-module-first-folder-layout.md).
-- **Cross-module access — ТОЛЬКО через Protocol-based service API** (`src/<module>/api.py`). Никаких прямых импортов чужих `models/`, `repo/`, `services/`. Никакого SQL по чужим таблицам, даже из `dashboard/`. См. [ADR-0003](../docs/adr/0003-strict-module-api.md).
-- **Все вызовы LLM идут через `analysis/`** — никакой другой модуль не импортирует OpenAI/Anthropic/Qwen клиент. См. [ADR-0013](../docs/adr/0013-llm-filter-fallback-chain.md), [ADR-0015](../docs/adr/0015-llm-cost-cap.md).
-- **Multi-consumer external clients — в `src/shared/clients/<name>/`.** Низкоуровневый HTTP/auth/retries клиент живёт там, каждый бизнес-модуль импортирует его и публикует свой Protocol slice. Сейчас сюда попадает только Capital.com REST (consumed by `execution/`, `portfolio/`, `market/`). Single-consumer externals остаются bundle'ом в потребляющем модуле. См. [ADR-0019](../docs/adr/0019-shared-clients-for-multi-consumer-externals.md).
-- **Capital.com SoT — только для account state.** Открытые позиции читаются через `execution.list_open_trades()` (rows from `trades` table where `status=FILLED AND closed_at IS NULL`). Нет таблицы `positions`. **Нет `portfolio.list_open()`** — `portfolio/` это money-only (`snapshot_account`, `sync_from_broker`). См. [ADR-0005](../docs/adr/0005-capital-com-as-sot.md), [ADR-0020](../docs/adr/0020-portfolio-money-only.md).
-- **No `errors` table.** Errors → structured JSON logs в stdout. Критические — прямой вызов `notifier.alert(level, module, function, exc, context)` из точки возникновения. См. [ADR-0016](../docs/adr/0016-logs-only-observability.md).
-- **Direct function calls, не event bus.** Orchestrator явно вызывает модули по очереди; cross-cutting reactions (notify, performance) — explicit calls внутри producer'а. См. [ADR-0004](../docs/adr/0004-direct-function-calls.md).
-- **Идемпотентность через `UNIQUE` constraints**, не application-level locks. Каждый внешний effect (особенно `execution.execute`) использует FSM на статусе. См. [ADR-0011](../docs/adr/0011-per-step-transactions.md), [ADR-0012](../docs/adr/0012-client-side-order-idempotency.md).
-- **Async stack throughout** — `asyncio` + `httpx.AsyncClient` + async SQLAlchemy + async Qdrant. Никаких sync HTTP клиентов в hot paths. См. [ADR-0014](../docs/adr/0014-async-stack.md).
-- **External cron, не in-process scheduler.** CLI commands stateless относительно времени. См. [ADR-0010](../docs/adr/0010-two-entrypoints.md).
-- **Demo only в v1.** Live trading требует двух env флагов одновременно (`CAPITAL_COM_MODE=live` AND `LIVE_TRADING_CONFIRMED=true`) и дополнительных safeguards. См. [ADR-0018](../docs/adr/0018-demo-only-execution.md).
-- **Per-step DB transactions** — никаких chain-wide TX (LLM call внутри long TX = anti-pattern).
+- **User-specific data → PostgreSQL/Redis** (keyed by user_id), никогда не в RAG
+- **Shared knowledge → vector store (Milvus)**, никогда не в реляционную БД
+- **LLM orchestration изолирована** в отдельном слое (LangChain), не размазана по сервисам
+- **Никаких прямых вызовов LLM из бизнес-сервисов** — всегда через orchestration layer
 
 ## 5. Documentation Hygiene
 
 - PRD после merge → удалить или пометить `closed/`
 - Skills и команды держим короткими (5-30 строк описания)
 - Никаких "как мы обсуждали" в коде — комментарии должны читаться самостоятельно
-- Engineering decisions фиксируем в ADR (`docs/adr/`), не в чате
+- Engineering decisions фиксируем в ADR (`docs/<PHASE-NN>/ADRs/<status>/` для фазовых, `docs/GENERAL/ADRs/<status>/` для кросс-фазовых), не в чате. Активная фаза — из `docs/ROADMAP/STATUS.md`. `<status>` = lifecycle-папка (`backlog/in-work/in-review/done/rejected`) и равна полю `status:` во frontmatter. Шаблон: `docs/GENERAL/how-to/adr-template.md`
 
 ## 6. Forbidden Actions
 
@@ -87,6 +76,7 @@
 
 При генерации документов, объяснений, и финальных ответов:
 
+- **Язык документации — русский.** Все читаемые артефакты пишем на русском: ADR, PRD, concern, арх-доки (`docs/`), design-доки, questions. Код — без изменений: идентификаторы И комментарии остаются на английском (интерфейсные контракты, тулинг). Commit/PR — conventional-commits (англ. префиксы типа `feat(...)`), тело сообщения можно на русском. Каноничные заголовки ADR (`Status`/`Context`/`Decision`/`Consequences`/`Related`) оставляем на английском как структурную схему, прозу внутри — на русском. (Действует с 2026-06-05; пока вся команда русскоязычна.)
 - Заголовки H1-H4, без H5-H6
 - Code blocks с указанием языка: ` ```python `, ` ```bash `, ` ```sql `
 - Таблицы для структурированных данных (когда применимо)
@@ -95,6 +85,22 @@
 - Без emoji **в коде и технических документах** (в чат-сообщениях ОК умеренно)
 - Bullet lists с минимум 1-2 предложениями на пункт, иначе используй prose
 - Bold/italic только где смысловое выделение, не декорация
+
+## 9. Review Tracking (MANDATORY)
+
+Каждая Claude-сессия завершается code-review. Чтобы review был адресным, по ходу сессии помечаем артефакты.
+
+- **Per-file маркер.** В каждый созданный или изменённый файл с кодом добавляем однострочный header вверху (под shebang/`from __future__`, если есть):
+
+  ```python
+  # [review:need-review] <ticket-id>
+  # summary: <одна строка — что файл делает / что изменено>
+  ```
+
+  Лидер комментария зависит от языка (`#` для Python/SQL/YAML/bash, `//` для TS) — грепается bracket-токен `[review:need-review]`, не сам комментарий. После прохождения code-review статус вручную меняется на `[review:approved]`. Маркер ставим **только в файлы кода**, не в `.md`/`.json`/миграции-генераторы без логики.
+- **Per-session summary.** В конце сессии дописываем секцию в `backend/services/<svc>/SESSION_REVIEW.md` (создаём, если нет): дата, ticket-id, сколько файлов тронуто и их список с пометкой `new`/`mod`. Это вход для ревьюера.
+- **Счётчик.** `bashs/review-status.sh` сканирует репозиторий и выводит, сколько файлов `need-review` против `approved` (exit-code ≠ 0, пока есть незакрытые). Запускать перед коммитом/пушем.
+- Статусы: `need-review` (синоним «not-approved», ставится по умолчанию) → `approved` (после code-review).
 
 
 ---

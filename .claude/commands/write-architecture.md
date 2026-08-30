@@ -12,7 +12,7 @@ Verify before generating:
 
 1. **Grilling artifact exists**: look for recent file in `brain-dumps/architecture/*.md`
 2. **User confirms readiness**: ask "have you reviewed the grilling artifact and ready to write?" if not obvious from conversation
-3. **Existing `docs/architecture/`** read first (don't blindly overwrite)
+3. **Existing `docs/current/architecture/`** read first (don't blindly overwrite). `current` is a symlink to the active phase; phase marker is `docs/ROADMAP/STATUS.md`
 
 If grilling artifact not found:
 - Ask user to run `/grill-me-arch` first
@@ -21,8 +21,8 @@ If grilling artifact not found:
 ## Process
 
 1. **Read grilling artifact** fully
-2. **Read existing `docs/architecture/`** if any — diff against new decisions
-3. **Generate file set** in `docs/architecture/`:
+2. **Read existing `docs/current/architecture/`** if any — diff against new decisions
+3. **Generate file set** in `docs/current/architecture/`:
    - `README.md` (index, how to navigate)
    - `system-context.md` (C4 L1) — REQUIRED
    - `container-diagram.md` (C4 L2) — REQUIRED
@@ -31,7 +31,7 @@ If grilling artifact not found:
    - `data-model.md` (entity ownership table)
    - `cross-cutting.md` (auth, observability, schema evolution, PII)
    - `glossary.md` (domain terms)
-4. **Generate ADRs** in `docs/adr/`:
+4. **Generate ADRs** in `docs/<PHASE-NN>/ADRs/` (cross-phase → `docs/GENERAL/ADRs/`):
    - One per cross-cutting decision visible in grilling
    - Use `adr-format` skill template
    - Filename: `YYYY-MM-DD-<slug>.md`
@@ -55,7 +55,7 @@ After all files written, show user:
 ```
 Architecture documentation generated:
 
-docs/architecture/
+docs/current/architecture/
 ├── README.md
 ├── system-context.md
 ├── container-diagram.md
@@ -69,7 +69,7 @@ docs/architecture/
 ├── cross-cutting.md
 └── glossary.md
 
-docs/adr/
+docs/<PHASE-NN>/ADRs/
 ├── 2026-05-09-service-transport.md
 ├── 2026-05-09-zero-parsing-connector.md
 └── 2026-05-09-llm-orchestration-isolation.md

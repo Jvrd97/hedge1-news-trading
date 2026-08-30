@@ -18,10 +18,15 @@ If grilling is not done — STOP and tell user to run `/grill-me-arch` first.
 
 ## Output structure
 
-Generate **a graph of related documents**, not one mega-file:
+Generate **a graph of related documents**, not one mega-file.
+
+> **Where this writes (phase-aware)**: architecture docs go under `docs/current/architecture/`.
+> `current` is a symlink to the active phase (e.g. `PHASE-00`); the canonical phase marker is
+> `docs/ROADMAP/STATUS.md` (`current: PHASE-NN`). Resolve through `current` — never hardcode `PHASE-NN`.
+> ADRs go under `docs/` (by phase + lifecycle status): phase-scoped → `docs/<PHASE-NN>/ADRs/`, cross-phase → `docs/GENERAL/ADRs/`.
 
 ```
-docs/architecture/
+docs/current/architecture/          # current = symlink to active phase
 ├── README.md                       # Index + how to navigate
 ├── system-context.md               # L1: external view (REQUIRED)
 ├── container-diagram.md            # L2: service-level view (REQUIRED)
@@ -36,9 +41,10 @@ docs/architecture/
 ├── cross-cutting.md                # Auth, observability, etc (REQUIRED)
 └── glossary.md                     # Domain terms (REQUIRED)
 
-docs/adr/
-├── YYYY-MM-DD-<slug>.md            # One ADR per major decision (REQUIRED for cross-service decisions)
+docs/<PHASE-NN>/ADRs/                 # ADRs live under docs/, by phase + lifecycle status
+├── <status>/ADR-NNN-<slug>.md            # One ADR per major decision (REQUIRED for cross-service decisions)
 └── ...
+# cross-phase / platform-wide decisions → docs/GENERAL/ADRs/
 ```
 
 ## File templates
@@ -66,13 +72,13 @@ This folder describes how the Example Platform is structured.
 - [`data-model.md`](data-model.md) — Who owns what entity
 
 ### Decisions and context
-- [`../adr/`](../adr/) — Why we chose what we chose
+- [`docs/<PHASE-NN>/ADRs/`](../../../docs/<PHASE-NN>/ADRs/) — Why we chose what we chose (cross-phase: `docs/GENERAL/ADRs/`)
 - [`cross-cutting.md`](cross-cutting.md) — Auth, observability, multi-tenancy
 - [`glossary.md`](glossary.md) — Domain terminology
 
 ## How to update this
 - New service → add to `container-diagram.md`, optionally `component-diagrams/`
-- New decision affecting 2+ services → new ADR in `../adr/`
+- New decision affecting 2+ services → new ADR in `docs/<PHASE-NN>/ADRs/` (cross-phase: `docs/GENERAL/ADRs/`)
 - New domain term → glossary
 - Major redesign → `/grill-me-arch` first, then update everything
 ```
@@ -225,7 +231,7 @@ For full schemas, see per-service docs in `services/<name>/schemas/`.
 ## Authentication
 - Users authenticate via <OAuth provider> → gateway issues JWT
 - Services trust each other via <mTLS / internal JWT / no-trust + per-call auth>
-- See ADR: [transport-auth.md](../adr/...)
+- See ADR: [transport-auth.md](docs/<PHASE-NN>/ADRs/...)
 
 ## Authorization
 - Per-endpoint check in each service
@@ -245,7 +251,7 @@ For full schemas, see per-service docs in `services/<name>/schemas/`.
 
 ## PII / Compliance
 - No PII in logs (use IDs, hashes)
-- See ADR: [pii-handling.md](../adr/...)
+- See ADR: [pii-handling.md](docs/<PHASE-NN>/ADRs/...)
 - Data retention: <policy>
 
 ## Deployment
@@ -272,7 +278,7 @@ For full schemas, see per-service docs in `services/<name>/schemas/`.
 ## Process
 
 1. **Read grilling artifact** from `brain-dumps/architecture/`
-2. **Read existing `docs/architecture/`** if any — preserve what's still accurate
+2. **Read existing `docs/current/architecture/`** if any — preserve what's still accurate
 3. **Generate each file** with content grounded in grilling decisions:
    - Don't invent — only reflect what was decided
    - If something was discussed but not decided — mark `> TBD` and flag for next session

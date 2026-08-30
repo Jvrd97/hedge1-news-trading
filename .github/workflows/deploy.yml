@@ -1,0 +1,49 @@
+# Deploy on green: a push to main that passes `ci` is pulled and rebuilt on
+# the server. The job holds no application secrets — the server's own .env
+# stays the single source of truth for API keys and CLAUDE_CODE_OAUTH_TOKEN.
+#
+# Repository secrets this needs (Settings -> Secrets and variables -> Actions):
+#   DEPLOY_HOST     server address, e.g. 203.0.113.10
+#   DEPLOY_USER     ssh user, e.g. deploy
+#   DEPLOY_SSH_KEY  private key whose public half sits in that user's
+#                   ~/.ssh/authorized_keys
+#   DEPLOY_PATH     repo checkout on the server, e.g. /opt/hedge1
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ssh-deploy:
+    # workflow_dispatch has no upstream run to inspect, hence the second arm.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Load the deploy key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Pull, rebuild, migrate, smoke-test
+        run: |
+          ssh -i ~/.ssh/id_deploy \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+              "set -euo pipefail; cd '${{ secrets.DEPLOY_PATH }}' && make deploy"
+
+      - name: Verify the Claude CLI seat transport
+        run: |
+          ssh -i ~/.ssh/id_deploy \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+              "cd '${{ secrets.DEPLOY_PATH }}' && make claude-check"

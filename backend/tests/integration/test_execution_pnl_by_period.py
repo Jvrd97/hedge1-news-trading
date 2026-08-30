@@ -17,7 +17,6 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-
 from src.execution.api import realized_pnl_by_period
 
 pytestmark = pytest.mark.asyncio

@@ -38,6 +38,20 @@ ENV PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     FRONTEND_DIST_DIR=/app/frontend_dist
 WORKDIR /app
+
+# Claude Code CLI — the transport for the consilium seats when
+# CONSILIUM_PROVIDER=claude_cli. The native installer needs no Node runtime.
+# Authentication is NOT baked in: the container reads CLAUDE_CODE_OAUTH_TOKEN
+# at runtime (generate it with `claude setup-token` on a trusted machine).
+ARG INSTALL_CLAUDE_CLI=true
+ENV CLAUDE_CLI_BINARY=/usr/local/bin/claude
+RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+        curl -fsSL https://claude.ai/install.sh | bash -s -- --install-dir /usr/local/bin && \
+        apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
+        /usr/local/bin/claude --version; \
+    fi
+
 COPY --from=python-build /app/.venv /app/.venv
 COPY --from=python-build /app/src /app/src
 COPY --from=python-build /app/alembic /app/alembic

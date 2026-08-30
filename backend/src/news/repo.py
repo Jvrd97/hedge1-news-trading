@@ -82,12 +82,3 @@ async def list_by_ids(session: AsyncSession, news_ids: list[int]) -> list[News]:
     stmt = select(News).where(News.id.in_(news_ids)).order_by(News.published_at.asc())
     result = await session.execute(stmt)
     return list(result.scalars().all())
-
-async def update_checkbox(session: AsyncSession, news_id: int, checked: bool) -> None:
-    stmt = select(News).where(News.id == news_id).with_for_update()
-    result = await session.execute(stmt)
-    news_item = result.scalar_one_or_none()
-    if news_item is None:
-        raise ValueError(f"News item with id '{news_id}' not found")
-    news_item.checked = checked
-    await session.commit()

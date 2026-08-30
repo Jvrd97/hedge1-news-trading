@@ -33,6 +33,8 @@ issues/
 .claude/
 knowledge/
 docs/
+# Scratch copy of another project's agent config — 20k files, 522 MB.
+newcla/
 # Build outputs
 backend/dist/
 backend/build/

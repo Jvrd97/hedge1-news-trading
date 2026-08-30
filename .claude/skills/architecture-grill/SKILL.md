@@ -34,7 +34,7 @@ This grilling uses the `software-architect` sub-agent, not the generic `/grill-m
 
 Verify you have:
 - A specific architectural question or change in mind (not "let's design something")
-- Read access to current state if exists: `docs/architecture/`, existing service READMEs
+- Read access to current state if exists: `docs/current/architecture/`, existing service READMEs
 - A clear "out of scope" — what you're NOT deciding this session
 - 2-3 hour block (or willingness to split across sessions)
 

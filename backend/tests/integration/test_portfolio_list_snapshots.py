@@ -12,7 +12,6 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-
 from src.portfolio.api import list_account_snapshots
 
 pytestmark = pytest.mark.asyncio

@@ -27,8 +27,11 @@ services:
       - postgres_data:/var/lib/postgresql/data
     # Postgres reachable as `postgres:5432` inside the compose network and
     # `localhost:${POSTGRES_PORT:-5432}` from the host (needed for `make dev`).
+    # Bound to 127.0.0.1 explicitly: a bare "5432:5432" publishes on 0.0.0.0
+    # and Docker bypasses UFW, exposing Postgres to the Internet
+    # (CERT-Bund report CB-Report, 2026-06-02).
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
 
   hedge1-web:
     build:
@@ -44,6 +47,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
+      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
@@ -84,6 +92,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
+      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
@@ -119,6 +132,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
+      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
+      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}

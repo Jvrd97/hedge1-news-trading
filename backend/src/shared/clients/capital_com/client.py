@@ -409,7 +409,9 @@ class CapitalClient:
         await walk(None, 0)
         return list(epics.items())
 
-    async def _get_with_429_retry(self, path: str, *, max_retries: int = 3) -> httpx.Response:
+    async def _get_with_429_retry(
+        self, path: str, *, max_retries: int = 3
+    ) -> httpx.Response:
         """`_authed_get` with explicit 429 backoff for the marketnavigation walk.
 
         Capital.com surfaces 429 as `CapitalTransportError`; catch it and retry

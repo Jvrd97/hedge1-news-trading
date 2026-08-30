@@ -11,6 +11,8 @@ description: "Use when starting any non-trivial task. Forces the agent to relent
 
 ## Процесс
 
+0. **Язык грилла — русский.** Весь диалог (вопросы, рекомендации, реплики) ведём на русском, см. CLAUDE.md §8. Английскими остаются только идентификаторы, имена сервисов/таблиц, код и conventional-commit префиксы.
+
 1. **Если есть кодбаза** — запусти sub-agent на explore (ОДИН раз, в начале). Не читай весь репо в основной контекст.
 
 2. **Сформулируй design tree** мысленно: какие основные ветки решений нужно принять (data model, UX flow, edge cases, scale, security, ops).
@@ -25,11 +27,21 @@ description: "Use when starting any non-trivial task. Forces the agent to relent
 
 4. **Не объединяй вопросы**. Один вопрос = одно решение. Это снижает когнитивную нагрузку и упрощает откат.
 
+   **Вопрос держи коротким (по умолчанию `/caveman lite`).** Структура: вопрос + варианты + рекомендация. Без преамбул и пересказа кодбазы. Цель грилла — alignment, а не лекция; длинные простыни замедляют ответ и топят суть.
+
 5. **Не пиши план**. Пользователь сам скажет, когда хватит. Если он молчит — продолжай вопросы.
 
 6. **Прекращаешь** когда:
    - Пользователь явно говорит "достаточно" / "пиши PRD" / "поехали"
    - Все ветки design tree закрыты (вопросов больше нет)
+
+## Lifecycle айтема
+
+Если грилл стартует на айтеме, который **лежит в папке `backlog/`** (PRD / ADR / concern / triage-item) — в самом начале сессии `mv` его в `in-work/` того же типа. Это «я взял это в работу».
+
+По завершении грилла: если из айтема родился результат — `mv` в `done/`. Если по ходу выяснилось, что айтем не тот / не нужен — проставь `status: rejected`, допиши секцию `## Rejected (YYYY-MM-DD)` с причиной и `mv` в `rejected/`.
+
+`issues/` в `.gitignore` — переносы это обычный `mv`, не коммитим. Подробности — CLAUDE.md §1.
 
 ## Категории вопросов (минимум по одному из каждой)
 
@@ -51,13 +63,13 @@ description: "Use when starting any non-trivial task. Forces the agent to relent
 ## Хороший пример вопроса
 
 ```
-Q: Should the gamification points be retroactive for existing lesson
-   completions? We have completed_at timestamps for all past completions.
+Q: Начислять ли очки геймификации задним числом за уже пройденные уроки?
+   У нас есть completed_at по всем прошлым прохождениям.
 
-Recommendation: Yes, backfill on first login per user (not bulk migration).
-Reasoning: Users who already completed lessons feel rewarded immediately;
-backfill on login spreads load and avoids one big migration. Cap at
-last 30 days to avoid awarding 1000s of points to old users.
+Рекомендация: Да, backfill при первом логине каждого юзера (не bulk-миграцией).
+Почему: те, кто уже прошёл уроки, сразу чувствуют награду; backfill на логине
+размазывает нагрузку и убирает одну большую миграцию. Кап — последние 30 дней,
+чтобы не отсыпать тысячи очков старым юзерам.
 ```
 
 ## Плохой пример

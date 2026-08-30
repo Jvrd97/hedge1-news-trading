@@ -1,0 +1,305 @@
+# [review:need-review] consilium-claude-cli
+# summary: unit tests for the Claude CLI consilium seat adapter (argv, session
+# reuse, transcript delta, structured output parsing, failure paths).
+"""Unit: ClaudeCLIClient — the consilium seat backed by `claude -p`.
+
+The adapter shells out instead of talking HTTP, so these tests inject a fake
+runner and assert on the argv it builds plus the envelope it parses. What they
+lock down:
+  * the token-minimising flag set is always present (measured 15409 -> 705
+    prompt tokens; see deep-dive/services/analysis/2026-08-30-audit.md)
+  * the first call opens a session with `--session-id`, later calls `--resume`
+    it, so the CLI's prompt cache is reused instead of rewritten
+  * a resumed call sends only the transcript delta -- resending the whole
+    transcript would double the context the CLI already holds
+  * `structured_output` is consumed directly (no text parsing)
+  * every failure mode degrades to None/False rather than raising, so the
+    moderator keeps the round-robin alive
+  * cost is never charged to the CostTracker: on a claude.ai subscription
+    `total_cost_usd` is list-price telemetry, not a bill
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from src.analysis.adapters.claude_cli import ClaudeCLIClient
+from src.analysis.cost_tracker import CostTracker
+
+ROLE_PROMPT = "You are the analyst in a trading consilium."
+
+
+class _FakeRunner:
+    """Records argv/stdin per call and replays queued CLI results."""
+
+    def __init__(self, results: list[tuple[int, str, str]]) -> None:
+        self._results = list(results)
+        self.calls: list[tuple[list[str], str]] = []
+
+    async def __call__(self, argv: list[str], stdin: str) -> tuple[int, str, str]:
+        self.calls.append((list(argv), stdin))
+        return self._results.pop(0)
+
+    def argv(self, idx: int) -> list[str]:
+        return self.calls[idx][0]
+
+    def stdin(self, idx: int) -> str:
+        return self.calls[idx][1]
+
+
+def _envelope(
+    *,
+    result: str = "a structural read",
+    structured: dict[str, Any] | None = None,
+    is_error: bool = False,
+    input_tokens: int = 12,
+    output_tokens: int = 34,
+    cost: float = 0.0059,
+) -> str:
+    payload: dict[str, Any] = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": is_error,
+        "result": result,
+        "session_id": "ignored-by-adapter",
+        "total_cost_usd": cost,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 6529,
+        },
+    }
+    if structured is not None:
+        payload["structured_output"] = structured
+    return json.dumps(payload)
+
+
+def _messages(
+    transcript: str, instruction: str = "Add your next contribution."
+) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": ROLE_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                "Asset: GOLD\nQuote: bid=1 ask=2\n\n"
+                f"Discussion so far:\n{transcript}\n\n{instruction}"
+            ),
+        },
+    ]
+
+
+def _client(runner: _FakeRunner) -> ClaudeCLIClient:
+    return ClaudeCLIClient(model="claude-opus-4-8", runner=runner)
+
+
+# ── argv shape ─────────────────────────────────────────────────────────────
+
+
+async def test_chat_builds_token_minimising_argv() -> None:
+    runner = _FakeRunner([(0, _envelope(), "")])
+    reply = await _client(runner).chat(_messages("(none)"))
+
+    assert reply is not None
+    argv = runner.argv(0)
+    assert argv[0] == "claude"
+    for flag in (
+        "--print",
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+    ):
+        assert flag in argv, f"{flag} missing -- default context would be billed"
+    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--model") + 1] == "claude-opus-4-8"
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    # The system role becomes --system-prompt, not part of the piped prompt.
+    assert argv[argv.index("--system-prompt") + 1] == ROLE_PROMPT
+
+
+async def test_first_call_opens_a_session_and_second_resumes_it() -> None:
+    runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
+    client = _client(runner)
+    await client.chat(_messages("(none)"))
+    await client.chat(_messages("ANALYST: first\nCRITIC: second"))
+
+    first, second = runner.argv(0), runner.argv(1)
+    assert "--session-id" in first and "--resume" not in first
+    assert "--resume" in second and "--session-id" not in second
+    assert (
+        second[second.index("--resume") + 1] == first[first.index("--session-id") + 1]
+    )
+
+
+async def test_resumed_call_sends_only_the_transcript_delta() -> None:
+    runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
+    client = _client(runner)
+    await client.chat(_messages("ANALYST: first"))
+    await client.chat(_messages("ANALYST: first\nCRITIC: second"))
+
+    delta = runner.stdin(1)
+    assert "CRITIC: second" in delta
+    assert "ANALYST: first" not in delta, "resent context the CLI already holds"
+    assert "Add your next contribution." in delta, "instruction must survive"
+
+
+async def test_unrelated_prompt_falls_back_to_the_full_message() -> None:
+    """A rebuilt context (new asset, reordered news) shares no prefix — the
+    adapter must send everything rather than a meaningless tail."""
+    runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
+    client = _client(runner)
+    await client.chat(_messages("ANALYST: first"))
+    await client.chat(
+        [
+            {"role": "system", "content": ROLE_PROMPT},
+            {"role": "user", "content": "Asset: OIL\nentirely different"},
+        ]
+    )
+
+    assert "entirely different" in runner.stdin(1)
+    assert runner.stdin(1).startswith("Asset: OIL")
+
+
+# ── parsing ────────────────────────────────────────────────────────────────
+
+
+async def test_chat_reads_content_and_telemetry_from_the_envelope() -> None:
+    runner = _FakeRunner(
+        [(0, _envelope(result="gold looks bid", input_tokens=7, output_tokens=9), "")]
+    )
+    reply = await _client(runner).chat(_messages("(none)"))
+
+    assert reply is not None
+    assert reply.content == "gold looks bid"
+    assert reply.model == "claude-opus-4-8"
+    assert reply.tokens_in == 7
+    assert reply.tokens_out == 9
+    assert reply.raw_response is not None
+
+
+async def test_cost_is_zero_and_the_list_price_is_kept_as_telemetry() -> None:
+    """On a subscription the CLI's `total_cost_usd` is a list-price estimate.
+    Recording it into `llm_calls` would make the daily budget block ticks
+    against spend that never happened."""
+    runner = _FakeRunner([(0, _envelope(cost=0.0686), "")])
+    reply = await _client(runner).chat(_messages("(none)"))
+
+    assert reply is not None
+    assert reply.cost_usd == Decimal("0")
+    assert reply.raw_response is not None
+    assert reply.raw_response["total_cost_usd"] == 0.0686
+
+
+async def test_cost_tracker_is_never_reserved_against() -> None:
+    tracker = CostTracker(budget_usd=Decimal("5"), spent_today=Decimal("0"))
+    runner = _FakeRunner([(0, _envelope(), "")])
+    await _client(runner).chat(_messages("(none)"), cost_tracker=tracker)
+
+    assert await tracker.spent_usd() == Decimal("0")
+
+
+async def test_final_vote_consumes_structured_output() -> None:
+    runner = _FakeRunner(
+        [
+            (
+                0,
+                _envelope(
+                    result="{}",
+                    structured={
+                        "direction": "BUY",
+                        "confidence": 0.7,
+                        "rationale": "momentum",
+                    },
+                ),
+                "",
+            )
+        ]
+    )
+    vote = await _client(runner).final_vote(_messages("x"), with_prices=False)
+
+    assert vote is not None
+    assert vote.direction == "BUY"
+    assert vote.confidence == Decimal("0.7")
+    assert vote.rationale == "momentum"
+    argv = runner.argv(0)
+    schema = json.loads(argv[argv.index("--json-schema") + 1])
+    assert "direction" in schema["properties"]
+    assert "entry_price_estimate" not in schema["properties"]
+
+
+async def test_coordinator_vote_requests_the_price_schema() -> None:
+    runner = _FakeRunner(
+        [
+            (
+                0,
+                _envelope(
+                    result="{}",
+                    structured={
+                        "direction": "BUY",
+                        "confidence": 0.6,
+                        "rationale": "levels",
+                        "entry_price_estimate": 5795,
+                        "take_profit_price": 5850,
+                        "stop_loss_price": 5760,
+                    },
+                ),
+                "",
+            )
+        ]
+    )
+    vote = await _client(runner).final_vote(_messages("x"), with_prices=True)
+
+    assert vote is not None
+    assert vote.take_profit_price == Decimal("5850")
+    argv = runner.argv(0)
+    schema = json.loads(argv[argv.index("--json-schema") + 1])
+    assert "entry_price_estimate" in schema["properties"]
+
+
+async def test_check_consensus_reads_the_early_stop_flag() -> None:
+    runner = _FakeRunner(
+        [(0, _envelope(result="{}", structured={"early_stop": True}), "")]
+    )
+    assert await _client(runner).check_consensus(_messages("x")) is True
+
+
+# ── failure paths ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        (1, ""),
+        (0, "not json at all"),
+        (0, _envelope(is_error=True)),
+        (0, json.dumps({"type": "result"})),
+    ],
+    ids=["nonzero-exit", "unparseable", "is-error", "no-result-field"],
+)
+async def test_chat_fails_closed_to_none(returncode: int, stdout: str) -> None:
+    runner = _FakeRunner([(returncode, stdout, "rate limit reached")])
+    assert await _client(runner).chat(_messages("(none)")) is None
+
+
+async def test_a_failed_call_does_not_burn_the_session() -> None:
+    """A seat whose first call fails must still be able to open a session --
+    otherwise one transient failure mutes it for the whole consilium."""
+    runner = _FakeRunner([(1, "", "boom"), (0, _envelope(), "")])
+    client = _client(runner)
+    assert await client.chat(_messages("(none)")) is None
+    assert await client.chat(_messages("(none)")) is not None
+    assert "--session-id" in runner.argv(1)
+
+
+async def test_check_consensus_fails_closed_to_keep_talking() -> None:
+    runner = _FakeRunner([(1, "", "boom")])
+    assert await _client(runner).check_consensus(_messages("x")) is False
+
+
+async def test_final_vote_without_structured_output_returns_none() -> None:
+    runner = _FakeRunner([(0, _envelope(result="I decline to answer"), "")])
+    assert await _client(runner).final_vote(_messages("x"), with_prices=False) is None

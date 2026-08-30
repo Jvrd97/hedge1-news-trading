@@ -13,6 +13,7 @@ service instance with counting fakes.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -199,8 +200,6 @@ async def test_wave_aggregates_regardless_of_completion_order(
 
     class _N:
         def __init__(self, nid: int) -> None:
-            from datetime import UTC, datetime
-
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"
@@ -258,8 +257,6 @@ async def test_wave_partial_failure_yields_fail_for_one(
 
     class _N:
         def __init__(self, nid: int) -> None:
-            from datetime import UTC, datetime
-
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"

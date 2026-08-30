@@ -35,6 +35,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis import repo
+from src.analysis.adapters.claude_cli import ClaudeCLIClient
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.concurrency import db_semaphore
@@ -66,6 +67,10 @@ logger = logging.getLogger(__name__)
 # Module-level so it shows up in structured logs (ADR-0016).
 _CRITICAL_ALERT = "critical_alert"
 
+# `settings.consilium_provider` value that swaps the three seats onto the
+# Claude Code CLI. Any other value keeps the OpenRouter transport.
+_PROVIDER_CLAUDE_CLI = "claude_cli"
+
 # Per-article body cap in the consilium prompt. The scraped `full_text` gives
 # agents real substance over the Currents `snippet`, but the pack is resent on
 # every turn, so an uncapped body multiplies token spend against the daily LLM
@@ -92,6 +97,8 @@ class AnalysisServiceImpl:
         daily_budget_usd: Decimal,
         openai_api_key: str | None,
         openrouter_api_key: str | None,
+        consilium_provider: str,
+        claude_cli_binary: str,
         coordinator_model: str,
         analyst_model: str,
         critic_model: str,
@@ -107,15 +114,16 @@ class AnalysisServiceImpl:
         # the differentiating) but the per-seat model is configurable. The
         # mandatory-key check happens at `analysis_service_cm` entry so a
         # misconfigured run fails fast rather than at the first synthesis.
-        self._coordinator = OpenRouterClient(
-            http, openrouter_api_key, model=coordinator_model
-        )
-        self._analyst = OpenRouterClient(
-            http, openrouter_api_key, model=analyst_model
-        )
-        self._critic = OpenRouterClient(
-            http, openrouter_api_key, model=critic_model
-        )
+        # Seats are built per synthesis, not held here: a ClaudeCLIClient
+        # owns a CLI session, and reusing one across assets would carry the
+        # gold discussion into the oil one.
+        self._provider = consilium_provider
+        self._claude_cli_binary = claude_cli_binary
+        self._openrouter_api_key = openrouter_api_key
+        self._http = http
+        self._coordinator_model = coordinator_model
+        self._analyst_model = analyst_model
+        self._critic_model = critic_model
         self._veto_threshold = veto_threshold
         self._threshold = filter_threshold
         # `daily_budget_usd` is retained for the CostTracker hook in slice 4.
@@ -262,6 +270,16 @@ class AnalysisServiceImpl:
                 )
         return by_asset
 
+    def _seat(self, model: str) -> OpenRouterClient | ClaudeCLIClient:
+        """Build one consilium seat on the configured transport.
+
+        Called per synthesis: a CLI seat carries a session, so one instance
+        must not outlive the discussion it belongs to.
+        """
+        if self._provider == _PROVIDER_CLAUDE_CLI:
+            return ClaudeCLIClient(model=model, binary=self._claude_cli_binary)
+        return OpenRouterClient(self._http, self._openrouter_api_key, model=model)
+
     async def synthesize_for_asset(
         self,
         *,
@@ -297,10 +315,14 @@ class AnalysisServiceImpl:
             for item in ordered_items
         ]
         moderator = Moderator(
-            coordinator=(COORDINATOR_AGENT, "coordinator", self._coordinator),
+            coordinator=(
+                COORDINATOR_AGENT,
+                "coordinator",
+                self._seat(self._coordinator_model),
+            ),
             analysts=[
-                (ANALYST_AGENT, "analyst", self._analyst),
-                (CRITIC_AGENT, "critic", self._critic),
+                (ANALYST_AGENT, "analyst", self._seat(self._analyst_model)),
+                (CRITIC_AGENT, "critic", self._seat(self._critic_model)),
             ],
             critic_agent=CRITIC_AGENT,
             veto_threshold=self._veto_threshold,

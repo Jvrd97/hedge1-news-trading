@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.analysis.consilium import ANALYST_AGENT, CRITIC_AGENT, COORDINATOR_AGENT, Verdict
+from src.analysis.consilium import ANALYST_AGENT, COORDINATOR_AGENT, CRITIC_AGENT, Verdict
 from src.analysis.consilium.aggregator import AggregatedDecision, aggregate
 
 _THRESHOLD = 0.8

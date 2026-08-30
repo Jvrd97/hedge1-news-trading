@@ -57,7 +57,7 @@ export function EpicsPage() {
               <CardDescription>
                 {isLoading
                   ? "Loading…"
-                  : `${tradeableCount} of ${epics.length} marked tradeable. Click an epic to edit.`}
+                  : `${tradeableCount} of ${epics.length} marked tradeable. Toggle ON/OFF and leverage inline; click a row to edit the keyword.`}
               </CardDescription>
             </div>
             <Button
@@ -173,35 +173,94 @@ function EpicRow({
   onClick: () => void;
   onStats: () => void;
 }) {
+  const update = useUpdateEpicMutation();
+  // Local mirror of the leverage cell so typing doesn't fight the query; reset
+  // whenever the server value changes (after a save / refetch).
+  const [lev, setLev] = useState(
+    epic.leverage !== null ? String(epic.leverage) : "",
+  );
+  useEffect(() => {
+    setLev(epic.leverage !== null ? String(epic.leverage) : "");
+  }, [epic.leverage]);
+
+  const toggleTradeable = () => {
+    if (update.isPending) return;
+    update.mutate({ epic: epic.epic, tradeable: !epic.tradeable });
+  };
+
+  const commitLeverage = () => {
+    const trimmed = lev.trim();
+    const next = trimmed === "" ? null : Number(trimmed);
+    if (next === epic.leverage) return;
+    const valid =
+      next === null ||
+      (Number.isFinite(next) && Number.isInteger(next) && next > 0);
+    if (!valid) {
+      // Revert an invalid edit to the last good server value.
+      setLev(epic.leverage !== null ? String(epic.leverage) : "");
+      return;
+    }
+    update.mutate({ epic: epic.epic, leverage: next });
+  };
+
   return (
     <div
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onClick();
+      }}
       className={[
-        "flex items-center justify-between gap-2 px-3 py-2 rounded border text-sm transition-colors",
+        "flex items-center justify-between gap-2 px-3 py-2 rounded border text-sm transition-colors cursor-pointer",
         epic.tradeable
           ? "border-green-700 bg-green-950/30 hover:bg-green-900/40"
           : "border-border bg-card hover:bg-accent",
       ].join(" ")}
       title={epic.keyword ?? "no keyword set"}
     >
-      <button
-        type="button"
-        onClick={onClick}
-        className="flex-1 text-left font-mono truncate"
-      >
-        {epic.epic}
-      </button>
-      <div className="flex items-center gap-1">
-        {epic.leverage !== null ? (
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {epic.leverage}x
-          </Badge>
-        ) : null}
-        <Badge variant={epic.tradeable ? "success" : "secondary"}>
-          {epic.tradeable ? "ON" : "OFF"}
-        </Badge>
+      <span className="flex-1 text-left font-mono truncate">{epic.epic}</span>
+      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          step={1}
+          value={lev}
+          placeholder="20"
+          aria-label={`Leverage for ${epic.epic}`}
+          title="Leverage (blank = default 20x). Enter to apply."
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => setLev(e.target.value)}
+          onBlur={commitLeverage}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          disabled={update.isPending}
+          className="w-12 rounded border border-border bg-background px-1 py-0.5 text-right font-mono text-[10px] tabular-nums"
+        />
         <button
           type="button"
-          onClick={onStats}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleTradeable();
+          }}
+          disabled={update.isPending}
+          aria-pressed={epic.tradeable}
+          title="Toggle tradeable"
+          className="cursor-pointer"
+        >
+          <Badge variant={epic.tradeable ? "success" : "secondary"}>
+            {epic.tradeable ? "ON" : "OFF"}
+          </Badge>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onStats();
+          }}
           title="View stats"
           aria-label={`View stats for ${epic.epic}`}
           className="h-6 w-6 inline-flex items-center justify-center rounded border border-border bg-card text-[11px] hover:bg-accent"

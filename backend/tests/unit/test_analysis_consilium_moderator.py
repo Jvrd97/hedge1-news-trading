@@ -9,15 +9,14 @@ ChatReply / VoteReply values, so this suite never touches HTTP.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
 from src.analysis.consilium import (
     ANALYST_AGENT,
-    CRITIC_AGENT,
     COORDINATOR_AGENT,
+    CRITIC_AGENT,
     MIN_TURNS_PER_AGENT,
     Moderator,
 )

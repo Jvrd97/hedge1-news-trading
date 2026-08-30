@@ -5,6 +5,17 @@ description: "Use when working with ClickUp as kanban backend instead of (or alo
 
 # ClickUp-Based Kanban
 
+## Командные правила оформления задач (MANDATORY)
+
+Любая задача, создаваемая в ClickUp (вручную или через skills), обязана соответствовать:
+
+- **Главная задача**: название по формуле **«глагол + что сделать + результат»** + описание + лид-ответственный + дедлайн. Задача без любого из этих полей возвращается создателю.
+  - ✅ `Подключить GA4 к лендингу Day-Night`
+  - ❌ `Бэкенд`, `[Андрей] документ`
+- **Всё остальное** — subtasks главной задачи: у каждой конкретный исполнитель и свой дедлайн, название по той же формуле.
+- **Документы — только ClickUp Docs** (не Drive, не мессенджер). В задачах ссылаемся на Docs.
+- Если лид/исполнитель/дедлайн не известны из контекста — **спроси пользователя до создания**, не оставляй поля пустыми.
+
 ## When to use
 
 Use ClickUp tools instead of (or alongside) local `issues/*.md` files when:
@@ -32,11 +43,14 @@ claude mcp list
 ```
 > Apply prd-to-issues skill, but instead of local markdown files,
 > create tasks in ClickUp list "<list-name>".
-> Each task should have:
-> - Title: issue title
-> - Description: full vertical-slice content (Layers, Acceptance, Out of Scope)
-> - Custom fields or tags: type=AFK|human-in-the-loop, estimated=S|M|L
-> - Dependencies: use ClickUp's "blocked by" linking
+> Structure:
+> - Main task (one per PRD): formula name «глагол + что + результат»,
+>   description with PRD goal + link, assignee = лид, due date
+> - Each vertical slice: subtask (parent = main task) with formula name,
+>   full slice content (Layers, Acceptance, Out of Scope),
+>   исполнитель, own due date
+> - Dependencies between subtasks: use ClickUp's "blocked by" linking
+> - Optional tags (if exist in space): type=AFK|human-in-the-loop, size S|M|L
 ```
 
 Проверка:
@@ -95,7 +109,7 @@ claude mcp list
 | Артефакт | Где живёт | Почему |
 |----------|-----------|--------|
 | PRD | `issues/PRD-*.md` в git | Версионируется, AI читает легко |
-| Decision logs / ADR | `docs/adr/*.md` в git | Source of truth для архитектуры |
+| Decision logs / ADR | `docs/<PHASE-NN>/ADRs/*.md` (+ `docs/GENERAL/ADRs/`) в git | Source of truth для архитектуры |
 | Tickets | ClickUp | UI, sprint planning, team view |
 | Implementation | git commits | Закрывают ClickUp tasks по ID |
 

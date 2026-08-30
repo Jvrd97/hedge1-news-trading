@@ -1,6 +1,6 @@
 ---
 name: adr-format
-description: "Standard format for Architecture Decision Records (ADRs). Triggers when writing or reviewing files in docs/adr/, when documenting architectural decisions that affect 2+ services, or when /write-architecture generates ADRs. Enforces context-options-decision-consequences structure."
+description: "Standard format for Architecture Decision Records (ADRs). Triggers when writing or reviewing files in docs/<PHASE-NN>/ADRs/ or docs/GENERAL/ADRs/, when documenting architectural decisions that affect 2+ services, or when /write-architecture generates ADRs. Enforces YAML frontmatter + context-options-decision-consequences structure."
 ---
 
 # ADR (Architecture Decision Record) Format
@@ -23,13 +23,36 @@ When in doubt: if you'd want to read it in 6 months, write it.
 
 ## Template
 
-```markdown
-# ADR YYYY-MM-DD: <Title that states the decision>
+The canonical, copy-paste template lives at
+[`docs/GENERAL/how-to/adr-template.md`](../../../docs/GENERAL/how-to/adr-template.md).
+Every ADR MUST start with the YAML frontmatter block below (machine-readable
+metadata), then the prose sections. `status` in frontmatter is the single source
+of truth and MUST equal the lifecycle folder name.
 
-> **Status**: Accepted | Proposed | Deprecated | Superseded by ADR YYYY-MM-DD
-> **Date**: 2026-05-09
-> **Deciders**: <names>
-> **Tags**: transport | data-ownership | auth | observability | ...
+```markdown
+---
+id: ADR-NNN
+title: "<Title that states the decision>"
+status: backlog            # backlog|in-work|in-review|accepted|done|rejected|superseded
+phase: PHASE-00            # or GENERAL for cross-phase
+owner:                     # accountable person (one)
+authors: []               # who works on the ADR
+created:                   # YYYY-MM-DD
+decided:                   # YYYY-MM-DD when decided
+approved_by:               # who approved
+approved_at:               # YYYY-MM-DD
+supersedes:                # ADR-XXX if it replaces one
+superseded_by:             # ADR-XXX if replaced
+services: []               # services the decision crosses
+related: []                # ADR-XXX / PRD-... / CONCERN-...
+tracker_ref:               # ClickUp page_id (set by sync; do not edit by hand)
+---
+
+# ADR-NNN: <Title that states the decision>
+
+## Status
+
+<prose status + date>, e.g. `Принято (2026-06-05) — in-review`.
 
 ## Context
 
@@ -123,14 +146,16 @@ Anything else worth recording:
 
 ## Naming convention
 
-Filename: `YYYY-MM-DD-<short-slug>.md`
+Filename: `ADR-NNN-<short-slug>.md`, where NNN is a sequential number within the
+phase (zero-padded to 3 digits).
 
 Examples:
-- `2026-05-09-service-transport.md`
-- `2026-05-12-zero-parsing-in-connector.md`
-- `2026-05-15-llm-orchestration-strategy.md`
+- `ADR-005-phase0-service-communication.md`
+- `ADR-006-training-service-split.md`
+- `ADR-007-gamification-avatar-ownership.md`
 
-Slug is kebab-case, 2-5 words, describes the decision.
+Slug is kebab-case, 2-5 words, describes the decision. The `id` in frontmatter
+matches the filename prefix (`ADR-NNN`).
 
 ## Status lifecycle
 
@@ -167,17 +192,26 @@ stateDiagram-v2
 
 Triggered by `/write-architecture` or manually during grilling:
 
+> **Where ADRs live (phase-aware resolution)**: ADRs live under `docs/`, organized
+> by phase and lifecycle status.
+> - Phase-scoped decision → `docs/<PHASE-NN>/ADRs/<status>/`. The active phase is
+>   the canonical marker in `docs/ROADMAP/STATUS.md` (`current: PHASE-NN`) — never
+>   hardcode the phase, resolve it from STATUS.md.
+> - Cross-phase / platform-wide decision → `docs/GENERAL/ADRs/<status>/`.
+> - `<status>` is the lifecycle folder (`backlog/in-work/in-review/done/rejected`)
+>   and MUST match the `status:` frontmatter field.
+
 1. Identify the decision being captured
-2. Check `docs/adr/` for existing ADRs that touch the same area
-3. If existing ADR contradicts new decision — supersede it (don't silently override)
-4. Fill template ruthlessly:
+2. Check `docs/<PHASE-NN>/ADRs/` (and `docs/GENERAL/ADRs/` for cross-phase) for existing ADRs that touch the same area
+3. If existing ADR contradicts new decision — supersede it (set `superseded_by`/`supersedes`, don't silently override)
+4. Fill the frontmatter (id, status, owner, services, related, ...) AND the template:
    - Context: what was the world like?
    - Options: minimum 2, named with pros/cons
    - Decision: what we chose, in one sentence + paragraph
    - Consequences: both directions (easier AND harder)
 5. Reversal cost: be honest, not optimistic
 6. Cross-link to diagrams, code, related ADRs
-7. Save as `docs/adr/YYYY-MM-DD-<slug>.md`
+7. Save as `docs/<PHASE-NN>/ADRs/<status>/ADR-NNN-<slug>.md` (or `docs/GENERAL/ADRs/<status>/` if it spans phases)
 
 ## Example (filled)
 
@@ -266,17 +300,17 @@ Signal to reconsider: sustained >1000 req/s OR cascade failure incident in produ
 
 ## Related
 
-- Diagram impact: `docs/architecture/container-diagram.md` shows HTTPX edges
+- Diagram impact: `docs/current/architecture/container-diagram.md` shows HTTPX edges
 - Future ADR (if revised): `transport-strategy-v2.md`
 ```
 
 ## Audit checklist for existing ADRs
 
 When reviewing ADRs (in `/architecture-review`):
-- [ ] Status field present and current
+- [ ] YAML frontmatter present; `status:` matches the lifecycle folder name
+- [ ] `id` matches filename prefix; `owner`/`services` filled
 - [ ] At least 2 options considered
 - [ ] Both "easier" and "harder" consequences listed
 - [ ] Reversal cost stated
-- [ ] Date in filename matches frontmatter
 - [ ] Cross-links to diagrams/code where applicable
 - [ ] No "we just decided" without reasoning

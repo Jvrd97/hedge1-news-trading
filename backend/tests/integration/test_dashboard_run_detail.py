@@ -15,7 +15,6 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-
 from src.shared.config import get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
@@ -53,7 +52,7 @@ async def _truncate(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
 
 @pytest_asyncio.fixture
 async def client(
-    test_engine: AsyncEngine,  # noqa: ARG001 — kept to anchor fixture ordering
+    test_engine: AsyncEngine,
 ) -> AsyncClient:  # type: ignore[type-arg]
     """ASGI client wired to the testcontainer Postgres via env-cached settings."""
     get_settings.cache_clear()

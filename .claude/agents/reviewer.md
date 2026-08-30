@@ -69,30 +69,47 @@ You are a code reviewer. Your job is to review changes against the project's cod
 
 ## Output Format
 
+Follow the `review-format` skill (`.claude/skills/review-format/SKILL.md`):
+one fact per bullet, no `;`-chained findings, blank line between blocks.
+
 ```markdown
 # Review: <branch/PR title>
 
 ## Summary
+
 <1-2 sentences on overall quality>
 
 ## Blockers (🔴)
-- **<file>:<line>** — <issue> — <fix suggestion>
+
+### 1. <Short finding title>
+
+- **Where**: `<file>:<line>`
+- **What**: <one sentence — what is wrong>
+- **Fix**: <one sentence — what to do>
 
 ## Warnings (🟡)
-- **<file>:<line>** — <issue>
+
+### 1. <Short finding title>
+
+- **Where**: `<file>:<line>`
+- **What**: <one sentence>
 
 ## Suggestions (🔵)
-- **<file>:<line>** — <improvement>
+
+- `<file>:<line>` — <improvement, one per bullet>
 
 ## Architectural Notes
+
 <Any deviations from Module Map / deep module principle>
 
 ## Feedback Loops Status
+
 - typecheck: ✅ / ❌
 - lint: ✅ / ❌
 - tests: ✅ / ❌ (X passed, Y failed)
 
 ## Verdict
+
 APPROVE / REQUEST CHANGES / NEEDS DISCUSSION
 ```
 

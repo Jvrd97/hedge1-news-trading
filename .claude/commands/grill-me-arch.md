@@ -11,7 +11,7 @@ You stay in the main conversation context — this is an interactive grilling se
 Before grilling starts, verify:
 
 1. **Specific question exists**: $ARGUMENTS or recent context should contain a concrete architectural question (not just "design something")
-2. **Existing state read**: glance at `docs/architecture/` if exists, `docs/architecture-2.0/` if older spec exists
+2. **Existing state read**: glance at `docs/current/architecture/` if exists (`current` = symlink to active phase), `docs/architecture-2.0/` if older spec exists
 3. **Out-of-scope clear**: what is NOT being decided this session
 
 If $ARGUMENTS is empty or vague:

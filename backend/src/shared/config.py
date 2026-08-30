@@ -90,6 +90,24 @@ class Settings(BaseSettings):
             "holds the veto in the aggregation rule (consilium-04)."
         ),
     )
+    consilium_provider: str = Field(
+        default="openrouter",
+        description=(
+            "Which transport backs the three consilium seats: 'openrouter' "
+            "(HTTP, per-token billing) or 'claude_cli' (spawns `claude -p`, "
+            "billed against the claude.ai subscription). The seat models are "
+            "configured separately — with 'claude_cli' set them to CLI model "
+            "names such as 'claude-opus-4-8'."
+        ),
+    )
+    claude_cli_binary: str = Field(
+        default="claude",
+        description=(
+            "Path to the Claude Code binary used when "
+            "consilium_provider='claude_cli'. Must be authenticated on the "
+            "host (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN)."
+        ),
+    )
     consilium_veto_threshold: float = Field(
         default=0.8,
         description=(
