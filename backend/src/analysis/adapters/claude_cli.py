@@ -242,11 +242,14 @@ class ClaudeCLIClient:
             return None
 
         if returncode != 0:
+            # The CLI reports some failures (unknown model, not logged in) on
+            # stdout, so an empty stderr alone leaves nothing to diagnose.
             logger.warning(
-                "claude cli exited %d model=%s -- fail-closed: %s",
+                "claude cli exited %d model=%s -- fail-closed: %s | stdout: %s",
                 returncode,
                 self._model,
                 stderr[:_STDERR_LOG_LIMIT],
+                stdout[:_STDERR_LOG_LIMIT],
             )
             return None
         try:
