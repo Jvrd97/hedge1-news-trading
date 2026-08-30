@@ -75,6 +75,11 @@ class CurrentApiClient:
                     headers=self.headers,
                     timeout=30.0,
                 )
+            if response.status_code == 429:
+                logger.warning(
+                    "currents_api 429 for %s kw=%r body=%r",
+                    label, keyword, response.text[:200],
+                )
             if response.status_code != 429:
                 if response.is_error:
                     # Currents API explains 4xx in the body ("invalid apikey",
@@ -120,10 +125,26 @@ class CurrentApiClient:
         terms = [t.strip() for t in keywords.split(",") if t.strip()]
         if not terms:
             return []
+        # return_exceptions: one refused term (429, a transient 5xx) used to
+        # abort the whole gather, discarding every batch its siblings had
+        # already downloaded and orphaning their tasks outside the client that
+        # was about to close.
         batches = await asyncio.gather(
-            *(self._fetch_single(http, term, label) for term in terms)
+            *(self._fetch_single(http, term, label) for term in terms),
+            return_exceptions=True,
         )
-        merged = [item for batch in batches for item in batch]
+        merged: list[dict[str, Any]] = []
+        failed: list[str] = []
+        for term, batch in zip(terms, batches, strict=True):
+            if isinstance(batch, BaseException):
+                failed.append(term)
+                continue
+            merged.extend(batch)
+        if failed:
+            logger.warning(
+                "currents_api %s: %d of %d terms failed (%s) — keeping the rest",
+                label, len(failed), len(terms), ", ".join(failed),
+            )
         logger.info(
             "currents_api %s total %d articles across %d terms",
             label, len(merged), len(terms),
@@ -160,8 +181,17 @@ class CurrentApiClient:
             )
         if not tasks:
             return []
-        batches = await asyncio.gather(*tasks)
-        return [item for batch in batches for item in batch]
+        batches = await asyncio.gather(*tasks, return_exceptions=True)
+        merged: list[dict[str, Any]] = []
+        for batch in batches:
+            if isinstance(batch, BaseException):
+                logger.warning(
+                    "currents_api fetch_all: one epic failed — keeping the rest: %s",
+                    batch,
+                )
+                continue
+            merged.extend(batch)
+        return merged
 
     async def save_to_db(
         self,

@@ -19,8 +19,13 @@ import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from src.news.adapters.current_api import CurrentApiClient, NewsParser
+from src.news.adapters.current_api import (
+    _RATE_LIMIT_BACKOFF_S,
+    _RATE_LIMIT_RETRIES,
+    CurrentApiClient,
+)
 from src.news.models import News
+from src.news.parser import NewsParser
 from src.orchestrator.services import run_hourly_chain
 from src.shared.config import Settings, get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
@@ -141,8 +146,11 @@ async def test_currents_fetch_single_retries_once_on_429(
         items = await client._fetch_single(http, "Bitcoin", "BTCUSD")
 
     assert len(items) == CASSETTE_ARTICLE_COUNT
-    assert route.call_count == 2
-    assert delays == [1.0]
+    # Derived from the constant, not hard-coded: the retry budget was set to 0
+    # deliberately (73d4680 — retries burn the same 1000/day Free-tier quota),
+    # and these assertions silently contradicted it for months.
+    assert route.call_count == min(2, _RATE_LIMIT_RETRIES + 1)
+    assert delays == list(_RATE_LIMIT_BACKOFF_S[:_RATE_LIMIT_RETRIES])
 
 
 @respx.mock
@@ -164,8 +172,8 @@ async def test_currents_fetch_single_raises_after_retry_budget(
         with pytest.raises(httpx.HTTPStatusError):
             await client._fetch_single(http, "Bitcoin", "BTCUSD")
 
-    assert route.call_count == 3
-    assert delays == [1.0, 2.0]
+    assert route.call_count == _RATE_LIMIT_RETRIES + 1
+    assert delays == list(_RATE_LIMIT_BACKOFF_S[:_RATE_LIMIT_RETRIES])
 
 
 async def test_save_to_db_handles_within_batch_url_duplicates(
