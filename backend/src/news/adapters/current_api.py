@@ -20,6 +20,8 @@ from src.shared.db.session import get_sessionmaker
 logger = logging.getLogger(__name__)
 
 _SEARCH_URL = "https://api.currentsapi.services/v1/search"
+# Currents rejects anything larger with 400 INVALID_QUERY on the Free tier.
+_FREE_TIER_MAX_PAGE_SIZE = 20
 _RATE_LIMIT_RETRIES = 0
 _RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
 
@@ -46,7 +48,7 @@ class CurrentApiClient:
     request.
     """
 
-    def __init__(self, limit: int = 50) -> None:
+    def __init__(self, limit: int = _FREE_TIER_MAX_PAGE_SIZE) -> None:
         self.settings = get_settings()
         api_key = self.settings.current_api_key
         if not api_key:

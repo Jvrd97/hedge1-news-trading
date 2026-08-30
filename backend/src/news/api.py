@@ -36,7 +36,7 @@ async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
     through a single `save_to_db`, so the wave-1 stage downstream sees
     everything as already-persisted rows.
     """
-    capi_client = CurrentApiClient(limit=50)
+    capi_client = CurrentApiClient()
     async with httpx.AsyncClient() as http:
         merged = await capi_client.fetch_all(http)
         await capi_client.save_to_db(merged, http=http)
