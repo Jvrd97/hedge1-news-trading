@@ -1,14 +1,18 @@
 import { useState } from "react";
 
+import { apiFetch } from "@/api/client";
+import type { ChartDecision } from "@/api/chart";
 import {
   useRunDetailQuery,
   useRunSynthesesQuery,
   useRunsListQuery,
+  type RunDetail,
   type RunSummary,
   type RunSynthesis,
 } from "@/api/runs";
 import { DecisionSidePanel } from "@/components/DecisionSidePanel";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -16,6 +20,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { copyText } from "@/lib/clipboard";
+
+// How long the copy button shows its result before returning to "Copy run JSON".
+const COPY_FEEDBACK_MS = 1500;
 
 function buildChartHref(syn: RunSynthesis): string {
   const params = new URLSearchParams({
@@ -188,6 +196,60 @@ function RunRow({
   );
 }
 
+/**
+ * Copies the whole run as one JSON blob: the run row, every synthesis, and
+ * each synthesis' full decision chain (news, classifications, consilium turns
+ * and verdicts, trade outcome) pulled from the chart endpoint.
+ */
+function CopyRunJsonButton({ run }: { run: RunDetail }) {
+  const [state, setState] = useState<"idle" | "working" | "done" | "failed">(
+    "idle",
+  );
+
+  const label = {
+    idle: "Copy run JSON",
+    working: "Collecting…",
+    done: "Copied",
+    failed: "Failed",
+  }[state];
+
+  const handleClick = async () => {
+    setState("working");
+    try {
+      const syntheses = await apiFetch<RunSynthesis[]>(
+        `/api/dashboard/runs/${run.id}/syntheses`,
+      );
+      const decisions = await Promise.all(
+        syntheses.map(s =>
+          apiFetch<ChartDecision>(
+            `/api/dashboard/chart/decision/${s.synthesis_id}`,
+          ),
+        ),
+      );
+      await copyText(
+        JSON.stringify({ run, syntheses, decisions }, null, 2),
+      );
+      setState("done");
+    } catch {
+      setState("failed");
+    }
+    setTimeout(() => setState("idle"), COPY_FEEDBACK_MS);
+  };
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="h-7 px-2 text-xs"
+      disabled={state === "working"}
+      onClick={handleClick}
+    >
+      {label}
+    </Button>
+  );
+}
+
 function RunDetailPanel({
   runId,
   selectedSynthesisId,
@@ -238,7 +300,10 @@ function RunDetailPanel({
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <CardTitle className="text-base font-mono">Run #{data.id}</CardTitle>
-          <Badge variant={statusVariant(data.status)}>{data.status}</Badge>
+          <div className="flex items-center gap-2">
+            <CopyRunJsonButton run={data} />
+            <Badge variant={statusVariant(data.status)}>{data.status}</Badge>
+          </div>
         </div>
         <CardDescription className="text-xs">
           {formatLocal(data.started_at)} · {formatDuration(data.started_at, data.finished_at)}
