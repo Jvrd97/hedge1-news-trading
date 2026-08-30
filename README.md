@@ -21,8 +21,8 @@ docker compose up -d --build
 docker compose run --rm hedge1-cli alembic upgrade head
 
 # 5. Smoke test
-curl http://localhost:8000/api/health        # → {"status":"ok","db":"1"}
-open  http://localhost:8000                  # browser → dark HealthPage with "healthy" badge
+curl http://localhost:8555/api/health        # → {"status":"ok","db":"1"}
+open  http://localhost:8555                  # browser → dark HealthPage with "healthy" badge
 ```
 
 `docker compose up -d --build` starts all four services — `postgres`, `ollama`,

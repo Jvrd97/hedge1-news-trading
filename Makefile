@@ -12,6 +12,10 @@ ENV_FILE ?= $(shell \
 	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
 
+# Host port hedge1-web is published on; must match WEB_PORT in $(ENV_FILE).
+WEB_PORT ?= $(shell sed -n 's/^WEB_PORT=//p' $(ENV_FILE) 2>/dev/null | tail -1)
+WEB_PORT := $(if $(WEB_PORT),$(WEB_PORT),8555)
+
 
 .PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics deploy claude-check ship
 
@@ -102,7 +106,7 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 			echo "  → table populated, skipping load-epics (run 'make load-epics' manually to refresh)"; \
 		fi
 	@sleep 3
-	@curl -fsS http://localhost:8000/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
+	@curl -fsS http://localhost:$(WEB_PORT)/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 
 deploy:  ## Alias for update-prod — the one command CI runs over SSH.
 	$(MAKE) update-prod

@@ -9,7 +9,8 @@ set -euo pipefail
 
 # ─── Configuration ───────────────────────────────────────────────
 BRANCH="main"
-HEALTH_URL="http://localhost:8000/api/health"
+WEB_PORT="$(sed -n 's/^WEB_PORT=//p' .env 2>/dev/null | tail -1)"
+HEALTH_URL="http://localhost:${WEB_PORT:-8555}/api/health"
 COMPOSE_FILES="-f docker-compose.yml"     # add "-f docker-compose.prod.yml" once it exists
 # ─────────────────────────────────────────────────────────────────
 
