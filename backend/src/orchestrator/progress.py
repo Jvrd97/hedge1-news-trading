@@ -59,7 +59,9 @@ class FeedItem:
     classifier_confidence: float | None = None
 
 
-SynthStatus = Literal["pending", "executed", "skipped_active", "skipped_other"]
+SynthStatus = Literal[
+    "pending", "executed", "skipped_active", "skipped_other", "no_trade"
+]
 
 
 @dataclass
@@ -78,14 +80,16 @@ class SynthNewsRef:
 class SynthSignal:
     """One stage-2 synthesizer verdict displayed in the per-tick footer.
 
-    Only BUY/SELL entries land here — NONE verdicts are silently dropped so the
-    footer is a glanceable summary of what the tick actually trades on.
+    Every verdict lands here, NONE included: a consilium that deliberated for
+    minutes and decided to stand aside is a result, and dropping it left the
+    footer claiming the synth phase produced nothing.
 
     `status` starts as "pending" when the synthesizer creates the signal and is
     flipped by the orchestrator after Phase 3 runs risk/execution on it:
     `executed` (intent + order placed), `skipped_active` (an open trade already
     exists for the asset — ADR-0020 guard), or `skipped_other` (any other
     risk-side rejection: size, min-distance, missing prices, untradeable epic).
+    A NONE verdict is recorded as `no_trade` and never reaches Phase 3.
 
     Drill-down fields (None when not applicable):
       rationale: full GPT-5.5 rationale text.
@@ -97,8 +101,9 @@ class SynthSignal:
     """
 
     asset: str
-    direction: str
-    confidence: float
+    # None = the consilium decided to stand aside on this asset.
+    direction: str | None
+    confidence: float | None
     signal_id: int | None = None
     status: SynthStatus = "pending"
     rationale: str | None = None
@@ -278,8 +283,8 @@ def increment(*, signal_created: bool = False) -> None:
 
 def record_synth_signal(
     asset: str,
-    direction: str,
-    confidence: float,
+    direction: str | None,
+    confidence: float | None,
     *,
     signal_id: int | None = None,
     rationale: str | None = None,
@@ -291,10 +296,12 @@ def record_synth_signal(
     rsi: float | None = None,
     sma: float | None = None,
 ) -> None:
-    """Append one stage-2 verdict and bump the signals_created counter.
+    """Append one stage-2 verdict; bump `signals_created` for BUY/SELL only.
 
     The synthesizer is the true source of signals (ADR-0024) — Phase 2's
-    classifier no longer increments this. NONE verdicts should not be recorded.
+    classifier no longer increments this. A NONE verdict is recorded too (so
+    the footer shows what the consilium deliberated on) but does not count as
+    a signal.
 
     `signal_id` is the DB id of the persisted `signals` row, used by
     `update_synth_status` to retroactively stamp the Phase 3 outcome.
@@ -314,9 +321,11 @@ def record_synth_signal(
             weighted_vote=weighted_vote,
             rsi=rsi,
             sma=sma,
+            status="no_trade" if direction is None else "pending",
         )
     )
-    _STATE.signals_created += 1
+    if direction is not None:
+        _STATE.signals_created += 1
 
 
 def update_synth_status(signal_id: int, status: SynthStatus) -> None:

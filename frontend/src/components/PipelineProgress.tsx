@@ -159,6 +159,13 @@ function Stepper({ progress }: { progress: Progress }) {
 
 // ── result colour helpers ────────────────────────────────────────────────────
 
+/** "BUY 0.82", or "NONE" when the consilium stood aside. */
+function verdictText(signal: PipelineSynthSignal): string {
+  if (!signal.direction) return "NONE";
+  const conf = signal.confidence;
+  return conf === null ? signal.direction : `${signal.direction} ${conf.toFixed(2)}`;
+}
+
 function dirClass(direction: string | null | undefined): string {
   if (!direction) return "text-muted-foreground";
   if (direction.startsWith("BUY")) return "text-emerald-500";
@@ -171,6 +178,7 @@ const SYNTH_STATUS_LABEL: Record<PipelineSynthSignal["status"], string> = {
   executed: "executed",
   skipped_active: "skipped (active)",
   skipped_other: "skipped",
+  no_trade: "no trade",
 };
 
 function synthStatusClass(status: PipelineSynthSignal["status"]): string {
@@ -354,9 +362,7 @@ function SynthCard({
       className="w-full rounded-md border border-border bg-muted/20 p-3 text-left hover:bg-muted/40"
     >
       <div className="flex items-center justify-between text-sm font-mono">
-        <span className={dirClass(signal.direction)}>
-          {signal.direction} {signal.confidence.toFixed(2)}
-        </span>
+        <span className={dirClass(signal.direction)}>{verdictText(signal)}</span>
         <span className={`text-[10px] ${synthStatusClass(signal.status)}`}>
           {SYNTH_STATUS_LABEL[signal.status]}
         </span>
@@ -385,7 +391,7 @@ function SynthDetail({ signal }: { signal: PipelineSynthSignal }) {
         value={
           <span className="font-mono">
             <span className={dirClass(signal.direction)}>
-              {signal.direction} {signal.confidence.toFixed(2)}
+              {verdictText(signal)}
             </span>
             <span className="text-muted-foreground"> · </span>
             <span className={synthStatusClass(signal.status)}>

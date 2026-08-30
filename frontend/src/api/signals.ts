@@ -18,12 +18,16 @@ export type SynthStatus =
   | "pending"
   | "executed"
   | "skipped_active"
-  | "skipped_other";
+  | "skipped_other"
+  // The consilium deliberated and decided to stand aside: no signal, but the
+  // asset still appears in the synth footer.
+  | "no_trade";
 
 export interface PipelineSynthSignal {
   asset: string;
-  direction: "BUY" | "SELL";
-  confidence: number;
+  // null on a NONE verdict — the consilium ran but chose not to trade.
+  direction: "BUY" | "SELL" | null;
+  confidence: number | null;
   signal_id: number | null;
   status: SynthStatus;
   // Drill-down fields (null until the orchestrator finishes the synth call).

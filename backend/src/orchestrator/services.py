@@ -449,12 +449,16 @@ async def _run_phase2_synth(
             )
             return
         synthesis = outcome.synthesis
-        if synthesis is None or synthesis.direction not in ("BUY", "SELL"):
+        if synthesis is None:
             return
+        # A NONE verdict is still a result worth showing: the consilium spent
+        # minutes reaching it. It is recorded with direction=None and never
+        # reaches Phase 3.
+        traded = synthesis.direction in ("BUY", "SELL")
         items = classifications_by_asset[asset]
         rsi_val = inputs.rsi if inputs is not None else None
         sma_val = inputs.sma if inputs is not None else None
-        conf = float(synthesis.confidence or 0)
+        conf = float(synthesis.confidence) if synthesis.confidence is not None else None
         news_pack = [
             SynthNewsRef(
                 news_id=item.news_id,
@@ -466,7 +470,7 @@ async def _run_phase2_synth(
         ]
         progress.record_synth_signal(
             asset,
-            synthesis.direction,
+            synthesis.direction if traded else None,
             conf,
             signal_id=synthesis.signal_id,
             rationale=synthesis.rationale,

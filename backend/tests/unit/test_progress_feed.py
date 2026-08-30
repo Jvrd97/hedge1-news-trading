@@ -116,3 +116,23 @@ def test_feed_is_bounded_ring_buffer() -> None:
     # Newest retained, oldest evicted.
     assert feed[0]["news_id"] == _FEED_MAX + 49
     assert feed[-1]["news_id"] == 50
+
+
+def test_none_verdict_is_recorded_without_counting_as_a_signal() -> None:
+    """A consilium that stands aside must still show up in the synth footer.
+
+    Dropping NONE verdicts left the UI claiming the synth phase produced
+    nothing after minutes of deliberation.
+    """
+    progress.start()
+    progress.record_synth_signal("BTTUSD", None, None, rationale="no edge")
+    progress.record_synth_signal("TSLA", "BUY", 0.8, signal_id=7)
+
+    snap = progress.snapshot()
+    entries = {s["asset"]: s for s in snap["synth_signals"]}
+
+    assert entries["BTTUSD"]["direction"] is None
+    assert entries["BTTUSD"]["status"] == "no_trade"
+    assert entries["TSLA"]["status"] == "pending"
+    # Only the tradeable verdict counts toward the header's signal tally.
+    assert snap["signals_created"] == 1
