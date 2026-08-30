@@ -26,6 +26,7 @@ from src.analysis.consilium.schemas import (
     VoteReply,
 )
 from src.analysis.schemas import Synthesis
+from src.prices.format import format_ohlc
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -160,7 +161,7 @@ class Moderator:
             raise ValueError("consilium turn bounds are misconfigured")
 
         participants = self._participants()
-        context = _render_context(asset, news_items, quote, rsi, sma)
+        context = _render_context(asset, news_items, quote, rsi, sma, bars)
 
         turns: list[Turn] = []
         per_agent_count: dict[str, int] = {a: 0 for a, _, _ in participants}
@@ -367,7 +368,13 @@ def _render_context(
     quote: Quote,
     rsi: Decimal | None,
     sma: Decimal | None,
+    bars: Sequence[Candle] | None = None,
 ) -> str:
+    """Everything the seats see about one asset.
+
+    `bars` defaults to None so the existing positional callers in the tests keep
+    working; the live path always passes the window ADR-0024 asks for.
+    """
     # The second tuple element is the article body — scraped `full_text`
     # (capped) when available, else the Currents snippet (analysis.services
     # picks it). Each item is rendered on its own block so a full body stays
@@ -376,11 +383,13 @@ def _render_context(
         f"- [{d} {float(c):.2f}] {title}\n  {body or '(no body)'}"
         for title, body, d, c in news_items
     ) or "(no news)"
+    series = format_ohlc(list(bars)) if bars else "(no bars)"
     return (
         f"Asset: {asset}\n"
         f"Quote: bid={quote.bid} ask={quote.ask}\n"
         f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
         f"SMA(20): {sma if sma is not None else 'n/a'}\n"
+        f"Recent hourly bars (oldest first):\n{series}\n"
         f"Classified news pack:\n{pack}"
     )
 
