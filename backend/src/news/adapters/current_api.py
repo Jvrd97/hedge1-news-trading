@@ -1,3 +1,5 @@
+# [review:need-review] run11-06-news-dedup
+# summary: key ingested articles on the normalized URL so tagged copies collapse
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from src.news.concurrency import api_semaphore
 from src.news.models import News
 from src.news.parser import NewsParser
+from src.news.url_key import hash_url
 from src.shared.clients.capital_com.repo import get_tradeable_epics
 from src.shared.config import get_settings
 from src.shared.db.session import get_sessionmaker
@@ -220,7 +223,10 @@ class CurrentApiClient:
                 logger.info("Skipping item with missing required fields: %s", title)
                 continue
 
-            url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+            # Hash the canonical URL, not the raw one: Currents hands us the
+            # same article utm-tagged, anchored and slash-suffixed, and a raw
+            # hash let all three through as separate stories (run11-06).
+            url_hash = hash_url(url)
             if url_hash in prepared:
                 continue
             prepared[url_hash] = {
