@@ -73,7 +73,7 @@ services:
       timeout: 5s
       retries: 10
     ports:
-      - "${WEB_PORT:-8000}:8000"
+      - "${WEB_PORT:-8000}:8555"
 
   # Second entrypoint per ADR-0010. Not started by default — invoked ad-hoc:
   #   docker compose run --rm hedge1-cli alembic upgrade head
