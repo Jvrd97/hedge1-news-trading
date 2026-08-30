@@ -45,10 +45,15 @@ WORKDIR /app
 # at runtime (generate it with `claude setup-token` on a trusted machine).
 ARG INSTALL_CLAUDE_CLI=true
 ENV CLAUDE_CLI_BINARY=/usr/local/bin/claude
+# The installer takes only a version argument ("stable" by default) and always
+# lands in $HOME/.local/bin — hence the symlink onto PATH rather than an
+# install-directory flag. curl stays installed: the native binary is not worth
+# risking against an aggressive purge of libcurl and friends.
 RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
         apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
-        curl -fsSL https://claude.ai/install.sh | bash -s -- --install-dir /usr/local/bin && \
-        apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
+        rm -rf /var/lib/apt/lists/* && \
+        curl -fsSL https://claude.ai/install.sh | bash && \
+        ln -sf /root/.local/bin/claude /usr/local/bin/claude && \
         /usr/local/bin/claude --version; \
     fi
 

@@ -80,6 +80,9 @@ services:
   #   docker compose run --rm hedge1-cli python -m src.cli.main --help
   hedge1-cli:
     image: hedge1:local
+    # Built by hedge1-web in the same `up`; without this compose tries to
+    # pull a tag that exists only on this host and fails the whole run.
+    pull_policy: never
     profiles: ["cli"]
     depends_on:
       postgres:
@@ -115,6 +118,9 @@ services:
   # in run_hourly_chain is the defense-in-depth if this is ever violated.
   hedge1-scheduler:
     image: hedge1:local
+    # Built by hedge1-web in the same `up`; without this compose tries to
+    # pull a tag that exists only on this host and fails the whole run.
+    pull_policy: never
     restart: unless-stopped
     deploy:
       replicas: 1
@@ -161,6 +167,9 @@ services:
   # cadence lives in compose rather than in-process.
   hedge1-reconciler:
     image: hedge1:local
+    # Built by hedge1-web in the same `up`; without this compose tries to
+    # pull a tag that exists only on this host and fails the whole run.
+    pull_policy: never
     restart: unless-stopped
     deploy:
       replicas: 1
