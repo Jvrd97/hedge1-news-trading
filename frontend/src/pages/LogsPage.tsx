@@ -10,6 +10,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useLogsQuery, type LogEntry, type LogLevel } from "@/api/logs";
+import { copyText } from "@/lib/clipboard";
 
 const LEVELS: LogLevel[] = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 
@@ -73,21 +74,9 @@ export function LogsPage() {
         return `${entry.timestamp} ${entry.level} ${entry.logger} ${entry.message}${extras}`;
       })
       .join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // clipboard API unavailable (e.g. non-HTTPS context) — fall back
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }
+    await copyText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   useEffect(() => {
