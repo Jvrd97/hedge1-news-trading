@@ -187,7 +187,9 @@ async def test_chat_reads_content_and_telemetry_from_the_envelope() -> None:
     assert reply is not None
     assert reply.content == "gold looks bid"
     assert reply.model == "claude-opus-4-8"
-    assert reply.tokens_in == 7
+    # 7 fresh + 6529 read from the prompt cache: the cached prefix is prompt
+    # the model processed, so it belongs in tokens_in (run11-20).
+    assert reply.tokens_in == 6536
     assert reply.tokens_out == 9
     assert reply.raw_response is not None
 

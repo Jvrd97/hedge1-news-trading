@@ -100,12 +100,18 @@ def _dedupe_by_title(items: list[ClassifiedNewsItem]) -> list[ClassifiedNewsItem
 
 
 def _consilium_body(item: ClassifiedNewsItem) -> str:
-    """Pick the article text shown to the consilium: the scraped body (capped),
-    falling back to the Currents snippet when the scrape was blocked
-    (`full_text is None`, e.g. publisher 403/404)."""
+    """Pick the article text shown to the consilium, labelled by completeness.
+
+    A blocked scrape (publisher 403/404 — Bloomberg, investing.com and Reddit
+    all refuse us) leaves only the two-line Currents teaser, which read exactly
+    like a full article in the pack and carried the same weight. The marker
+    lets a seat discount what it cannot actually read.
+    """
     if item.full_text:
         return item.full_text[:_FULLTEXT_PROMPT_CAP]
-    return item.snippet
+    if item.snippet:
+        return f"[TEASER ONLY - article body unavailable] {item.snippet}"
+    return "[HEADLINE ONLY - no body or teaser available]"
 
 
 class AnalysisServiceImpl:

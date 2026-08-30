@@ -8,6 +8,7 @@ on every turn and would otherwise blow the daily LLM cost cap (ADR-0015).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -43,11 +44,20 @@ def test_body_uses_full_text_capped() -> None:
 
 
 def test_body_falls_back_to_snippet_when_full_text_none() -> None:
-    assert _consilium_body(_item(full_text=None)) == "short snippet"
+    """The fallback is marked: a blocked scrape must not read as a full piece."""
+    out = _consilium_body(_item(full_text=None))
+    assert out == "[TEASER ONLY - article body unavailable] short snippet"
 
 
 def test_body_falls_back_to_snippet_when_full_text_empty() -> None:
-    assert _consilium_body(_item(full_text="")) == "short snippet"
+    out = _consilium_body(_item(full_text=""))
+    assert out == "[TEASER ONLY - article body unavailable] short snippet"
+
+
+def test_body_with_neither_text_nor_snippet_is_labelled_headline_only() -> None:
+    item = _item(full_text=None)
+    bare = replace(item, snippet="")
+    assert _consilium_body(bare) == "[HEADLINE ONLY - no body or teaser available]"
 
 
 def test_render_context_includes_body_text() -> None:

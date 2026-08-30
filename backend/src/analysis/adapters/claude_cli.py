@@ -108,6 +108,25 @@ async def _spawn(argv: list[str], stdin: str) -> tuple[int, str, str]:
     return proc.returncode or 0, out.decode(), err.decode()
 
 
+def _total_input_tokens(usage: dict[str, object]) -> int:
+    """Every prompt token the call consumed, cached ones included.
+
+    The CLI reports a fresh-input count next to two cache counters, and reading
+    only the first understated the prompt by three orders of magnitude: run #11
+    recorded `tokens_in = 2` for turns carrying thousands of tokens. Kept
+    consistent with the OpenAI adapter, where `prompt_tokens` already includes
+    cache reads.
+    """
+    return sum(
+        _safe_int(usage.get(key))
+        for key in (
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        )
+    )
+
+
 class ClaudeCLIClient:
     """One consilium seat driven through `claude -p`.
 
@@ -156,7 +175,7 @@ class ClaudeCLIClient:
         return ChatReply(
             content=content,
             model=self._model,
-            tokens_in=_safe_int(usage.get("input_tokens")),
+            tokens_in=_total_input_tokens(usage),
             tokens_out=_safe_int(usage.get("output_tokens")),
             cost_usd=Decimal("0"),
             raw_response=envelope,
@@ -186,7 +205,7 @@ class ClaudeCLIClient:
         return _vote_from_parsed(
             parsed,
             model=self._model,
-            tokens_in=_safe_int(usage.get("input_tokens")),
+            tokens_in=_total_input_tokens(usage),
             tokens_out=_safe_int(usage.get("output_tokens")),
             cost_usd=Decimal("0"),
             raw_response=envelope,
