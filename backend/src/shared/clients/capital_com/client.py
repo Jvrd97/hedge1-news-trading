@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: get_all_epics returns EpicRow with broker instrumentName/instrumentType
 """CapitalClient — async context manager wrapping Capital.com REST.
 
 Lifecycle:
@@ -43,6 +45,7 @@ from src.shared.clients.capital_com.schemas import (
     ConfirmsResponse,
     ConfirmsResponseRaw,
     DealingRules,
+    EpicRow,
     MarketDetails,
     MarketDetailsRaw,
     MarketSnapshotResponseRaw,
@@ -372,18 +375,20 @@ class CapitalClient:
 
     # ── internals ───────────────────────────────────────────────────────────
 
-    async def get_all_epics(self) -> list[tuple[str, bool]]:
+    async def get_all_epics(self) -> list[EpicRow]:
         """Walk the marketnavigation tree and return every leaf market.
 
-        Returns ``(epic, tradeable)`` tuples deduplicated by epic. ``tradeable``
-        mirrors the broker's ``streamingPricesAvailable`` flag (capability of
-        the instrument, independent of current session/marketStatus).
+        Returns `EpicRow`s deduplicated by epic. ``tradeable`` mirrors the
+        broker's ``streamingPricesAvailable`` flag (capability of the
+        instrument, independent of current session/marketStatus); ``name`` and
+        ``asset_class`` carry ``instrumentName``/``instrumentType`` so prompts
+        can show a human-readable instrument instead of a bare code.
 
         Traversal is depth-first with a depth cap (`_MAX_NAV_DEPTH`) and a
         visited-set on node IDs to guard against cycles in the broker's tree.
         """
         seen_nodes: set[str] = set()
-        epics: dict[str, bool] = {}
+        epics: dict[str, EpicRow] = {}
 
         async def walk(node_id: str | None, depth: int) -> None:
             if depth > _MAX_NAV_DEPTH:
@@ -395,7 +400,18 @@ class CapitalClient:
                 epic = market.get("epic")
                 if not isinstance(epic, str):
                     continue
-                epics[epic] = bool(market.get("streamingPricesAvailable", False))
+                name = market.get("instrumentName")
+                asset_class = market.get("instrumentType")
+                epics[epic] = EpicRow(
+                    epic=epic,
+                    tradeable=bool(market.get("streamingPricesAvailable", False)),
+                    name=name if isinstance(name, str) and name else None,
+                    asset_class=(
+                        asset_class
+                        if isinstance(asset_class, str) and asset_class
+                        else None
+                    ),
+                )
             for child in payload.get("nodes") or []:
                 child_id = child.get("id")
                 if not isinstance(child_id, str) or child_id in seen_nodes:
@@ -407,7 +423,7 @@ class CapitalClient:
                 await walk(child_id, depth + 1)
 
         await walk(None, 0)
-        return list(epics.items())
+        return list(epics.values())
 
     async def _get_with_429_retry(
         self, path: str, *, max_retries: int = 3

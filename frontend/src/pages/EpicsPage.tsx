@@ -1,3 +1,5 @@
+// [review:need-review] run11-01-epic-instrument-names
+// summary: epics list shows and searches the broker instrument name
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -30,7 +32,12 @@ function filterEpics(epics: Epic[], filter: Filter, search: string): Epic[] {
   return epics.filter((e) => {
     if (filter === "tradeable" && !e.tradeable) return false;
     if (filter === "untradeable" && e.tradeable) return false;
-    if (needle && !e.epic.toLowerCase().includes(needle)) return false;
+    if (
+      needle &&
+      !e.epic.toLowerCase().includes(needle) &&
+      !(e.name ?? "").toLowerCase().includes(needle)
+    )
+      return false;
     return true;
   });
 }
@@ -75,7 +82,7 @@ export function EpicsPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <input
               type="text"
-              placeholder="Filter by epic…"
+              placeholder="Filter by epic or name…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="px-3 py-1 rounded border border-border bg-background text-sm w-64"
@@ -219,7 +226,12 @@ function EpicRow({
       ].join(" ")}
       title={epic.keyword ?? "no keyword set"}
     >
-      <span className="flex-1 text-left font-mono truncate">{epic.epic}</span>
+      <span className="flex-1 text-left truncate">
+        <span className="font-mono">{epic.epic}</span>
+        {epic.name && (
+          <span className="text-muted-foreground ml-2">{epic.name}</span>
+        )}
+      </span>
       <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
         <input
           type="number"

@@ -30,6 +30,7 @@ class _FakeOpenAI:
         text: str,
         *,
         assets: tuple[str, ...],
+        labels: object | None = None,
         cost_tracker: object | None = None,
     ) -> OpenAIFilterResult:
         return OpenAIFilterResult(

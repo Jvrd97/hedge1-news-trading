@@ -1,3 +1,5 @@
+// [review:need-review] run11-01-epic-instrument-names
+// summary: Epic DTO carries broker name/asset_class
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
@@ -7,6 +9,10 @@ export interface Epic {
   tradeable: boolean;
   keyword: string | null;
   leverage: number | null;
+  // Broker instrument metadata; null until the epics loader has run since
+  // the name columns were added.
+  name: string | null;
+  asset_class: string | null;
 }
 
 export function useEpicsQuery() {

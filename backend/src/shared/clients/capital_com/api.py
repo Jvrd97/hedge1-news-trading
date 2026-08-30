@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: expose broker instrument name/asset_class on the epics admin DTO
 """FastAPI router for the Capital.com epics admin UI.
 
 Read-only listing plus mutations: flip `tradeable`, edit news-search `keyword`,
@@ -25,6 +27,10 @@ class EpicDTO(BaseModel):
     tradeable: bool
     keyword: str | None = None
     leverage: int | None = None
+    # Broker metadata, filled by the epics loader. Null until the first
+    # refresh after the name columns landed.
+    name: str | None = None
+    asset_class: str | None = None
 
     @classmethod
     def from_row(cls, row: object) -> EpicDTO:
@@ -33,6 +39,8 @@ class EpicDTO(BaseModel):
             tradeable=row.tradeable,  # type: ignore[attr-defined]
             keyword=row.keyword,  # type: ignore[attr-defined]
             leverage=row.leverage,  # type: ignore[attr-defined]
+            name=row.name,  # type: ignore[attr-defined]
+            asset_class=row.asset_class,  # type: ignore[attr-defined]
         )
 
 

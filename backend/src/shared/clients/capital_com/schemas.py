@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: EpicRow carries epic, tradeable and broker name/asset_class
 """Internal Pydantic v2 schemas for parsing Capital.com REST responses.
 
 These are NOT public API DTOs — they live behind `CapitalClient` and feed
@@ -280,3 +282,18 @@ class ActivityEntry:
     level: Decimal | None
     size: Decimal | None
     direction: str | None
+
+
+@dataclass(frozen=True)
+class EpicRow:
+    """One leaf market from the marketnavigation walk.
+
+    `name`/`asset_class` mirror the broker's `instrumentName`/`instrumentType`.
+    Both are optional: the walk keeps an epic even when the broker omits the
+    metadata, and older rows in the table predate these columns.
+    """
+
+    epic: str
+    tradeable: bool
+    name: str | None = None
+    asset_class: str | None = None

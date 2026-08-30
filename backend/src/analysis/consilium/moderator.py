@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: consilium context shows the labelled instrument, not a bare epic
 """Consilium moderator (consilium-04: GPT coordinator + DeepSeek + Gemini).
 
 Runs a free-form round-robin chat (coordinator → analyst → critic → ...),
@@ -234,6 +236,7 @@ class Moderator:
         rsi: Decimal | None,
         sma: Decimal | None,
         cost_tracker: CostTracker | None,
+        asset_label: str | None = None,
         on_turn: Callable[[Turn], None] | None = None,
         on_verdict: Callable[[Verdict], None] | None = None,
     ) -> ConsiliumResult | None:
@@ -247,7 +250,9 @@ class Moderator:
             raise ValueError("consilium turn bounds are misconfigured")
 
         participants = self._participants()
-        context = _render_context(asset, news_items, quote, rsi, sma, bars)
+        context = _render_context(
+            asset, news_items, quote, rsi, sma, bars, asset_label=asset_label
+        )
 
         turns = await self._discuss(
             participants=participants,
@@ -413,11 +418,15 @@ def _render_context(
     rsi: Decimal | None,
     sma: Decimal | None,
     bars: Sequence[Candle] | None = None,
+    asset_label: str | None = None,
 ) -> str:
     """Everything the seats see about one asset.
 
     `bars` defaults to None so the existing positional callers in the tests keep
     working; the live path always passes the window ADR-0024 asks for.
+
+    `asset_label` is the epic plus the broker instrument name; the seats see it
+    instead of a bare code they would otherwise have to guess at.
     """
     # The second tuple element is the article body — scraped `full_text`
     # (capped) when available, else the Currents snippet (analysis.services
@@ -429,7 +438,7 @@ def _render_context(
     ) or "(no news)"
     series = format_ohlc(list(bars)) if bars else "(no bars)"
     return (
-        f"Asset: {asset}\n"
+        f"Asset: {asset_label or asset}\n"
         f"Quote: bid={quote.bid} ask={quote.ask}\n"
         f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
         f"SMA(20): {sma if sma is not None else 'n/a'}\n"

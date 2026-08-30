@@ -159,6 +159,7 @@ class _FakeOpenAI:
         snippet: str,
         *,
         assets: tuple[str, ...],
+        labels: object | None = None,
         cost_tracker: object | None = None,
     ) -> Classification | None:
         if self._classify_raises is not None:

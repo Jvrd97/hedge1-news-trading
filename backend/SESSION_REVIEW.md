@@ -38,3 +38,47 @@ Postgres в testcontainers для любого теста, Docker на маши�
    `total_cost_usd` — прейскурантная оценка, а не счёт, и запись её в
    `llm_calls` заблокировала бы дневной лимит, который защищает платные стадии
    OpenAI. Оценка сохранена в `raw_response`.
+
+
+## 2026-08-30 — run11-01-epic-instrument-names
+
+Промпты показывали LLM голые коды эпиков. `BTTUSD` читается как Bitcoin — так
+новость про биткоин уехала в BitTorrent. Теперь каждый эпик в промпте идёт
+вместе с именем инструмента от брокера: `BTTUSD (BitTorrent, CRYPTOCURRENCIES)`.
+Идентификатором остаётся эпик: enum в JSON-схеме, строки БД и маршрутизация
+сигналов не изменились, метка живёт только в тексте промпта.
+
+| Файл | Статус | Что |
+| --- | --- | --- |
+| `alembic/versions/c1d2e3f4a5b6_epic_name_asset_class.py` | new | две nullable-колонки `name`, `asset_class` |
+| `src/analysis/instruments.py` | new | `format_instrument_label` / `describe_assets` |
+| `src/shared/clients/capital_com/models.py` | mod | колонки `name`, `asset_class` |
+| `src/shared/clients/capital_com/schemas.py` | mod | `EpicRow` вместо кортежа `(epic, tradeable)` |
+| `src/shared/clients/capital_com/client.py` | mod | `get_all_epics` читает `instrumentName`/`instrumentType` |
+| `src/shared/clients/capital_com/epics.py` | mod | `on_conflict_do_update` по name/asset_class |
+| `src/shared/clients/capital_com/api.py` | mod | `EpicDTO` отдаёт name/asset_class |
+| `src/analysis/adapters/openai.py` | mod | метки в промптах фильтра, классификатора и генератора keyword |
+| `src/analysis/consilium/moderator.py` | mod | `asset_label` в контексте мест |
+| `src/analysis/services.py` | mod | проброс меток в три стадии |
+| `src/analysis/api.py` | mod | `get_instrument_labels`, метка в suggest-keywords |
+| `src/orchestrator/services.py` | mod | чтение меток раз в тик |
+| `frontend/src/api/epics.ts` | mod | поля name/asset_class в типе Epic |
+| `frontend/src/pages/EpicsPage.tsx` | mod | имя в строке списка и в поиске |
+| `tests/unit/test_instrument_names_in_prompts.py` | new | метки доходят до четырёх промптов, enum остаётся на эпиках |
+| `tests/integration/test_epics_name_upsert.py` | new | refresh дописывает имя существующей строке, не трогая курирование |
+
+### На что смотреть ревьюеру
+
+Тесты **не прогонялись**: Docker на машине был выключен, а корневой
+`conftest.py` поднимает Postgres в testcontainers для любого теста, включая
+unit. `ruff`, `mypy --strict` и `tsc --noEmit` чисты; логика промптов проверена
+прямым вызовом `_build_classifier_system_prompt` / `_render_context`.
+
+Два места, где легко ошибиться:
+
+1. `on_conflict_do_update` в `epics.py` обновляет ровно `name` и `asset_class`.
+   Добавить в `set_` `tradeable` — и ночной refresh погасит всё курирование
+   на дашборде.
+2. Метка нигде не должна попасть в enum JSON-схемы или в `Classification.asset`.
+   Если модель начнёт возвращать `BTTUSD (BitTorrent, ...)`, guard на
+   `raw_asset not in assets` отбросит вердикт молча.

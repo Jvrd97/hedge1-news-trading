@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: read instrument labels once per tick and pass them to analysis
 """run_hourly_chain — Postgres advisory lock + news ingestion + analysis fan-out.
 
 Advisory lock is session-level (pg_try_advisory_lock) — held on a dedicated
@@ -27,6 +29,7 @@ from src.analysis.api import (
     analysis_service_cm,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
+    get_instrument_labels,
 )
 from src.execution.api import execution_service_cm
 from src.news.api import News, fetch_and_store_capi, fetch_news_in_window
@@ -149,6 +152,10 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 # both by the classifier prompt and by the UI to render
                 # asset columns dynamically.
                 classifier_assets = await get_classifier_assets(session)
+                # Prompt-only decoration: the classifier/filter/consilium see
+                # "BTTUSD (BitTorrent, CRYPTOCURRENCIES)" instead of a code
+                # they can mistake for Bitcoin (run11 audit).
+                instrument_labels = await get_instrument_labels(session)
                 progress.set_classifier_assets(list(classifier_assets))
                 progress.set_phase("analyzing")
                 progress.set_total(len(unanalyzed))
@@ -176,6 +183,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     consilium=consilium,
                     veto_threshold=settings.consilium_veto_threshold,
                     classifier_assets=classifier_assets,
+                    instrument_labels=instrument_labels,
                 ) as analysis_svc:
                     # ADR-0015 daily LLM cost cap: pre-load today's spent
                     # total, then thread the tracker through both waves so

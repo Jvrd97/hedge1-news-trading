@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: thread instrument labels into filter/classifier/consilium prompts
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -50,6 +52,7 @@ from src.analysis.consilium import (
 )
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMTimeoutError, LLMValidationError
+from src.analysis.instruments import InstrumentLabels
 from src.analysis.schemas import (
     Classification,
     ClassifiedNewsItem,
@@ -129,6 +132,7 @@ class AnalysisServiceImpl:
         consilium: ConsiliumConfig,
         veto_threshold: float,
         classifier_assets: tuple[str, ...],
+        instrument_labels: InstrumentLabels | None = None,
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
@@ -153,6 +157,9 @@ class AnalysisServiceImpl:
         self._budget = daily_budget_usd
         # Live tradeable-epics snapshot taken by the orchestrator at tick start.
         self._classifier_assets = classifier_assets
+        # epic -> "EPIC (Name, ASSET_CLASS)" for prompt text only; every
+        # identifier downstream stays the bare epic.
+        self._instrument_labels = instrument_labels
 
     # ── public coroutines ──────────────────────────────────────────────────
 
@@ -213,6 +220,7 @@ class AnalysisServiceImpl:
                     title,
                     snippet,
                     assets=self._classifier_assets,
+                    labels=self._instrument_labels,
                     cost_tracker=cost_tracker,
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
@@ -358,6 +366,11 @@ class AnalysisServiceImpl:
         try:
             consilium = await moderator.run(
                 asset=asset,
+                asset_label=(
+                    self._instrument_labels.get(asset)
+                    if self._instrument_labels
+                    else None
+                ),
                 news_items=news_items,
                 quote=quote,
                 bars=bars,
@@ -694,6 +707,7 @@ class AnalysisServiceImpl:
         result = await self._openai.classify_relevance(
             title, snippet, text,
             assets=self._classifier_assets,
+            labels=self._instrument_labels,
             cost_tracker=cost_tracker,
         )
         if result is None:

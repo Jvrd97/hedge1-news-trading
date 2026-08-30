@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: refresh upserts broker name/asset_class onto existing rows
 """Loader: walk Capital.com marketnavigation, upsert into capital_com_epics.
 
 Invoke from the CLI for offline / cron use:
@@ -23,9 +25,10 @@ logger = logging.getLogger(__name__)
 
 async def refresh_all_epics() -> int:
     """Fetch every epic from Capital.com marketnavigation and upsert into the
-    `capital_com_epics` table. New rows seeded as `tradeable=False`; existing
-    rows are left untouched (manual curation is preserved). Returns the number
-    of epics seen during this walk.
+    `capital_com_epics` table. New rows seeded as `tradeable=False`; on an
+    existing row only the broker-owned metadata (`name`, `asset_class`) is
+    refreshed, so manual curation (`tradeable`, `keyword`, `leverage`) is
+    preserved. Returns the number of epics seen during this walk.
     """
     settings = get_settings()
 
@@ -39,9 +42,23 @@ async def refresh_all_epics() -> int:
     session_factory = get_sessionmaker()
     async with session_factory() as session:
         stmt = insert(CapitalComEpic).values(
-            [{"epic": row[0], "tradeable": False} for row in rows]
+            [
+                {
+                    "epic": row.epic,
+                    "tradeable": False,
+                    "name": row.name,
+                    "asset_class": row.asset_class,
+                }
+                for row in rows
+            ]
         )
-        stmt = stmt.on_conflict_do_nothing(index_elements=["epic"])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["epic"],
+            set_={
+                "name": stmt.excluded.name,
+                "asset_class": stmt.excluded.asset_class,
+            },
+        )
         await session.execute(stmt)
         await session.commit()
 

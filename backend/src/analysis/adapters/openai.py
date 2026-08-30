@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: filter/classifier/keyword prompts render instrument names, not bare epics
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -22,6 +24,7 @@ from src.analysis.concurrency import openai_semaphore
 from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
+from src.analysis.instruments import InstrumentLabels, describe_assets
 from src.analysis.schemas import Classification, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
@@ -75,13 +78,18 @@ COST_PER_COMPLETION_TOKEN_GPT55: Decimal = Decimal("0.000015")
 # the whole page, and this keeps token cost bounded.
 _FILTER_TEXT_LIMIT = 6000
 
-def _build_filter_system_prompt(assets: tuple[str, ...]) -> str:
+def _build_filter_system_prompt(
+    assets: tuple[str, ...], labels: InstrumentLabels | None = None
+) -> str:
     """Generated per-call from the live tradeable-epics set
     (capital_com_epics.tradeable=true). The hardcoded variant was filtering
     against US500/GOLD/OIL_CRUDE only, which silently marked news about other
     tradeable instruments (AAPL/BTCUSD/SPY/etc.) as irrelevant.
+
+    `labels` decorates each epic with the broker's instrument name so the model
+    stops guessing what a code means.
     """
-    asset_list = ", ".join(assets) if assets else "(none configured)"
+    asset_list = describe_assets(assets, labels)
     return (
         "You are a trading relevance filter. The system trades these"
         f" instruments: {asset_list}. Decide whether the news could plausibly"
@@ -128,20 +136,31 @@ _FILTER_JSON_SCHEMA: dict[str, object] = {
 }
 
 
-def _build_classifier_system_prompt(assets: tuple[str, ...]) -> str:
+def _build_classifier_system_prompt(
+    assets: tuple[str, ...], labels: InstrumentLabels | None = None
+) -> str:
     """System prompt is generated per-call from the live tradeable-epics set
     (capital_com_epics.tradeable=true) so adding/removing instruments doesn't
-    require a code change. The LLM is told to pick strictly from `assets`."""
-    asset_list = ", ".join(assets)
+    require a code change. The LLM is told to pick strictly from `assets`.
+
+    Each epic is rendered with its broker instrument name when known: a bare
+    `BTTUSD` reads like Bitcoin, `BTTUSD (BitTorrent, CRYPTOCURRENCIES)` does
+    not. The answer is still the bare epic — the JSON-schema enum enforces it.
+    """
+    asset_list = describe_assets(assets, labels)
+    epic_list = ", ".join(assets)
     return (
-        "You are a trading-asset classifier. The system trades these CFDs:"
+        "You are a trading-asset classifier. The system trades these CFDs"
+        " (code followed by the instrument it actually tracks):"
         f" {asset_list}.\n"
         "For each news item, pick the SINGLE asset the news is most likely to"
         " move in the next 1-24 hours, plus a direction and a confidence.\n"
-        f"  asset: one of {asset_list}, or NONE if no listed asset is"
+        f"  asset: one of the codes {epic_list}, or NONE if no listed asset is"
         " meaningfully affected.\n"
         "  direction: BUY or SELL (use NONE when asset=NONE).\n"
         "  confidence: 0.0-1.0.\n"
+        "Match on the instrument, not on the resemblance of its code to a"
+        " word in the headline.\n"
         "Pick STRICTLY from the listed assets — never invent another."
     )
 
@@ -516,6 +535,7 @@ class OpenAIClient:
         snippet: str,
         *,
         assets: tuple[str, ...],
+        labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
     ) -> Classification | None:
         """Stage-1 classification. Returns None on any API error (fail-closed).
@@ -523,7 +543,8 @@ class OpenAIClient:
         The model is constrained to `{*assets, "NONE"}` by the response JSON
         schema; an out-of-set value is rejected here as a hallucination guard.
         `assets` is the live tradeable-epics set read by the orchestrator from
-        `capital_com_epics` before each tick.
+        `capital_com_epics` before each tick; `labels` maps those epics to
+        their broker instrument names for the prompt text only.
         """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
@@ -535,7 +556,7 @@ class OpenAIClient:
             "Content-Type": "application/json",
         }
         messages = _prompt_messages(
-            _build_classifier_system_prompt(assets),
+            _build_classifier_system_prompt(assets, labels),
             _CLASSIFIER_USER_TEMPLATE.format(
                 title=title, snippet=snippet or "(no snippet)"
             ),
@@ -856,11 +877,13 @@ class OpenAIClient:
         text: str,
         *,
         assets: tuple[str, ...],
+        labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
     ) -> OpenAIFilterResult | None:
         """gpt-4o-mini relevance filter (sole filter tier — Qwen removed).
         `assets` is the live tradeable-epics set; the system prompt is built
-        from it so the filter knows what universe to judge relevance against.
+        from it (decorated with `labels`, the broker instrument names) so the
+        filter knows what universe to judge relevance against.
         Returns None on any API error (fail-closed) so the caller can decide
         what to do."""
         if self._api_key is None:
@@ -871,7 +894,7 @@ class OpenAIClient:
             "Content-Type": "application/json",
         }
         messages = _prompt_messages(
-            _build_filter_system_prompt(assets),
+            _build_filter_system_prompt(assets, labels),
             _FILTER_USER_TEMPLATE.format(
                 title=title,
                 snippet=snippet or "(no snippet)",
@@ -919,11 +942,17 @@ class OpenAIClient:
             logger.warning("openai filter fallback failed — fail-closed: %s", exc)
             return None
 
-    async def suggest_keywords_for_epic(self, epic: str) -> str:
+    async def suggest_keywords_for_epic(
+        self, epic: str, *, label: str | None = None
+    ) -> str:
         """Ask gpt-5.5 for a comma-separated keyword string suitable for
         feeding to Currents API's `keywords` query param. Returns the raw
         string. Raises on API failure — this is an interactive admin call,
         not part of the trading hot path, so we surface errors to the UI.
+
+        `label` is the epic decorated with the broker instrument name; without
+        it the model guesses the underlying from the code and produces
+        keywords for the wrong asset.
         """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
@@ -933,7 +962,9 @@ class OpenAIClient:
         }
         system = (
             "You generate search keywords for the Currents News API. Given a"
-            " Capital.com epic (a tradeable instrument code), return a short"
+            " Capital.com epic (a tradeable instrument code, optionally"
+            " followed by the instrument name and asset class in"
+            " parentheses — trust the name over the code), return a short"
             " comma-separated list of 3-6 English keywords/phrases that"
             " maximize recall of news articles likely to move that instrument"
             " over the next 1-24 hours. Prefer the instrument's common name,"
@@ -944,7 +975,7 @@ class OpenAIClient:
             "model": _SYNTHESIZER_MODEL,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": f"Epic: {epic}"},
+                {"role": "user", "content": f"Epic: {label or epic}"},
             ],
             "response_format": {
                 "type": "json_schema",

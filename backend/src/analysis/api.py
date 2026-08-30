@@ -1,3 +1,5 @@
+# [review:need-review] run11-01-epic-instrument-names
+# summary: expose get_instrument_labels and label the keyword-suggestion call
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -28,6 +30,7 @@ from src.analysis.exceptions import (
     LLMTimeoutError,
     LLMValidationError,
 )
+from src.analysis.instruments import InstrumentLabels, format_instrument_label
 from src.analysis.repo import (
     ChainClassification,
     ConsiliumTurnRow,
@@ -81,8 +84,9 @@ from src.analysis.schemas import (
 )
 from src.analysis.services import AnalysisServiceImpl
 from src.settings.repo import ConsiliumConfig
-from src.shared.clients.capital_com.repo import get_tradeable_epics
+from src.shared.clients.capital_com.repo import get_epic_by_name, get_tradeable_epics
 from src.shared.config import get_settings
+from src.shared.db.session import get_sessionmaker
 
 if TYPE_CHECKING:
     from decimal import Decimal
@@ -179,6 +183,7 @@ async def analysis_service_cm(
     consilium: ConsiliumConfig,
     veto_threshold: float,
     classifier_assets: tuple[str, ...],
+    instrument_labels: InstrumentLabels | None = None,
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
 
@@ -216,6 +221,7 @@ async def analysis_service_cm(
         consilium=consilium,
         veto_threshold=veto_threshold,
         classifier_assets=classifier_assets,
+        instrument_labels=instrument_labels,
     )
 
 
@@ -231,6 +237,20 @@ async def get_classifier_assets(session: AsyncSession) -> tuple[str, ...]:
     return tuple(row.epic for row in rows)
 
 
+async def get_instrument_labels(session: AsyncSession) -> dict[str, str]:
+    """Prompt labels for the live tradeable set: epic -> "EPIC (Name, CLASS)".
+
+    Read alongside `get_classifier_assets` once per tick. Rows whose broker
+    metadata has not been refreshed yet map to the bare epic, so the prompt
+    degrades to the previous behaviour instead of breaking.
+    """
+    rows = await get_tradeable_epics(session)
+    return {
+        row.epic: format_instrument_label(row.epic, row.name, row.asset_class)
+        for row in rows
+    }
+
+
 async def suggest_keywords_for_epic(epic: str) -> str:
     """Cross-module entry point for admin "suggest keywords" UI action.
 
@@ -241,9 +261,16 @@ async def suggest_keywords_for_epic(epic: str) -> str:
     settings = get_settings()
     if not settings.openai_api_key:
         raise RuntimeError("OpenAI API key is not configured")
+    async with get_sessionmaker()() as session:
+        row = await get_epic_by_name(session, epic)
+    label = (
+        format_instrument_label(row.epic, row.name, row.asset_class)
+        if row is not None
+        else None
+    )
     async with httpx.AsyncClient() as http:
         client = OpenAIClient(http, settings.openai_api_key)
-        return await client.suggest_keywords_for_epic(epic)
+        return await client.suggest_keywords_for_epic(epic, label=label)
 
 
 async def save_signal(
@@ -373,6 +400,7 @@ __all__ = [
     "fetch_consilium_by_synthesis",
     "filter_unanalyzed_news_ids",
     "get_classifier_assets",
+    "get_instrument_labels",
     "get_openai_models",
     "get_synthesis_by_id",
     "list_analyzed_news_ids",
