@@ -210,7 +210,9 @@ services:
     environment:
       BACKEND_URL: http://hedge1-web:8000
     ports:
-      - 3000:3000
+      # Overridable: a host that already runs something on 3000 sets
+      # FRONTEND_PORT in its env file instead of editing this file.
+      - "${FRONTEND_PORT:-3555}:3000"
     # Bind src + styles so Bun --hot picks up host edits without `make rebuild`.
     # node_modules stays inside the container (anonymous volume) to avoid the
     # host's empty bind clobbering the image's installed deps.
