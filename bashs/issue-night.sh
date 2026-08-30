@@ -199,8 +199,15 @@ for line in open(sys.argv[1], errors="replace"):
         ev = json.loads(line)
     except ValueError:
         continue
-    msg = ev.get("message") or {}
-    for block in msg.get("content") or []:
+    msg = ev.get("message")
+    if not isinstance(msg, dict):
+        continue
+    content = msg.get("content")
+    # A turn's content is a list of blocks, but plain-text turns arrive as a
+    # bare string — calling .get on it crashed the summary every session.
+    if isinstance(content, str):
+        content = []
+    for block in content or []:
         if isinstance(block, dict) and block.get("type") == "tool_use":
             tools[block.get("name", "?")] += 1
     if ev.get("type") == "assistant":
