@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: the relevance filter now returns an anchored impact score, not just confidence
+# [review:need-review] run11-11-source-and-date-in-pack
+# summary: the synth prompt renders the pack from PackItem, with source and date
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -25,7 +25,7 @@ from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
 from src.analysis.instruments import InstrumentLabels, describe_assets
-from src.analysis.schemas import Classification, Synthesis
+from src.analysis.schemas import Classification, PackItem, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
@@ -373,25 +373,29 @@ _CONSENSUS_JSON_SCHEMA: dict[str, object] = {
 
 
 def _format_news_pack(
-    items: list[tuple[str, str, str, Decimal]],
+    items: list[PackItem],
 ) -> str:
     """Render the per-asset news pack into a compact, model-readable block.
 
-    Each entry: title + snippet + classifier verdict (direction + confidence).
+    Each entry: classifier verdict, provenance (publisher domain + filing
+    time), title, body. Provenance is what lets the model discount a blog
+    reprint against a wire report and a stale piece against a fresh one
+    (run11-11).
     """
     if not items:
         return "(no news)"
     lines: list[str] = []
-    for idx, (title, snippet, direction, confidence) in enumerate(items, start=1):
+    for idx, item in enumerate(items, start=1):
         lines.append(
-            f"[{idx}] dir={direction} conf={float(confidence):.2f}\n"
-            f"    title: {title}\n"
-            f"    snippet: {snippet or '(no snippet)'}"
+            f"[{idx}] dir={item.direction} conf={float(item.confidence):.2f}\n"
+            f"    source: {item.source} | published: {item.published_label()}\n"
+            f"    title: {item.title}\n"
+            f"    snippet: {item.body or '(no snippet)'}"
         )
     return "\n".join(lines)
 
 
-def _format_weighted_vote(items: list[tuple[str, str, str, Decimal]]) -> str:
+def _format_weighted_vote(items: list[PackItem]) -> str:
     """Pre-compute the weighted vote summary so the synthesizer doesn't have
     to tally confidences across 10+ items by hand.
 
@@ -400,13 +404,13 @@ def _format_weighted_vote(items: list[tuple[str, str, str, Decimal]]) -> str:
     explicitly — the system prompt teaches the model how to read it.
     """
     buy_weight = sum(
-        (conf for _t, _s, d, conf in items if d == "BUY"), start=Decimal("0")
+        (i.confidence for i in items if i.direction == "BUY"), start=Decimal("0")
     )
     sell_weight = sum(
-        (conf for _t, _s, d, conf in items if d == "SELL"), start=Decimal("0")
+        (i.confidence for i in items if i.direction == "SELL"), start=Decimal("0")
     )
-    buy_count = sum(1 for _t, _s, d, _c in items if d == "BUY")
-    sell_count = sum(1 for _t, _s, d, _c in items if d == "SELL")
+    buy_count = sum(1 for i in items if i.direction == "BUY")
+    sell_count = sum(1 for i in items if i.direction == "SELL")
     total = buy_weight + sell_weight
     if total == 0:
         return "BUY: 0.00 (0 items), SELL: 0.00 (0 items) -- no directional vote"
@@ -726,7 +730,7 @@ class OpenAIClient:
         self,
         *,
         asset: str,
-        news_items: list[tuple[str, str, str, Decimal]],
+        news_items: list[PackItem],
         quote: Quote,
         bars: list[Candle],
         rsi: Decimal | None,
@@ -736,10 +740,10 @@ class OpenAIClient:
         """Stage-2 synthesis for one asset. Returns None on any API error
         (fail-closed, same shape as classify_news).
 
-        `news_items` is a list of `(title, snippet, classifier_direction,
-        classifier_confidence)` tuples produced by the upstream classifier for
-        this asset in the current tick. `quote_fetched_at` on the returned
-        Synthesis mirrors the passed quote — the LLM does not emit it.
+        `news_items` carries the classified pack `analysis.services` built for
+        this asset in the current tick — body, verdict and provenance already
+        resolved. `quote_fetched_at` on the returned Synthesis mirrors the
+        passed quote — the LLM does not emit it.
         """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")

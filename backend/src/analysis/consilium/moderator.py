@@ -1,5 +1,5 @@
-# [review:need-review] run11-07-veto-calibration
-# summary: the vote prompt now states what confidence means on a NONE verdict
+# [review:need-review] run11-11-source-and-date-in-pack
+# summary: the seats' context names the publisher, the article date and the quote time
 """Consilium moderator (consilium-04: GPT coordinator + DeepSeek + Gemini).
 
 Runs a free-form round-robin chat (coordinator → analyst → critic → ...),
@@ -27,7 +27,7 @@ from src.analysis.consilium.schemas import (
     Verdict,
     VoteReply,
 )
-from src.analysis.schemas import Synthesis
+from src.analysis.schemas import PackItem, Synthesis
 from src.prices.format import format_ohlc
 
 if TYPE_CHECKING:
@@ -230,7 +230,7 @@ class Moderator:
         self,
         *,
         asset: str,
-        news_items: list[tuple[str, str, str, Decimal]],
+        news_items: list[PackItem],
         quote: Quote,
         bars: Sequence[Candle],
         rsi: Decimal | None,
@@ -413,7 +413,7 @@ def _safe_notify[NotifyT](
 
 def _render_context(
     asset: str,
-    news_items: list[tuple[str, str, str, Decimal]],
+    news_items: list[PackItem],
     quote: Quote,
     rsi: Decimal | None,
     sma: Decimal | None,
@@ -428,18 +428,23 @@ def _render_context(
     `asset_label` is the epic plus the broker instrument name; the seats see it
     instead of a bare code they would otherwise have to guess at.
     """
-    # The second tuple element is the article body — scraped `full_text`
-    # (capped) when available, else the Currents snippet (analysis.services
-    # picks it). Each item is rendered on its own block so a full body stays
-    # readable in the prompt.
+    # `body` is the article text `analysis.services` already resolved and
+    # capped (scraped `full_text`, else the Currents teaser). Each item is
+    # rendered as its own block so a full body stays readable in the prompt,
+    # with a provenance line above it: without the publisher and the filing
+    # time a seat cannot weigh a wire report against a blog reprint, nor a
+    # fresh story against a three-day-old one (run11-11).
     pack = "\n\n".join(
-        f"- [{d} {float(c):.2f}] {title}\n  {body or '(no body)'}"
-        for title, body, d, c in news_items
+        f"- [{item.direction} {float(item.confidence):.2f}] {item.title}\n"
+        f"  source: {item.source} | published: {item.published_label()}\n"
+        f"  {item.body or '(no body)'}"
+        for item in news_items
     ) or "(no news)"
     series = format_ohlc(list(bars)) if bars else "(no bars)"
     return (
         f"Asset: {asset_label or asset}\n"
-        f"Quote: bid={quote.bid} ask={quote.ask}\n"
+        f"Quote: bid={quote.bid} ask={quote.ask}"
+        f" fetched_at={quote.fetched_at.isoformat()}\n"
         f"RSI(14): {rsi if rsi is not None else 'n/a'}\n"
         f"SMA(20): {sma if sma is not None else 'n/a'}\n"
         f"Recent hourly bars (oldest first):\n{series}\n"

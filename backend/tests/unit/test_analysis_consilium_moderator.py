@@ -21,6 +21,16 @@ from src.analysis.consilium import (
     Moderator,
 )
 from src.analysis.consilium.schemas import ChatReply, Turn, Verdict, VoteReply
+from src.analysis.schemas import PackItem
+
+
+def _pack_item() -> PackItem:
+    return PackItem(
+        title="Fed cuts",
+        body="snippet",
+        direction="BUY",
+        confidence=Decimal("0.7"),
+    )
 
 
 def _chat(content: str = "...") -> ChatReply:
@@ -79,7 +89,7 @@ def _moderator(coordinator: AsyncMock, deepseek: AsyncMock, gemini: AsyncMock) -
 async def _run(mod: Moderator):
     return await mod.run(
         asset="US500",
-        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        news_items=[_pack_item()],
         quote=AsyncMock(),
         bars=[],
         rsi=None,
@@ -99,7 +109,7 @@ async def test_on_turn_fires_once_per_turn_in_order() -> None:
     seen_verdicts: list[Verdict] = []
     result = await _moderator(coordinator, deepseek, gemini).run(
         asset="US500",
-        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        news_items=[_pack_item()],
         quote=AsyncMock(),
         bars=[],
         rsi=None,
@@ -128,7 +138,7 @@ async def test_on_turn_exception_does_not_kill_run() -> None:
 
     result = await _moderator(coordinator, deepseek, gemini).run(
         asset="US500",
-        news_items=[("Fed cuts", "snippet", "BUY", Decimal("0.7"))],
+        news_items=[_pack_item()],
         quote=AsyncMock(),
         bars=[],
         rsi=None,

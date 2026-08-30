@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from src.analysis.consilium.moderator import _render_context
-from src.analysis.schemas import ClassifiedNewsItem
+from src.analysis.schemas import ClassifiedNewsItem, PackItem
 from src.analysis.services import _FULLTEXT_PROMPT_CAP, _consilium_body, _dedupe_by_title
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
@@ -67,7 +67,12 @@ def test_render_context_includes_body_text() -> None:
         fetched_at=datetime(2026, 5, 20, 12, 0, tzinfo=UTC),
     )
     news_items = [
-        ("Fed holds rates", "the full body of the article here", "BUY", Decimal("0.8")),
+        PackItem(
+            title="Fed holds rates",
+            body="the full body of the article here",
+            direction="BUY",
+            confidence=Decimal("0.8"),
+        ),
     ]
     rendered = _render_context("GOLD", news_items, quote, None, None)
     assert "Fed holds rates" in rendered

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from src.analysis.schemas import (
     ClassifiedNewsItem,
     Outcome,
+    PackItem,
     Synthesis,
     SynthInputs,
 )
@@ -84,14 +85,14 @@ async def test_synth_prompt_news_items_sorted_by_published_at_news_id(
     sm = async_sessionmaker()
     svc = _make_svc(sm)
 
-    captured: list[list[tuple[str, str, str, Decimal]]] = []
+    captured: list[list[PackItem]] = []
 
     class _CapturingOpenAI:
         async def synthesize(
             self,
             *,
             asset: str,
-            news_items: list[tuple[str, str, str, Decimal]],
+            news_items: list[PackItem],
             quote: Quote,
             bars: list[Candle],
             rsi: Decimal | None,

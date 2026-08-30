@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: the relevance gate compares impact, not the model's own confidence
+# [review:need-review] run11-11-source-and-date-in-pack
+# summary: the pack travels as PackItem and carries publisher domain + article date
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -30,6 +30,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import inspect as sa_inspect
@@ -62,6 +63,7 @@ from src.analysis.schemas import (
     ClassifiedNewsItem,
     FilterOutcome,
     Outcome,
+    PackItem,
     SignalDTO,
     SynthInputs,
 )
@@ -84,6 +86,10 @@ _PROVIDER_CLAUDE_CLI = "claude_cli"
 # every turn, so an uncapped body multiplies token spend against the daily LLM
 # cap (ADR-0015). The lede carries the gist; 2000 chars ≈ 500 tokens/article.
 _FULLTEXT_PROMPT_CAP = 2000
+
+# Printed instead of a publisher domain when the article URL is missing or
+# unparseable — an empty field reads to a seat like a redacted source.
+_UNKNOWN_SOURCE = "(unknown source)"
 
 
 def _opt_decimal(value: float | None) -> Decimal | None:
@@ -113,6 +119,38 @@ def _dedupe_by_title(items: list[ClassifiedNewsItem]) -> list[ClassifiedNewsItem
         seen.add(key)
         unique.append(item)
     return unique
+
+
+def _source_domain(url: str) -> str:
+    """Publisher host for one article URL.
+
+    `News.source` cannot be used here: Currents puts the byline in it ("Kyle
+    Torpey"), so the pack could not tell a wire service from a blog reprint.
+    The host is the closest thing to a publisher identity we actually store.
+    """
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        # urlsplit rejects e.g. bracketed-IPv6 garbage; a malformed URL is a
+        # missing source, not a tick failure.
+        return _UNKNOWN_SOURCE
+    host = netloc.casefold().removeprefix("www.")
+    return host or _UNKNOWN_SOURCE
+
+
+def _pack_items(items: list[ClassifiedNewsItem]) -> list[PackItem]:
+    """Project classified items into what the seats and the adapters render."""
+    return [
+        PackItem(
+            title=item.title,
+            body=_consilium_body(item),
+            direction=item.direction,
+            confidence=item.confidence,
+            source=_source_domain(item.url),
+            published_at=item.published_at,
+        )
+        for item in items
+    ]
 
 
 def _consilium_body(item: ClassifiedNewsItem) -> str:
@@ -322,6 +360,8 @@ class AnalysisServiceImpl:
                         confidence=c.confidence,
                         published_at=news.published_at,
                         full_text=news.full_text,
+                        url=news.url,
+                        source=news.source,
                     )
                 )
         return by_asset
@@ -371,10 +411,7 @@ class AnalysisServiceImpl:
         ordered_items = _dedupe_by_title(
             sorted(classified_items, key=lambda i: (i.published_at, i.news_id))
         )
-        news_items: list[tuple[str, str, str, Decimal]] = [
-            (item.title, _consilium_body(item), item.direction, item.confidence)
-            for item in ordered_items
-        ]
+        news_items = _pack_items(ordered_items)
         moderator = Moderator(
             coordinator=(
                 COORDINATOR_AGENT,

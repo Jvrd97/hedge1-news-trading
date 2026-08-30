@@ -341,3 +341,55 @@ unit. Юнит-тесты прогнаны с `--noconftest` — 7 новых з
 удалённый `src.analysis.adapters.qwen`, а `test_analysis_wave1_concurrency.py`
 и `test_analysis_wave2_synth.py` передают в конструктор снятый параметр
 `ollama_url`. `ruff check src tests` и `mypy --strict src` чисты.
+
+---
+
+## 2026-08-30 — run11-11-source-and-date-in-pack
+
+Пак, который видят места консилиума и одношаговый синтезатор, состоял из
+заголовка, тела и вердикта классификатора. Ни издателя, ни даты публикации в
+нём не было: репост в блоге и сообщение ленты Reuters читались одинаково, а
+единственной временной метки в промпте не было вовсе — трёхдневная новость
+весила столько же, сколько поданная десять минут назад.
+
+Источник берётся из хоста URL, а не из `News.source`: Currents кладёт в это
+поле автора («Kyle Torpey»), и печать его как источника — ровно то, что не
+давало отличить агентство от блога. Разобрать URL не удалось — печатается
+`(unknown source)`, потому что пустое поле место прочтёт как вымаранный
+источник.
+
+Кортеж `(title, body, direction, confidence)` заменён на `PackItem`. Кортеж был
+зашит позиционно в модератор, два адаптера и шесть тестовых модулей, так что
+любое новое поле пака означало правку во всех точках сразу. `PackItem.body`
+приходит уже разрешённым и обрезанным из `analysis.services` — рендереры не
+трогают `full_text`/`snippet` сами.
+
+В контекст мест добавлен `fetched_at` котировки: без него места не могли
+сопоставить возраст котировки с возрастом новости. Одношаговый промпт
+адаптеров эту метку печатал и раньше.
+
+| Файл | Статус | Что |
+| --- | --- | --- |
+| `src/analysis/schemas.py` | mod | `PackItem` + `published_label()`, поля `url`/`source` в `ClassifiedNewsItem` |
+| `src/analysis/services.py` | mod | `_source_domain`, `_pack_items`, заполнение `url`/`source` в волне 1 |
+| `src/analysis/consilium/moderator.py` | mod | строка провенанса в паке, `fetched_at` в блоке котировки, тип `list[PackItem]` |
+| `src/analysis/adapters/openai.py` | mod | `_format_news_pack`/`_format_weighted_vote` по `PackItem`, источник и дата в блоке |
+| `src/analysis/adapters/openrouter.py` | mod | сигнатура `synthesize` по `PackItem` |
+| `tests/unit/test_pack_provenance.py` | new | домен вместо автора, провенанс в обоих рендерерах, метка котировки |
+| `tests/unit/test_consilium_fulltext_pack.py` | mod | `_render_context` вызывается с `PackItem` |
+| `tests/unit/test_analysis_consilium_moderator.py` | mod | то же для `Moderator.run` |
+| `tests/unit/test_analysis_openrouter_client.py` | mod | пак в `synthesize` |
+| `tests/unit/test_analysis_prompt_text_capture.py` | mod | пак в `synthesize` |
+| `tests/unit/test_analysis_wave2_synth.py` | mod | тип захваченного пака |
+
+Docker-демон недоступен, поэтому корневой `conftest.py` (testcontainers
+Postgres, autouse на сессию) роняет любой прогон. Юнит-тесты прогнаны с
+`--noconftest`: 36 зелёных по затронутым файлам, вся unit-сюита 226 passed.
+Интеграционные тесты **не проверены**. Красное досталось от прошлых коммитов и
+воспроизводится на чистом HEAD: `test_qwen_client.py` импортирует удалённый
+`src.analysis.adapters.qwen`; `test_analysis_wave1_concurrency.py` и
+`test_analysis_wave2_synth.py` передают снятый параметр `ollama_url`;
+`test_analysis_claude_cli_client.py::test_unrelated_prompt_falls_back_to_the_full_message`
+и `test_consilium_live_stream_integration.py::test_run_synth_wave_streams_turns_into_progress`
+падали до правки — проверено прогоном на `git stash`. `ruff check src tests` и
+`mypy --strict src` чисты.

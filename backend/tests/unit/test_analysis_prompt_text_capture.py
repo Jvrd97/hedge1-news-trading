@@ -15,6 +15,7 @@ import httpx
 import respx
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.openrouter import OpenRouterClient
+from src.analysis.schemas import PackItem
 from src.shared.dto.quote import Quote
 
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
@@ -112,7 +113,11 @@ async def test_synthesize_captures_prompt() -> None:
         client = OpenAIClient(http, "k")
         result = await client.synthesize(
             asset="US500",
-            news_items=[("t", "s", "BUY", Decimal("0.7"))],
+            news_items=[
+                PackItem(
+                    title="t", body="s", direction="BUY", confidence=Decimal("0.7")
+                )
+            ],
             quote=_quote(),
             bars=[],
             rsi=None,
@@ -146,7 +151,11 @@ async def test_openrouter_synthesize_captures_prompt() -> None:
         client = OpenRouterClient(http, "k", model="deepseek/deepseek-v4-pro")
         result = await client.synthesize(
             asset="US500",
-            news_items=[("t", "s", "SELL", Decimal("0.6"))],
+            news_items=[
+                PackItem(
+                    title="t", body="s", direction="SELL", confidence=Decimal("0.6")
+                )
+            ],
             quote=_quote(),
             bars=[],
             rsi=None,

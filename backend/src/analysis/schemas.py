@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: FilterOutcome carries the impact score the gate now decides on
+# [review:need-review] run11-11-source-and-date-in-pack
+# summary: ClassifiedNewsItem carries url/source; PackItem replaces the pack tuple
 """Pydantic schemas, clamp ranges, and OpenAI JSON schema for trade signals."""
 
 from __future__ import annotations
@@ -133,6 +133,44 @@ class ClassifiedNewsItem:
     # Scraped article body. None when the publisher blocked the scrape (403/404)
     # — the consilium pack falls back to `snippet` in that case.
     full_text: str | None = None
+    # Article URL and the Currents `source` field, carried so the pack can name
+    # a publisher (run11-11). Defaults keep the many direct constructions in
+    # tests and older call sites compiling.
+    url: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class PackItem:
+    """One news item as the synthesizer and the consilium seats see it.
+
+    Replaces the `(title, body, direction, confidence)` tuple that used to
+    travel from `analysis.services` into the moderator and the LLM adapters:
+    the pack grew provenance fields (run11-11) and a positional tuple made
+    every addition a breaking change across six test modules.
+
+    `body` is already resolved and capped by `analysis.services` — the renderers
+    never touch `full_text`/`snippet` themselves. `source` is the publisher
+    domain (not the byline), `published_at` the article timestamp.
+    """
+
+    title: str
+    body: str
+    direction: str
+    confidence: Decimal
+    source: str = "(unknown source)"
+    published_at: datetime | None = None
+
+    def published_label(self) -> str:
+        """Filing time as the prompt shows it, with an explicit absent marker.
+
+        Both renderers (consilium context and the single-shot synth prompt)
+        need the same string, so it lives with the data rather than being
+        duplicated per adapter.
+        """
+        if self.published_at is None:
+            return "(unknown date)"
+        return self.published_at.isoformat()
 
 
 @dataclass(frozen=True)

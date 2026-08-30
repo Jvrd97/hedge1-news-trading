@@ -1,3 +1,5 @@
+# [review:need-review] run11-11-source-and-date-in-pack
+# summary: synthesize takes the PackItem pack instead of a four-field tuple
 """OpenRouter adapter for the secondary consilium analyst (consilium-03).
 
 OpenRouter exposes an OpenAI-compatible `/chat/completions` endpoint, so this
@@ -37,7 +39,7 @@ from src.analysis.concurrency import openai_semaphore
 from src.analysis.consilium.schemas import ChatReply, VoteReply
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
-from src.analysis.schemas import Synthesis
+from src.analysis.schemas import PackItem, Synthesis
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
@@ -96,7 +98,7 @@ class OpenRouterClient:
         self,
         *,
         asset: str,
-        news_items: list[tuple[str, str, str, Decimal]],
+        news_items: list[PackItem],
         quote: Quote,
         bars: list[Candle],
         rsi: Decimal | None,
