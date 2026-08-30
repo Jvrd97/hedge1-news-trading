@@ -29,6 +29,7 @@ dev = [
     "mypy>=1.13",
     "ruff>=0.8",
     "respx>=0.21",
+    "types-PyYAML>=6.0",
 ]
 
 [build-system]
