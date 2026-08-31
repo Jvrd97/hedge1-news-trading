@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-05
-# summary: added REPORT_NARRATOR_MODEL — the default model for the LLM pass
-# over a self-report's metrics, overridden by the stored settings row
+# [review:need-review] auth-01
+# summary: added BASIC_AUTH_USER / BASIC_AUTH_PASSWORD — the shared credential
+# pair behind the app-level HTTP Basic gate; empty pair leaves the gate off
 from __future__ import annotations
 
 from decimal import Decimal
@@ -21,6 +21,22 @@ class Settings(BaseSettings):
         description="Async SQLAlchemy DSN.",
     )
     log_level: str = Field(default="INFO")
+    basic_auth_user: str | None = Field(
+        default=None,
+        description=(
+            "Username of the single shared HTTP Basic credential. Empty (the "
+            "default) together with an empty password leaves the gate off, "
+            "which is how tailnet-only access and `make dev` keep working."
+        ),
+    )
+    basic_auth_password: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Password of the shared HTTP Basic credential. Both halves must be "
+            "non-empty for the gate to engage. Basic Auth ships this value "
+            "base64-encoded on every request — serve over HTTPS only."
+        ),
+    )
     current_api_key: str | None = Field(default=None, description="Currents API key.")
     filter_relevance_threshold: float = Field(
         default=0.4,
