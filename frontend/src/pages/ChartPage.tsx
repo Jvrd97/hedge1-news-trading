@@ -53,6 +53,9 @@ export function ChartPage({
 }: ChartPageProps) {
   const queryClient = useQueryClient();
   const [windowKey, setWindowKey] = useState(0);
+  // Collapsing the panel gives the chart the full width; clicking a marker
+  // brings it back, since a hidden panel would swallow that click's result.
+  const [panelOpen, setPanelOpen] = useState(true);
   const window = useMemo(() => buildWindow(), [windowKey]);
   const [selectedSynthesis, setSelectedSynthesis] = useState<number | null>(
     initialSynthesisId,
@@ -71,6 +74,9 @@ export function ChartPage({
   };
 
   const onMarkerClick = (marker: ChartMarker) => {
+    // Reopen: picking a marker with the panel hidden would otherwise look
+    // like nothing happened.
+    setPanelOpen(true);
     setSelectedSynthesis(marker.synthesis_id);
     setSelectedSlippage(
       marker.signal_entry_price_estimate === null
@@ -80,6 +86,7 @@ export function ChartPage({
   };
 
   const onRejectedClick = (marker: ChartRejectedMarker) => {
+    setPanelOpen(true);
     setSelectedSynthesis(marker.synthesis_id);
     setSelectedSlippage(null);
   };
@@ -119,13 +126,29 @@ export function ChartPage({
                   {markersQuery.data?.markers.length ?? 0} markers
                 </Badge>
               )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setPanelOpen((open) => !open)}
+                title={
+                  panelOpen
+                    ? "Hide the decision panel and use the full width"
+                    : "Show the decision panel"
+                }
+              >
+                {panelOpen ? "Hide panel" : "Show panel"}
+              </Button>
               <Button size="sm" variant="outline" onClick={onRefresh}>
                 Refresh
               </Button>
             </div>
           </div>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 lg:grid-cols-[1fr_22rem] gap-4">
+        <CardContent
+          className={`grid grid-cols-1 gap-4 ${
+            panelOpen ? "lg:grid-cols-[1fr_22rem]" : ""
+          }`}
+        >
           <div>
             {noEpicMapping ? (
               <p className="text-sm text-muted-foreground text-center py-12">
@@ -147,10 +170,12 @@ export function ChartPage({
               />
             )}
           </div>
-          <DecisionSidePanel
-            synthesisId={selectedSynthesis}
-            slippage={selectedSlippage}
-          />
+          {panelOpen ? (
+            <DecisionSidePanel
+              synthesisId={selectedSynthesis}
+              slippage={selectedSlippage}
+            />
+          ) : null}
         </CardContent>
       </Card>
     </main>
