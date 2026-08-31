@@ -1,5 +1,6 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: refresh upserts broker name/asset_class onto existing rows
+# [review:need-review] apikeys-01
+# summary: the loader logs in with resolved credentials, so a broker key
+# entered in the UI works without editing .env
 """Loader: walk Capital.com marketnavigation, upsert into capital_com_epics.
 
 Invoke from the CLI for offline / cron use:
@@ -15,9 +16,9 @@ import logging
 
 from sqlalchemy.dialects.postgresql import insert
 
+from src.settings.credentials import resolved_settings
 from src.shared.clients.capital_com import CapitalClient
 from src.shared.clients.capital_com.models import CapitalComEpic
-from src.shared.config import get_settings
 from src.shared.db.session import get_sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ async def refresh_all_epics() -> int:
     refreshed, so manual curation (`tradeable`, `keyword`, `leverage`) is
     preserved. Returns the number of epics seen during this walk.
     """
-    settings = get_settings()
+    settings = await resolved_settings()
 
     async with CapitalClient.create(settings) as client:
         rows = await client.get_all_epics()

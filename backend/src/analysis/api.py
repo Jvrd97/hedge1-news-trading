@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-05
-# summary: expose complete_text — one free-form completion on a named model,
-# the single door through which non-trading callers reach an LLM
+# [review:need-review] apikeys-01
+# summary: provider keys arrive as resolved Settings and are unwrapped from
+# SecretStr here; the two LLM key checks are re-exported for the settings page
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -24,6 +24,7 @@ from src.analysis.adapters.openai import (
     _SYNTHESIZER_MODEL,
     OpenAIClient,
 )
+from src.analysis.adapters.verification import verify_openai_key, verify_openrouter_key
 from src.analysis.consilium.schemas import ChatReply, Turn, Verdict
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import (
@@ -90,9 +91,10 @@ from src.analysis.schemas import (
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl
+from src.settings.credentials import resolved_settings
 from src.settings.repo import ConsiliumConfig
 from src.shared.clients.capital_com.repo import get_epic_by_name, get_tradeable_epics
-from src.shared.config import get_settings
+from src.shared.config import reveal
 from src.shared.db.session import get_sessionmaker
 
 if TYPE_CHECKING:
@@ -279,8 +281,9 @@ async def suggest_keywords_for_epic(epic: str) -> str:
     talks to OpenAI). Spins up its own httpx client; not part of the trading
     hot path. Raises on misconfiguration or API failure.
     """
-    settings = get_settings()
-    if not settings.openai_api_key:
+    settings = await resolved_settings()
+    api_key = reveal(settings.openai_api_key)
+    if not api_key:
         raise RuntimeError("OpenAI API key is not configured")
     async with get_sessionmaker()() as session:
         row = await get_epic_by_name(session, epic)
@@ -290,7 +293,7 @@ async def suggest_keywords_for_epic(epic: str) -> str:
         else None
     )
     async with httpx.AsyncClient() as http:
-        client = OpenAIClient(http, settings.openai_api_key)
+        client = OpenAIClient(http, api_key)
         return await client.suggest_keywords_for_epic(epic, label=label)
 
 
@@ -311,11 +314,12 @@ async def complete_text(
 
     Returns None when the provider fails; raises only on misconfiguration.
     """
-    settings = get_settings()
-    if not settings.openai_api_key:
+    settings = await resolved_settings()
+    api_key = reveal(settings.openai_api_key)
+    if not api_key:
         raise RuntimeError("OpenAI API key is not configured")
     async with httpx.AsyncClient() as http:
-        client = OpenAIClient(http, settings.openai_api_key)
+        client = OpenAIClient(http, api_key)
         return await client.complete_text(messages, model=model)
 
 
@@ -466,4 +470,6 @@ __all__ = [
     "suggest_keywords_for_epic",
     "synthesis_ids_by_signal_ids",
     "today_cost_usd",
+    "verify_openai_key",
+    "verify_openrouter_key",
 ]

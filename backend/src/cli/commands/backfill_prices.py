@@ -1,3 +1,5 @@
+# [review:need-review] apikeys-01
+# summary: the price backfill logs in with resolved broker credentials.
 """hedge1-cli backfill-prices — one-off: backfill OHLC history at the chosen
 resolution for every tracked epic from Capital.com. Idempotent via
 `UNIQUE(epic, ts, resolution)`."""
@@ -10,8 +12,8 @@ import typer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.prices.api import prices_service_cm
+from src.settings.credentials import resolved_settings
 from src.shared.clients.capital_com import CapitalClient
-from src.shared.config import get_settings
 from src.shared.db.session import get_engine
 from src.shared.logging import configure_logging
 
@@ -32,7 +34,7 @@ def backfill_prices(
 
 
 async def _run(*, resolution: str) -> None:
-    settings = get_settings()
+    settings = await resolved_settings()
     engine = get_engine()
     async with (
         CapitalClient.create(settings) as capital,

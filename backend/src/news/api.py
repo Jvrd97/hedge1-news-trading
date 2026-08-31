@@ -1,3 +1,6 @@
+# [review:need-review] apikeys-01
+# summary: Phase 0 takes the Currents key from resolved settings, and the
+# module exposes the key check the settings page's verify button calls.
 """Public API for the `news` module (ADR-0003).
 
 Other modules import only from here — never from news.models, news.repo,
@@ -10,9 +13,14 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from src.news.adapters.current_api import CurrentApiClient, CurrentApiNotConfiguredError
+from src.news.adapters.current_api import (
+    CurrentApiClient,
+    CurrentApiNotConfiguredError,
+    verify_api_key,
+)
 from src.news.models import News
 from src.news.repo import fetch_news_in_window, list_by_ids, list_recent
+from src.settings.credentials import resolved_settings
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +32,12 @@ __all__ = [
     "fetch_news_in_window",
     "list_news_by_ids",
     "list_recent_news",
+    "verify_currents_key",
 ]
+
+# Re-exported under a name that says which provider it checks, since the
+# settings module dispatches over several of these side by side.
+verify_currents_key = verify_api_key
 
 
 async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
@@ -36,7 +49,7 @@ async def fetch_and_store_capi(session: AsyncSession) -> list[News]:
     through a single `save_to_db`, so the wave-1 stage downstream sees
     everything as already-persisted rows.
     """
-    capi_client = CurrentApiClient()
+    capi_client = CurrentApiClient(settings=await resolved_settings(session))
     async with httpx.AsyncClient() as http:
         merged = await capi_client.fetch_all(http)
         await capi_client.save_to_db(merged, http=http)

@@ -1,6 +1,6 @@
-// [review:need-review] selfreview-05
-// summary: typed client for /api/settings — consilium seats plus the model
-// that writes the narrative over a report's metrics.
+// [review:need-review] apikeys-01
+// summary: typed client for /api/settings — provider credentials, consilium
+// seats, and the model that writes the narrative over a report's metrics.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
@@ -69,5 +69,86 @@ export function useSaveReportSettings() {
     onSuccess: saved => {
       queryClient.setQueryData(["settings", "reports"], saved);
     },
+  });
+}
+
+/** The five provider credentials, as the settings page is allowed to see them. */
+export const CREDENTIAL_NAMES = [
+  "capital_com_api_key",
+  "capital_com_password",
+  "openai_api_key",
+  "openrouter_api_key",
+  "current_api_key",
+] as const;
+
+export type CredentialName = (typeof CREDENTIAL_NAMES)[number];
+
+/** Where the value the system actually uses came from. */
+export type CredentialSource = "database" | "env" | "unset";
+
+export interface Credential {
+  name: CredentialName;
+  is_set: boolean;
+  /** A tail, never a value: `…4f2c`, or "" when nothing is set. */
+  mask: string;
+  source: CredentialSource;
+}
+
+export interface CredentialsPanel {
+  /** Without it the backend can neither store a new key nor read a stored one. */
+  master_key_configured: boolean;
+  credentials: Credential[];
+}
+
+/**
+ * What the form posts. `values` carries only the fields actually retyped — a
+ * blank one is ignored rather than treated as an erasure — and `clear` is the
+ * separate, explicit erasure.
+ */
+export interface CredentialsWrite {
+  values?: Partial<Record<CredentialName, string>>;
+  clear?: CredentialName[];
+}
+
+export type VerificationVerdict = "valid" | "invalid" | "unknown";
+
+export interface Verification {
+  name: CredentialName;
+  verdict: VerificationVerdict;
+  detail: string;
+}
+
+export function useCredentialsQuery() {
+  return useQuery<CredentialsPanel>({
+    queryKey: ["settings", "credentials"],
+    queryFn: () => apiFetch<CredentialsPanel>("/api/settings/credentials"),
+    staleTime: 10_000,
+    // The panel is 403 on a deployment with the gate off. That is an answer,
+    // not an outage, so there is nothing to gain from retrying it.
+    retry: false,
+  });
+}
+
+export function useSaveCredentials() {
+  const queryClient = useQueryClient();
+  return useMutation<CredentialsPanel, Error, CredentialsWrite>({
+    mutationFn: payload =>
+      apiFetch<CredentialsPanel>("/api/settings/credentials", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: saved => {
+      queryClient.setQueryData(["settings", "credentials"], saved);
+    },
+  });
+}
+
+export function useVerifyCredential() {
+  return useMutation<Verification, Error, CredentialName>({
+    mutationFn: name =>
+      apiFetch<Verification>(`/api/settings/credentials/${name}/verify`, {
+        method: "POST",
+      }),
   });
 }

@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-05
-# summary: runtime settings tables — the consilium row, the report narrator row
-# and job_schedules, the one row per scheduled job the scheduler loop reads.
+# [review:need-review] apikeys-01
+# summary: added api_credentials — one row, one encrypted column per provider
+# credential, empty string meaning "this deployment runs on the env value".
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,6 +17,11 @@ SINGLETON_ID = 1
 # A provider model name: an OpenRouter slug, a CLI alias, an OpenAI model id.
 # One width for every column that stores one.
 MODEL_NAME_MAX_LENGTH = 128
+
+# A Fernet token is base64 and grows with the plaintext: a 200-character API
+# key encrypts to roughly 330 characters. 1024 leaves room for any credential a
+# provider is plausibly going to issue without reaching for TEXT.
+ENCRYPTED_VALUE_MAX_LENGTH = 1024
 
 # Column widths for `job_schedules`. `job_name` is an identifier we choose, a
 # cron expression stays far below its bound even with names and ranges, and
@@ -71,6 +76,49 @@ class ReportSettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     narrator_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class ApiCredentials(Base):
+    """Provider credentials entered in the UI — one row, every value encrypted.
+
+    A column per credential rather than a key/value table: the set is fixed by
+    the code that consumes it, so a row of named columns is what the schema
+    actually describes, and a typo cannot invent a credential nothing reads.
+
+    The empty string means "not stored here", which is what makes an existing
+    deployment keep working: the resolution in `settings/credentials.py` falls
+    back to the env value, and a fresh install has an empty row and behaves
+    exactly as it did before this table existed. NULL would say the same thing
+    twice, so the columns are NOT NULL with an empty default.
+
+    Ciphertext only. `shared/crypto.py` holds the key handling; nothing writes
+    a plaintext into these columns.
+    """
+
+    __tablename__ = "api_credentials"
+    __table_args__ = (
+        CheckConstraint(f"id = {SINGLETON_ID}", name="ck_api_credentials_singleton"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    capital_com_api_key: Mapped[str] = mapped_column(
+        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
+    )
+    capital_com_password: Mapped[str] = mapped_column(
+        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
+    )
+    openai_api_key: Mapped[str] = mapped_column(
+        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
+    )
+    openrouter_api_key: Mapped[str] = mapped_column(
+        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
+    )
+    current_api_key: Mapped[str] = mapped_column(
+        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

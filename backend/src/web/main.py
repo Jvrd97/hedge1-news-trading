@@ -1,6 +1,6 @@
-# [review:need-review] auth-01
-# summary: hang the HTTP Basic gate on the application itself, so it covers
-# every /api route including the ones added later.
+# [review:need-review] apikeys-01
+# summary: a startup check that refuses to boot when stored credentials exist
+# and the master key that opens them does not.
 """FastAPI application factory and ASGI entrypoint.
 
 The image runs this module via `uvicorn src.web.main:app` (see Dockerfile).
@@ -12,11 +12,18 @@ The application mounts:
 API route, so a router added later is gated without being wired up for it. The
 static mount is a Starlette `Mount`, which dependencies do not reach — the
 bundle it serves is public code, while everything it talks to is not (ADR-0030).
+
+The lifespan runs one check before the first request: can the stored
+credentials be decrypted? A row full of ciphertext and no `CREDENTIALS_MASTER_KEY`
+would otherwise degrade quietly to the `.env` values, and the operator would be
+looking at a settings page reporting keys that nothing is using.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
@@ -27,6 +34,7 @@ from src.health.router import router as health_router
 from src.prices.api import router as prices_router
 from src.reports.api import router as reports_router
 from src.settings.api import router as settings_router
+from src.settings.credentials import check_readable
 from src.shared.auth import verify_basic_auth
 from src.shared.clients.capital_com.api import router as epics_router
 from src.shared.http_logging import HttpAccessLogMiddleware
@@ -36,12 +44,20 @@ FRONTEND_DIST_ENV = "FRONTEND_DIST_DIR"
 DEFAULT_FRONTEND_DIST = "/app/frontend_dist"
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Refuse to serve on credentials this process cannot read."""
+    await check_readable()
+    yield
+
+
 def create_app() -> FastAPI:
     configure_logging()
     app = FastAPI(
         title="hedge1",
         version="0.1.0",
         dependencies=[Depends(verify_basic_auth)],
+        lifespan=_lifespan,
     )
     app.add_middleware(HttpAccessLogMiddleware)
     app.include_router(health_router, prefix="/api")

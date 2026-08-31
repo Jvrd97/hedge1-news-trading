@@ -1,5 +1,6 @@
 # [review:need-review] auth-01
-# summary: pass BASIC_AUTH_USER / BASIC_AUTH_PASSWORD to hedge1-web so the
+# summary: pass CREDENTIALS_MASTER_KEY to every service that reads a stored
+# key, and BASIC_AUTH_USER / BASIC_AUTH_PASSWORD to hedge1-web so the
 # HTTP Basic gate can be switched on without touching the image.
 # hedge1 — slice #1 foundation
 #
@@ -48,6 +49,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
       # HTTP Basic gate (auth-01). Both empty = gate off, which is the
       # tailnet-only default; the healthcheck below polls the whitelisted
       # /api/health and needs no credentials either way.
@@ -101,6 +103,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
@@ -144,6 +147,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
@@ -195,6 +199,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
       CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}
       CAPITAL_COM_IDENTIFIER: ${CAPITAL_COM_IDENTIFIER:-}
       CAPITAL_COM_PASSWORD: ${CAPITAL_COM_PASSWORD:-}

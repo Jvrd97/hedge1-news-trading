@@ -1,6 +1,6 @@
-# [review:need-review] auth-01
-# summary: added BASIC_AUTH_USER / BASIC_AUTH_PASSWORD — the shared credential
-# pair behind the app-level HTTP Basic gate; empty pair leaves the gate off
+# [review:need-review] apikeys-01
+# summary: every provider credential is a SecretStr now, plus
+# CREDENTIALS_MASTER_KEY — the key that opens the stored credentials row.
 from __future__ import annotations
 
 from decimal import Decimal
@@ -37,7 +37,19 @@ class Settings(BaseSettings):
             "base64-encoded on every request — serve over HTTPS only."
         ),
     )
-    current_api_key: str | None = Field(default=None, description="Currents API key.")
+    credentials_master_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Fernet key that encrypts the credentials the operator enters in "
+            "Settings (`api_credentials`). Required only once that table holds "
+            "a value; a deployment running entirely on env credentials needs "
+            "nothing here. Generate with `Fernet.generate_key()`. Losing it "
+            "means clearing the stored credentials and entering them again."
+        ),
+    )
+    current_api_key: SecretStr | None = Field(
+        default=None, description="Currents API key. Env default; the stored row wins."
+    )
     filter_relevance_threshold: float = Field(
         default=0.4,
         description=(
@@ -51,11 +63,11 @@ class Settings(BaseSettings):
             " (run11-09)."
         ),
     )
-    capital_com_api_key: str | None = Field(
+    capital_com_api_key: SecretStr | None = Field(
         default=None,
         description=(
             "Capital.com API key. If not set, skip all Capital interactions "
-            "(quotes, orders)."
+            "(quotes, orders). Env default; the stored row wins."
         ),
     )
     capital_com_identifier: str | None = Field(
@@ -93,15 +105,19 @@ class Settings(BaseSettings):
             "as an extra safety measure."
         ),
     )
-    openai_api_key: str | None = Field(
+    openai_api_key: SecretStr | None = Field(
         default=None,
-        description="OpenAI API key for GPT-4o analysis step. If None, LLM analysis is skipped.",
+        description=(
+            "OpenAI API key for the analysis step. If None, LLM analysis is "
+            "skipped. Env default; the stored row wins."
+        ),
     )
-    openrouter_api_key: str | None = Field(
+    openrouter_api_key: SecretStr | None = Field(
         default=None,
         description=(
             "OpenRouter API key. Required for the consilium DeepSeek analyst "
-            "(consilium-03+); absence raises at analysis_service_cm entry."
+            "(consilium-03+); absence raises at analysis_service_cm entry. "
+            "Env default; the stored row wins."
         ),
     )
     consilium_coordinator_model: str = Field(
@@ -234,6 +250,17 @@ class Settings(BaseSettings):
                 "LIVE_TRADING_CONFIRMED=true (ADR-0018)."
             )
         return self
+
+
+def reveal(secret: SecretStr | None) -> str | None:
+    """The value inside a `SecretStr`, or `None`.
+
+    Every provider credential is a `SecretStr` so that a traceback, a `repr` of
+    `Settings` or an accidental f-string prints `**********` instead of the key.
+    Unwrapping is therefore explicit and greppable: one call site per place that
+    genuinely puts the value on the wire.
+    """
+    return None if secret is None else secret.get_secret_value()
 
 
 @lru_cache(maxsize=1)

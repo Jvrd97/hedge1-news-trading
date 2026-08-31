@@ -748,3 +748,85 @@ Postgres, autouse на сессию) роняет любой прогон. Юн�
 `ruff check src tests` и `mypy --strict src` чисты. Новых тестов 24, все
 зелёные. Вся сюита: 544 passed, 48 failed — те же самые 48, что достались от
 `main`. Прогон с `--ignore=tests/unit/test_qwen_client.py`.
+
+## 2026-08-31 — apikeys-01: ключи в UI, шифрование в БД, маска на чтение
+
+Пять провайдерских ключей вводятся на странице Settings, шифруются мастер-ключом
+и наружу отдаются только хвостом. Значение из БД перебивает `.env`, пустое —
+проваливается на `.env`, поэтому существующее развёртывание не ломается.
+
+Начал работу сабагент, добил я после того, как на машине кончился диск и завис
+демон Docker. Обе поломки к коду отношения не имеют.
+
+**Три вещи, на которые стоит посмотреть в первую очередь.**
+
+`.gitignore` строкой `credentials.*` молча проглатывал `src/settings/credentials.py`
+— модуль, через который весь код получает ключи. Файл существовал на диске,
+но в репозиторий не попадал: ветка собралась бы только на этой машине, а деплой
+на сервер упал бы на импорте. Добавлено узкое исключение
+`!backend/src/settings/credentials.py`; шаблон для настоящих файлов с секретами
+оставлен как был. Переименование модуля отвергнуто — это правки импортов в
+полутора десятках файлов ради обхода одной строки.
+
+`CREDENTIALS_MASTER_KEY` не пробрасывался ни в один сервис compose. Без него
+контейнер не может ни зашифровать новый ключ, ни прочитать старый. Добавлен во
+все четыре сервиса, читающих креды: web, cli, scheduler, reconciler.
+
+Разрешение имени живёт в одном месте — `credentials.merge` — и возвращает
+`Settings`, а не мешок строк. Поэтому `CapitalClient`, новостной клиент и
+сервис анализа не заметили подмены: они как принимали `Settings`, так и
+принимают.
+
+**Починены два теста, сломанные не по делу.**
+
+`test_credentials_masking` зависел от живого `.env`: хелпер задавал только
+переданные креды, остальные подтягивались из файла на машине, и «не задано
+нигде» превращалось в «лежит в `.env`». В чистом CI тест проходил, на машине
+разработчика падал. Теперь хелпер гасит все пять имён явно.
+
+`test_news_fetch_endpoint` — настоящая регрессия от этого тикета. Тест глушил
+`get_settings` внутри адаптера, а эндпоинт стал брать ключ через
+`resolved_settings(session)`. Подмена оказалась мимо пути, отсутствие ключа
+перестало давать 503. Шов перенесён туда, где ключ разрешается на самом деле.
+
+Тронуто файлов: 31 (10 new, 21 mod).
+
+| Файл | | Что |
+|---|---|---|
+| `src/shared/crypto.py` | new | Fernet поверх `CREDENTIALS_MASTER_KEY`; отсутствие ключа и чужой ключ дают разные внятные ошибки, не молчаливый мусор |
+| `src/settings/credentials.py` | new | `mask`, `merge`, `apply`, `store`, `statuses`; единственное место, где решается «БД иначе env» |
+| `src/settings/verification.py` | new | проверка ключа у провайдера: вердикт из фиксированного словаря, без значения и без тела чужой ошибки |
+| `src/analysis/adapters/verification.py` | new | то же для OpenAI и OpenRouter |
+| `alembic/versions/c3d4e5f6a7ba_api_credentials.py` | new | однострочная таблица, по колонке на секрет, обратима |
+| `tests/unit/test_crypto.py` | new | круг «зашифровал → расшифровал», чужой мастер-ключ, отсутствие ключа |
+| `tests/unit/test_credentials_masking.py` | new | маска не длиннее хвоста, короткое значение не показывается, разрешение имени во всех ветках |
+| `tests/integration/test_credentials_api.py` | new | 9 тестов: 403 при выключенном Basic Auth на чтение, запись и проверку; пустое поле не стирает; стирание отдельным полем; значение не течёт ни в ответ, ни в лог при записи и при проверке |
+| `frontend/src/components/settings/CredentialsBlock.tsx` | new | поля `type=password` поверх маски, проверка и стирание у каждого ключа, предупреждение над парой брокера, отдельный текст при выключенном гейте |
+| `src/settings/api.py` | mod | `GET`/`PUT /credentials` и `POST /credentials/{name}/verify`, все три под `require_auth_enabled` |
+| `src/settings/models.py` | mod | модель `ApiCredentials`, одна строка с проверкой на синглтон |
+| `src/shared/config.py` | mod | `credentials_master_key: SecretStr \| None` |
+| `src/news/api.py`, `src/news/adapters/current_api.py` | mod | ключ Currents приходит разрешёнными `Settings`; добавлена дешёвая проверка ключа |
+| `src/shared/clients/capital_com/client.py`, `epics.py` | mod | брокерская пара берётся через разрешение |
+| `src/analysis/api.py`, `src/orchestrator/services.py` | mod | то же для ключей LLM |
+| `src/cli/commands/*.py` (3) | mod | CLI-команды получают разрешённые `Settings` |
+| `src/dashboard/router.py`, `src/health/router.py`, `src/prices/api.py` | mod | те же потребители |
+| `src/web/main.py` | mod | `check_readable` на старте: непустая таблица без мастер-ключа роняет приложение внятно |
+| `tests/integration/test_news_fetch_endpoint.py` | mod | шов перенесён на `resolved_settings` |
+| `docker-compose.yml` | mod | `CREDENTIALS_MASTER_KEY` во все четыре сервиса |
+| `ops/.env.example` | mod | закомментированный `CREDENTIALS_MASTER_KEY=` с командой генерации и предупреждением про потерю |
+| `.gitignore` | mod | исключение для модуля `credentials.py` |
+| `pyproject.toml`, `uv.lock` | mod | зависимость `cryptography` |
+
+Сам `.env` не тронут — правило 6 CLAUDE.md.
+
+`ruff check src tests` и `mypy --strict` чисты; на фронте `tsc --noEmit` и
+oxlint чисты. Новых тестов 38, все зелёные. Вся сюита: 582 passed, 48 failed —
+те же 48, что достались от `main`. Прогон с `--ignore=tests/unit/test_qwen_client.py`.
+
+**Не проверено руками.** Страница не открывалась в браузере: форма покрыта
+типами и тестами API, но живого прохода «ввёл ключ — увидел маску — нажал
+проверку» не было. Стоит сделать до мержа.
+
+**Скрипт `bashs/review-status.sh` из правила 9 CLAUDE.md в репозитории
+отсутствует.** Счётчик статусов ревью посчитать нечем; маркеры проставлены
+вручную.

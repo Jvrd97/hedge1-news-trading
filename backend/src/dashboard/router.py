@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-# [review:need-review] selfreview-01
-# summary: dashboard API; the hourly-chain schedule view now reads the
-# job_schedules row instead of the removed CRON_EXPR constant.
+# [review:need-review] apikeys-01
+# summary: the two routes that open a broker session take resolved Settings,
+# so a Capital.com key entered in the UI is the one they log in with.
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
@@ -86,6 +86,7 @@ from src.portfolio.api import (
 )
 from src.scheduler.schedules import InvalidScheduleError, next_run_at
 from src.settings import repo as settings_repo
+from src.settings.credentials import get_resolved_settings
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -483,7 +484,7 @@ async def get_chart_candles(
     from_ts: datetime = Query(..., alias="from"),
     to_ts: datetime = Query(..., alias="to"),
     resolution: str = Query(default="MINUTE_15"),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_resolved_settings),
 ) -> ChartCandlesDTO:
     """Proxy Capital.com `/prices/{epic}` for a chart window.
 
@@ -661,7 +662,7 @@ async def get_pnl_series(
 )
 async def sync_account(
     session: AsyncSession = Depends(get_session),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_resolved_settings),
 ) -> AccountDTO:
     """Manual broker sync — opens a Capital.com session, INSERTs one snapshot row.
 

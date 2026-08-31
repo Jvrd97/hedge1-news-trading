@@ -1,6 +1,6 @@
-# [review:need-review] run11-05-asset-mention-check
-# summary: read instrument labels and mention terms once per tick, pass them to
-# analysis, and skip RSI/SMA on degenerate close windows instead of reporting 50/0
+# [review:need-review] apikeys-01
+# summary: the tick resolves its provider credentials through
+# settings/credentials.py, so a key entered in the UI applies on the next run
 """run_hourly_chain — Postgres advisory lock + news ingestion + analysis fan-out.
 
 Advisory lock is session-level (pg_try_advisory_lock) — held on a dedicated
@@ -44,13 +44,14 @@ from src.prices.api import rsi_or_none as prices_rsi_or_none
 from src.prices.api import sma_or_none as prices_sma_or_none
 from src.risk.api import risk_service_cm
 from src.settings import repo as settings_repo
+from src.settings.credentials import resolved_settings
 from src.settings.defaults import consilium_defaults
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
     CapitalTransportError,
 )
-from src.shared.config import Settings, get_settings
+from src.shared.config import Settings, get_settings, reveal
 from src.shared.db.session import get_engine
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,9 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
     render a live bar.
     """
     _engine = engine or get_engine()
-    settings = get_settings()
+    # Resolved, not raw env: a key the operator entered in Settings must reach
+    # this tick without a restart. `settings/credentials.py` owns the choice.
+    settings = await resolved_settings()
 
     async with _engine.connect() as lock_conn:
         result = await lock_conn.execute(
@@ -203,8 +206,8 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     http,
                     filter_threshold=settings.filter_relevance_threshold,
                     daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
-                    openai_api_key=settings.openai_api_key,
-                    openrouter_api_key=settings.openrouter_api_key,
+                    openai_api_key=reveal(settings.openai_api_key),
+                    openrouter_api_key=reveal(settings.openrouter_api_key),
                     consilium_provider=settings.consilium_provider,
                     claude_cli_binary=settings.claude_cli_binary,
                     consilium=consilium,

@@ -1,5 +1,6 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: get_all_epics returns EpicRow with broker instrumentName/instrumentType
+# [review:need-review] apikeys-01
+# summary: the API key is a SecretStr on Settings now, so create() unwraps both
+# halves of the broker credential in one place before building the client
 """CapitalClient — async context manager wrapping Capital.com REST.
 
 Lifecycle:
@@ -56,7 +57,7 @@ from src.shared.clients.capital_com.schemas import (
     PriceBarRaw,
     PricesResponseRaw,
 )
-from src.shared.config import Settings
+from src.shared.config import Settings, reveal
 from src.shared.dto.quote import Quote
 
 logger = logging.getLogger(__name__)
@@ -125,11 +126,9 @@ class CapitalClient:
         http: httpx.AsyncClient | None = None,
     ) -> AsyncGenerator[Self]:
         """Build, login, verify preferences, yield. Closes owned http client on exit."""
-        if (
-            settings.capital_com_api_key is None
-            or settings.capital_com_identifier is None
-            or settings.capital_com_password is None
-        ):
+        api_key = reveal(settings.capital_com_api_key)
+        password = reveal(settings.capital_com_password)
+        if not api_key or settings.capital_com_identifier is None or not password:
             raise CapitalAuthError(
                 "Capital.com credentials not configured "
                 "(CAPITAL_COM_API_KEY / IDENTIFIER / PASSWORD)."
@@ -141,9 +140,9 @@ class CapitalClient:
 
         client = cls(
             http=http,
-            api_key=settings.capital_com_api_key,
+            api_key=api_key,
             identifier=settings.capital_com_identifier,
-            password=settings.capital_com_password.get_secret_value(),
+            password=password,
             allow_hedging_mode=settings.allow_hedging_mode,
             owns_http=owns_http,
         )

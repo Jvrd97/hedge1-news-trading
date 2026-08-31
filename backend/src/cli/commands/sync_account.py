@@ -1,3 +1,5 @@
+# [review:need-review] apikeys-01
+# summary: the account sync logs in with resolved broker credentials.
 """hedge1-cli sync-account — open Capital.com session, persist one account snapshot."""
 
 from __future__ import annotations
@@ -8,8 +10,8 @@ import typer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.portfolio.api import portfolio_service_cm
+from src.settings.credentials import resolved_settings
 from src.shared.clients.capital_com import CapitalClient
-from src.shared.config import get_settings
 from src.shared.db.session import get_engine
 from src.shared.logging import configure_logging
 
@@ -26,7 +28,7 @@ def sync_account() -> None:
 
 
 async def _run() -> None:
-    settings = get_settings()
+    settings = await resolved_settings()
     engine = get_engine()
     async with (
         CapitalClient.create(settings) as capital,

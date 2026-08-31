@@ -1,3 +1,5 @@
+# [review:need-review] apikeys-01
+# summary: the reconciler logs in with resolved broker credentials.
 """hedge1-cli reconcile-trades — sync broker-side trade closures into the DB.
 
 Stateless: opens a Capital.com session, diffs our CONFIRMED-and-not-closed
@@ -14,8 +16,8 @@ import typer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.execution.api import reconcile_open_trades
+from src.settings.credentials import resolved_settings
 from src.shared.clients.capital_com import CapitalClient
-from src.shared.config import get_settings
 from src.shared.db.session import get_engine
 from src.shared.logging import configure_logging
 
@@ -32,7 +34,7 @@ def reconcile_trades() -> None:
 
 
 async def _run() -> None:
-    settings = get_settings()
+    settings = await resolved_settings()
     engine = get_engine()
     async with (
         CapitalClient.create(settings) as capital,

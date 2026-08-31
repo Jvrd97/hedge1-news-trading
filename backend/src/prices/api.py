@@ -1,5 +1,6 @@
-# [review:need-review] run11-03-price-precision
-# summary: prices public API; re-exports the None-returning indicator variants.
+# [review:need-review] apikeys-01
+# summary: the backfill and quotes routes take resolved Settings, so they log
+# in with the broker key stored in the settings row when there is one.
 """Public API for the `prices` module (ADR-0003).
 
 Exposes a Protocol slice for cross-module use and the FastAPI route serving
@@ -29,6 +30,7 @@ from src.prices.indicators import (
 )
 from src.prices.schemas import Candle
 from src.prices.services import PricesServiceImpl
+from src.settings.credentials import get_resolved_settings
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -36,7 +38,7 @@ from src.shared.clients.capital_com import (
     IncompatibleAccountConfig,
 )
 from src.shared.clients.capital_com.repo import get_tradeable_epics
-from src.shared.config import Settings, get_settings
+from src.shared.config import Settings
 from src.shared.db.session import get_session
 
 
@@ -166,7 +168,7 @@ async def get_price_history(
 async def backfill_prices(
     resolution: str = Query(default="DAY"),
     session: AsyncSession = Depends(get_session),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_resolved_settings),
 ) -> BackfillResult:
     """Manual backfill — opens a Capital.com session, upserts history at the
     given resolution for every tracked epic. Idempotent via
@@ -199,7 +201,7 @@ async def backfill_prices(
 @router.get("/quotes", response_model=QuotesResponse)
 async def get_quotes(
     epic: list[str] = Query(default_factory=list),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_resolved_settings),
 ) -> QuotesResponse:
     """Live bid/ask snapshot for one or more epics — used by the trades page to
     compute current P&L. Errors are returned per-epic rather than failing the

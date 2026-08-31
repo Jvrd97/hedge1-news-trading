@@ -1,16 +1,18 @@
+# [review:need-review] apikeys-01
+# summary: the "no key configured" case now cuts at `resolved_settings`, the
+# seam the endpoint actually resolves its Currents key through.
 """Integration: POST /api/news/fetch uses Currents API boundary, not deleted GDELT settings."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 import src.dashboard.router as dashboard_router
-import src.news.adapters.current_api as current_api_module
+import src.news.api as news_api_module
 from httpx import ASGITransport, AsyncClient
 from src.news.models import News
-from src.shared.config import get_settings
+from src.shared.config import Settings, get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
 
@@ -71,11 +73,14 @@ async def test_fetch_news_endpoint_returns_503_without_current_api_key(
     database_url: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        current_api_module,
-        "get_settings",
-        lambda: SimpleNamespace(current_api_key=None),
-    )
+    # The endpoint resolves the key through `resolved_settings` (stored value
+    # else env), so that is the seam an "unset everywhere" test has to cut at —
+    # patching the adapter's own `get_settings` no longer sits on the path.
+    async def _no_currents_key(session: object) -> Settings:
+        del session
+        return get_settings().model_copy(update={"current_api_key": None})
+
+    monkeypatch.setattr(news_api_module, "resolved_settings", _no_currents_key)
 
     get_settings.cache_clear()
     get_engine.cache_clear()

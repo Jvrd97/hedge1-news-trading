@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-05
-# summary: GET/PUT the consilium seats, the report narrator model and the job
-# schedules behind /api/settings.
+# [review:need-review] apikeys-01
+# summary: added the credentials resource — masks out, values in, one verify
+# call per provider, the three of them behind require_auth_enabled.
 """FastAPI router for the runtime settings the UI edits.
 
 GET returns what the next run will use — the stored row, or the env defaults
@@ -9,6 +9,13 @@ once: a partial write would leave the panel showing a mix of old and new
 values. The report narrator is its own resource, changed for its own reasons.
 Schedules are addressed one job at a time, since they are independent of each
 other.
+
+The credentials resource is the exception to "GET returns what the next run
+will use": it returns a *mask* of that value. No route in this file, and no
+route anywhere, puts a full credential in a response body — which is also why
+all three credential routes carry `require_auth_enabled` (ADR-0030). The gate
+can be switched off, and a deployment with it off must not offer a form that
+writes broker credentials for a live trading account.
 """
 
 from __future__ import annotations
@@ -21,7 +28,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.scheduler.schedules import InvalidScheduleError, JobSchedule, next_run_at
-from src.settings import repo
+from src.settings import credentials, repo
+from src.settings.credentials import (
+    CredentialName,
+    CredentialStatus,
+    get_resolved_settings,
+)
 from src.settings.defaults import consilium_defaults, report_defaults
 from src.settings.models import (
     CRON_EXPR_MAX_LENGTH,
@@ -29,7 +41,14 @@ from src.settings.models import (
     TIMEZONE_MAX_LENGTH,
 )
 from src.settings.repo import EFFORT_LEVELS, ConsiliumConfig, ReportConfig, SeatConfig
-from src.shared.config import get_settings
+from src.settings.verification import VerificationResult, verify
+from src.shared.auth import require_auth_enabled
+from src.shared.config import Settings, get_settings
+from src.shared.crypto import (
+    DecryptionError,
+    MasterKeyInvalidError,
+    MasterKeyMissingError,
+)
 from src.shared.db.session import get_session
 
 EffortLevel = Literal["low", "medium", "high", "xhigh", "max"]
@@ -94,7 +113,7 @@ async def write_consilium_settings(
         stored = await repo.save(session, payload.to_config())
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     return ConsiliumSettingsDTO.from_config(stored)
 
@@ -131,7 +150,7 @@ async def write_report_settings(
         stored = await repo.save_report(session, payload.to_config())
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     return ReportSettingsDTO.from_config(stored)
 
@@ -209,10 +228,160 @@ async def write_schedule(
         )
     except InvalidScheduleError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown job: {job_name!r}"
         )
     return ScheduleDTO.from_schedule(updated, datetime.now(UTC))
+
+
+# ── credentials ─────────────────────────────────────────────────────────────
+#
+# Every route below carries `require_auth_enabled` on top of the app-level gate
+# (ADR-0030). The gate is allowed to be off — tailnet-only deployments and
+# `make dev` run that way — but a form that writes the credentials of a live
+# broker account is not something to serve to an unauthenticated caller.
+
+# The three failures that mean "the encryption key is wrong or absent". They
+# are configuration, not a bad request, so they answer 503 with the actionable
+# message the crypto module writes. None of those messages contains a value.
+_MASTER_KEY_FAILURES = (MasterKeyMissingError, MasterKeyInvalidError, DecryptionError)
+
+
+class CredentialDTO(BaseModel):
+    """One credential as the operator is allowed to see it.
+
+    `mask` is a tail, never a value; `source` says which of the two homes the
+    resolved value came from, so "I saved it and nothing changed" is a
+    question the panel can answer on its own.
+    """
+
+    name: CredentialName
+    is_set: bool
+    mask: str
+    source: Literal["database", "env", "unset"]
+
+    @classmethod
+    def from_status(cls, status_: CredentialStatus) -> CredentialDTO:
+        return cls(
+            name=status_.name,
+            is_set=status_.is_set,
+            mask=status_.mask,
+            source=status_.source.value,
+        )
+
+
+class CredentialsDTO(BaseModel):
+    """The whole credentials panel."""
+
+    master_key_configured: bool
+    credentials: list[CredentialDTO]
+
+
+class CredentialsWriteDTO(BaseModel):
+    """What the form posts.
+
+    `values` carries only the fields the operator retyped — a blank one is
+    ignored rather than treated as an erasure, because the form submits all
+    five every time and the broker pair must survive an unrelated edit.
+    `clear` is the explicit erasure, a separate control in the UI.
+    """
+
+    values: dict[CredentialName, str] = Field(default_factory=dict)
+    clear: list[CredentialName] = Field(default_factory=list)
+
+
+class VerificationDTO(BaseModel):
+    """The answer to "does this key work?" — a verdict and a fixed phrase."""
+
+    name: CredentialName
+    verdict: Literal["valid", "invalid", "unknown"]
+    detail: str
+
+    @classmethod
+    def from_result(cls, result: VerificationResult) -> VerificationDTO:
+        return cls(
+            name=result.name,
+            verdict=result.verdict.value,
+            detail=result.detail,
+        )
+
+
+async def _credentials_view(session: AsyncSession, settings: Settings) -> CredentialsDTO:
+    statuses = await credentials.statuses(session, settings=settings)
+    return CredentialsDTO(
+        master_key_configured=credentials.master_key_configured(settings),
+        credentials=[CredentialDTO.from_status(s) for s in statuses],
+    )
+
+
+@router.get(
+    "/credentials",
+    response_model=CredentialsDTO,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def read_credentials(
+    session: AsyncSession = Depends(get_session),
+) -> CredentialsDTO:
+    """Masks and provenance for all five credentials. No values, ever."""
+    try:
+        return await _credentials_view(session, get_settings())
+    except _MASTER_KEY_FAILURES as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+
+@router.put(
+    "/credentials",
+    response_model=CredentialsDTO,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def write_credentials(
+    payload: CredentialsWriteDTO,
+    session: AsyncSession = Depends(get_session),
+) -> CredentialsDTO:
+    """Store what was retyped, erase what was explicitly cleared.
+
+    Answers with the same view GET returns, so the panel refreshes its masks
+    from the write instead of guessing what it just saved.
+    """
+    settings = get_settings()
+    try:
+        await credentials.store(
+            session, settings=settings, values=payload.values, clear=payload.clear
+        )
+        return await _credentials_view(session, settings)
+    except _MASTER_KEY_FAILURES as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
+@router.post(
+    "/credentials/{name}/verify",
+    response_model=VerificationDTO,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def verify_credential(
+    name: CredentialName,
+    settings: Settings = Depends(get_resolved_settings),
+) -> VerificationDTO:
+    """Ask the provider whether it accepts the value this deployment resolves to.
+
+    The credential travels to the provider and nowhere else: the response
+    carries a verdict and a phrase from a fixed vocabulary, never a value and
+    never an upstream error body.
+    """
+    try:
+        return VerificationDTO.from_result(await verify(name, settings))
+    except _MASTER_KEY_FAILURES as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc

@@ -1,6 +1,6 @@
-// [review:need-review] selfreview-05
-// summary: Settings tab — consilium seats, the report narrator model, and the
-// job-schedule editor showing the computed next run.
+// [review:need-review] apikeys-01
+// summary: Settings tab — provider API keys, consilium seats, the report
+// narrator model, and the job-schedule editor showing the computed next run.
 import { useEffect, useState } from "react";
 
 import {
@@ -20,6 +20,7 @@ import {
   type JobSchedule,
   type ScheduleUpdate,
 } from "@/api/schedules";
+import { CredentialsBlock } from "@/components/settings/CredentialsBlock";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -506,6 +507,7 @@ function SchedulesCard() {
 export function SettingsPage() {
   return (
     <div className="space-y-4">
+      <CredentialsBlock />
       <ConsiliumCard />
       <ReportNarratorCard />
       <SchedulesCard />

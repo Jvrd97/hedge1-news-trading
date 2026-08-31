@@ -1,5 +1,6 @@
-# [review:need-review] run11-06-news-dedup
-# summary: key ingested articles on the normalized URL so tagged copies collapse
+# [review:need-review] apikeys-01
+# summary: the Currents key arrives as resolved Settings instead of straight
+# from env, and a cheap key check backs the settings page's verify button
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +19,7 @@ from src.news.models import News
 from src.news.parser import NewsParser
 from src.news.url_key import hash_url
 from src.shared.clients.capital_com.repo import get_tradeable_epics
-from src.shared.config import get_settings
+from src.shared.config import Settings, get_settings, reveal
 from src.shared.db.session import get_sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,11 @@ _SEARCH_URL = "https://api.currentsapi.services/v1/search"
 _FREE_TIER_MAX_PAGE_SIZE = 20
 _RATE_LIMIT_RETRIES = 0
 _RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
+
+# Key check (settings page). Short timeout — the operator is waiting on it.
+_VERIFY_TIMEOUT_S = 10.0
+# Statuses that mean "read the key and refused it", as opposed to an outage.
+_KEY_REJECTION_STATUSES = frozenset({401, 403})
 
 
 def _publisher_of(item: dict[str, Any]) -> str:
@@ -66,9 +72,17 @@ class CurrentApiClient:
     request.
     """
 
-    def __init__(self, limit: int = _FREE_TIER_MAX_PAGE_SIZE) -> None:
-        self.settings = get_settings()
-        api_key = self.settings.current_api_key
+    def __init__(
+        self,
+        limit: int = _FREE_TIER_MAX_PAGE_SIZE,
+        settings: Settings | None = None,
+    ) -> None:
+        # `settings` is how the resolved credential arrives: `news/api.py` passes
+        # the Settings that already carries the stored key. Falling back to the
+        # env-only `get_settings()` keeps the standalone `python -m` entry point
+        # working without a database.
+        self.settings = settings if settings is not None else get_settings()
+        api_key = reveal(self.settings.current_api_key)
         if not api_key:
             raise CurrentApiNotConfiguredError("Currents API key is not configured.")
         self.headers: dict[str, str] = {"Authorization": api_key}
@@ -334,6 +348,26 @@ class CurrentApiClient:
     @staticmethod
     def parse_published_datetime(value: str) -> datetime:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+async def verify_api_key(api_key: str) -> bool:
+    """Does Currents accept this key? One smallest-possible search, no storage.
+
+    Currents answers an unusable key with HTTP 401 or with a 200 whose body
+    carries `status: error`, so both have to be read. Nothing about the key
+    reaches the return value or the logs.
+    """
+    async with httpx.AsyncClient(timeout=_VERIFY_TIMEOUT_S) as http:
+        response = await http.get(
+            _SEARCH_URL,
+            params={"keywords": "test", "language": "en", "page_size": 1},
+            headers={"Authorization": api_key},
+        )
+    if response.status_code in _KEY_REJECTION_STATUSES:
+        return False
+    response.raise_for_status()
+    payload = response.json()
+    return payload.get("status") in (None, "ok")
 
 
 async def main() -> None:

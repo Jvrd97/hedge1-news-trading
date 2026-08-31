@@ -29,6 +29,10 @@ frontend/dist/
 ops/.env
 secrets/
 credentials.*
+# `credentials.*` guards secret files like credentials.json. It also swallowed
+# the source module the settings page resolves API keys through, which then
+# never reached the repository — the branch built here and nowhere else.
+!backend/src/settings/credentials.py
 issues/
 .claude/
 knowledge/
