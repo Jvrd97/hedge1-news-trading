@@ -186,6 +186,9 @@ class ClaudeCLIClient:
             tokens_out=_safe_int(usage.get("output_tokens")),
             cost_usd=Decimal("0"),
             raw_response=envelope,
+            # The logical prompt: a resumed session only receives the delta on
+            # the wire, so the messages are what reconstructs the turn.
+            prompt_text=messages,
         )
 
     async def final_vote(

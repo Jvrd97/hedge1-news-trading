@@ -309,6 +309,7 @@ class OpenRouterClient:
             tokens_out=completion_tokens,
             cost_usd=cost_usd,
             raw_response=data,
+            prompt_text=messages,
         )
 
     async def check_consensus(

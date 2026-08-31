@@ -16,6 +16,7 @@ source while deferring "who forms prices" to a later slice.
 from __future__ import annotations
 
 import logging
+import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
@@ -203,6 +204,7 @@ class Moderator:
                     tokens_out=reply.tokens_out,
                     cost_usd=reply.cost_usd,
                     raw_response=reply.raw_response,
+                    prompt_text=reply.prompt_text,
                 )
                 turns.append(turn)
                 _safe_notify(on_turn, turn)
@@ -253,6 +255,7 @@ class Moderator:
         context = _render_context(
             asset, news_items, quote, rsi, sma, bars, asset_label=asset_label
         )
+        started = time.perf_counter()
 
         turns = await self._discuss(
             participants=participants,
@@ -320,6 +323,11 @@ class Moderator:
             verdicts=verdicts,
             decision_reason=decision.reason,
             cost_usd=total_cost,
+            # The whole deliberation, not one call: a six-minute consilium was
+            # being recorded as 0 ms, which made "where did the time go"
+            # unanswerable from the database (run11-18).
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            prompt_text=_vote_messages(self._coordinator_role, context, turns),
         )
         return ConsiliumResult(
             synthesis=synthesis,
@@ -348,6 +356,8 @@ class Moderator:
         verdicts: list[Verdict],
         decision_reason: str,
         cost_usd: Decimal,
+        latency_ms: int,
+        prompt_text: list[dict[str, str]],
     ) -> Synthesis:
         direction = decision_direction or "NONE"
         # Prices only matter on a directional decision; pull them from the
@@ -399,8 +409,9 @@ class Moderator:
                     for v in verdicts
                 ],
             },
-            latency_ms=0,
+            latency_ms=latency_ms,
             cost_usd=cost_usd,
+            prompt_text=list(prompt_text),
         )
 
 

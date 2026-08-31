@@ -34,6 +34,11 @@ class Turn:
     tokens_out: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
+    # The `[{role, content}, ...]` array submitted for this turn. On the CLI
+    # transport this is the LOGICAL prompt, not the bytes piped to stdin — a
+    # resumed session receives only the delta, so the wire content alone would
+    # not reconstruct what the model saw.
+    prompt_text: list[dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +55,8 @@ class ChatReply:
     tokens_out: int | None
     cost_usd: Decimal
     raw_response: dict[str, Any] | None
+    # What was actually submitted; see Turn.prompt_text.
+    prompt_text: list[dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)

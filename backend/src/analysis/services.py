@@ -706,6 +706,7 @@ class AnalysisServiceImpl:
                         raw_response=turn.raw_response,
                         run_id=tick_id,
                         synthesis_id=synthesis_id,
+                        prompt_text=turn.prompt_text,
                     )
                 for verdict in consilium.verdicts:
                     await repo.write_consilium_verdict(
