@@ -1,14 +1,17 @@
-// [review:need-review] selfreview-01
-// summary: Settings tab — consilium seats plus the job-schedule editor
-// (cron expression, time zone, enabled) showing the computed next run.
+// [review:need-review] selfreview-05
+// summary: Settings tab — consilium seats, the report narrator model, and the
+// job-schedule editor showing the computed next run.
 import { useEffect, useState } from "react";
 
 import {
   EFFORT_LEVELS,
   useConsiliumSettingsQuery,
+  useReportSettingsQuery,
   useSaveConsiliumSettings,
+  useSaveReportSettings,
   type ConsiliumSettings,
   type EffortLevel,
+  type ReportSettings,
   type SeatSettings,
 } from "@/api/settings";
 import {
@@ -207,6 +210,99 @@ function ConsiliumCard() {
   );
 }
 
+/** Models worth one click for the narrator; any OpenAI model id can be typed. */
+const NARRATOR_MODEL_SUGGESTIONS = ["gpt-5.5", "gpt-4o-mini"] as const;
+
+/**
+ * The model that turns a report's metrics into prose. It reads only the
+ * computed numbers — never a transcript, never a stored prompt — so a cheaper
+ * model costs accuracy of wording, not of the statistics underneath. Saved
+ * values apply to the next report, scheduled or collected by hand.
+ */
+function ReportNarratorCard() {
+  const { data, isLoading, isError, error } = useReportSettingsQuery();
+  const save = useSaveReportSettings();
+  const [draft, setDraft] = useState<ReportSettings | null>(null);
+
+  // Server state seeds the form once and after every successful save.
+  useEffect(() => {
+    if (data) setDraft(data);
+  }, [data]);
+
+  if (isLoading || !draft) {
+    return (
+      <Card>
+        <CardContent className="pt-6">
+          <p className="text-sm text-muted-foreground">
+            {isError
+              ? `Failed to load: ${error instanceof Error ? error.message : "unknown error"}`
+              : "Loading…"}
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const dirty = draft.narrator_model !== data?.narrator_model;
+  const valid = draft.narrator_model.trim().length > 0;
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">Report narrative</CardTitle>
+        <CardDescription className="text-xs">
+          Which model reads a report's metrics back as prose. It sees the
+          numbers only — no transcripts, no stored prompts.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="space-y-1">
+          <Label htmlFor="narrator-model" className="text-xs">
+            Model
+          </Label>
+          <Input
+            id="narrator-model"
+            list="narrator-model-options"
+            value={draft.narrator_model}
+            className="font-mono text-xs"
+            onChange={e => setDraft({ narrator_model: e.target.value })}
+          />
+          <datalist id="narrator-model-options">
+            {NARRATOR_MODEL_SUGGESTIONS.map(m => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </div>
+        <div className="flex items-center gap-3">
+          <Button
+            type="button"
+            disabled={!dirty || !valid || save.isPending}
+            onClick={() => save.mutate(draft)}
+          >
+            {save.isPending ? "Saving…" : "Save"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={!dirty || save.isPending}
+            onClick={() => data && setDraft(data)}
+          >
+            Reset
+          </Button>
+          {save.isError ? (
+            <span className="text-destructive text-xs">
+              {save.error instanceof Error ? save.error.message : "Save failed"}
+            </span>
+          ) : null}
+          {save.isSuccess && !dirty ? (
+            <span className="text-xs text-muted-foreground">Saved</span>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Jobs the backend can actually run; the rest are seeded ahead of their code. */
 const JOB_LABELS: Readonly<Record<string, { label: string; hint: string }>> = {
   hourly_chain: {
@@ -215,7 +311,7 @@ const JOB_LABELS: Readonly<Record<string, { label: string; hint: string }>> = {
   },
   daily_report: {
     label: "Daily report",
-    hint: "Evening summary of the day's trades. Handler lands in a later slice.",
+    hint: "Evening pass over the last 24 hours: metrics, then the narrative over them.",
   },
   weekly_report: {
     label: "Weekly report",
@@ -411,6 +507,7 @@ export function SettingsPage() {
   return (
     <div className="space-y-4">
       <ConsiliumCard />
+      <ReportNarratorCard />
       <SchedulesCard />
     </div>
   );

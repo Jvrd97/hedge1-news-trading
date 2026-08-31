@@ -629,3 +629,69 @@ Postgres, autouse на сессию) роняет любой прогон. Юн�
 `tests/unit/test_qwen_client.py` не собирается — импортирует удалённый
 `src.analysis.adapters.qwen`, поломка досталась от прошлых коммитов и роняет
 сбор всей сюиты; прогоны делались с `--ignore` на этот файл.
+
+---
+
+## 2026-08-31 — selfreview-05
+
+Отчёт научился говорить словами: после метрик его читает модель и пишет разбор
+в `system_reports.narrative`, цена вызова идёт в `cost_usd`.
+
+Главное ограничение слайса — объём промпта. За сутки конвейер оставляет ~1200
+строк в `llm_calls` с полными `prompt_text`, ~300 реплик консилиума и ~800
+новостей с телами. Ничего из этого в промпт не идёт: `narrate` принимает
+`Mapping` с метриками и больше ничего, границу держит сигнатура. Внутри
+`narrator.py` режет по собственным константам — `MAX_TABLE_ROWS = 20`,
+`MAX_TEXT_CHARS = 200`, `MAX_PROMPT_CHARS = 20000`. Константы свои, а не
+заимствованные у групп метрик: группа, которая завтра отрастит длинный список,
+не должна уметь раздуть промпт. На это есть тест: стократный период даёт промпт
+не длиннее чем в полтора раза, тогда как сам блок метрик растёт больше чем в
+пятьдесят.
+
+Рендерер идёт по структуре, а не по именам групп — скаляры в строки
+`ключ: значение`, списки записей в таблицы, вложенные словари в подразделы.
+Десятая группа метрик отрисуется без правки нарратора.
+
+Отказ провайдера не стоит отчёта. Метрики коммитятся до вызова, текст
+дописывается вторым UPDATE. Отказ, таймаут, ненастроенный ключ, нарушение
+контракта исключением — всё оставляет строку с числами и `narrative IS NULL`,
+что в списке читается как `has_narrative: false`, а в карточке — явной строкой
+«разбор не собран», а не спрятанным разделом.
+
+Вызов идёт через новый `analysis.api.complete_text` — ADR-0013 держит клиентов
+провайдеров внутри `analysis/`, и `reports` не заводит своего HTTP-клиента.
+`OpenAIClient.chat` теперь делегирует туда же, а тариф считается по таблице
+`_TARIFFS` вместо одной зашитой ставки gpt-5.5: модель разбора настраиваемая, и
+цена должна следовать за ней. Неизвестная модель тарифицируется по самой дорогой
+известной ставке — занизить цену значит незаметно пройти мимо потолка ADR-0015.
+В `llm_calls` вызов не пишется: это леджер конвейера, и расход отчёта стал бы
+расходом конвейера в метриках следующего отчёта.
+
+Тронуто файлов: 24 (6 new, 18 mod).
+
+| Файл | | Что |
+|---|---|---|
+| `src/reports/narrator.py` | new | промпт из метрик, ограничения объёма, `LLMNarrator` — fail-closed по контракту |
+| `alembic/versions/b2c3d4e5f6a8_report_settings.py` | new | однострочная таблица `report_settings`; `downgrade` дропает её |
+| `tests/unit/test_reports_narrator.py` | new | 11 тестов: числа в промпте, запрет выдуманной статистики, обрезка текста и таблиц, рост промпта, отказ и пустой ответ |
+| `tests/integration/test_reports_narrative.py` | new | текст и цена в строке; отказ и исключение оставляют метрики и отчёт в списке; нарратору показаны только метрики |
+| `tests/integration/test_settings_reports.py` | new | засев из env, сохранение поверх, пустое имя модели отклонено |
+| `frontend/src/components/reports/NarrativeBlock.tsx` | new | разбор над таблицами; несобранный текст назван, а не спрятан |
+| `src/reports/services.py` | mod | шаг разбора после метрик, `configured_narrator` из строки настроек, широкий catch с логом |
+| `src/reports/repo.py` | mod | `attach_narrative` — вторая запись, поверх уже сохранённых метрик |
+| `src/reports/models.py`, `src/reports/__init__.py` | mod | комментарии про «позднейший слайс» заменены на то, что есть |
+| `src/settings/models.py` | mod | `ReportSettings` рядом с `ConsiliumSettings`; ширина имени модели вынесена в `MODEL_NAME_MAX_LENGTH` |
+| `src/settings/repo.py`, `defaults.py`, `api.py` | mod | `ReportConfig`, `load_report` / `save_report`, `GET`/`PUT /api/settings/reports` |
+| `src/analysis/api.py` | mod | `complete_text` — единственная дверь к LLM для не-торговых вызовов |
+| `src/analysis/adapters/openai.py` | mod | `complete_text` с моделью аргументом, `chat` делегирует, тариф по таблице |
+| `src/shared/config.py`, `docker-compose.yml` | mod | `REPORT_NARRATOR_MODEL` со значением по умолчанию `gpt-5.5` |
+| `frontend/src/api/settings.ts`, `pages/SettingsPage.tsx` | mod | карточка «Report narrative» с полем модели |
+| `frontend/src/components/reports/ReportDetail.tsx` | mod | разбор поднят над таблицами метрик, рендерится Markdown |
+| `tests/integration/test_reports_api.py`, `test_reports_services.py` | mod | нарратор заглушён на шве: ни один тест эндпоинтов не ходит к провайдеру |
+| `tests/integration/test_system_reports_migration.py` | mod | тот же обход вниз-вверх теперь проверяет и `report_settings` |
+
+`ruff check src tests`, `mypy --strict src`, `tsc --noEmit` и `oxlint` чисты.
+Новых тестов 20, все зелёные. Вся сюита: 520 passed, 48 failed — те же самые 48,
+что достались от `main` (`AnalysisServiceImpl.__init__()` с неизвестным
+аргументом плюс `test_consilium_live_stream_integration.py`). Прогон с
+`--ignore=tests/unit/test_qwen_client.py`, как и в прошлых слайсах.

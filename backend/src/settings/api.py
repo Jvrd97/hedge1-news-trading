@@ -1,13 +1,14 @@
-# [review:need-review] selfreview-01
-# summary: GET/PUT the consilium seats behind /api/settings/consilium plus the
-# job schedules behind /api/settings/schedules.
+# [review:need-review] selfreview-05
+# summary: GET/PUT the consilium seats, the report narrator model and the job
+# schedules behind /api/settings.
 """FastAPI router for the runtime settings the UI edits.
 
-GET returns what the next tick will use — the stored row, or the env defaults
+GET returns what the next run will use — the stored row, or the env defaults
 when nothing has been saved yet. PUT replaces all three consilium seats at
 once: a partial write would leave the panel showing a mix of old and new
-values. Schedules are addressed one job at a time, since they are independent
-of each other.
+values. The report narrator is its own resource, changed for its own reasons.
+Schedules are addressed one job at a time, since they are independent of each
+other.
 """
 
 from __future__ import annotations
@@ -21,9 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.scheduler.schedules import InvalidScheduleError, JobSchedule, next_run_at
 from src.settings import repo
-from src.settings.defaults import consilium_defaults
-from src.settings.models import CRON_EXPR_MAX_LENGTH, TIMEZONE_MAX_LENGTH
-from src.settings.repo import EFFORT_LEVELS, ConsiliumConfig, SeatConfig
+from src.settings.defaults import consilium_defaults, report_defaults
+from src.settings.models import (
+    CRON_EXPR_MAX_LENGTH,
+    MODEL_NAME_MAX_LENGTH,
+    TIMEZONE_MAX_LENGTH,
+)
+from src.settings.repo import EFFORT_LEVELS, ConsiliumConfig, ReportConfig, SeatConfig
 from src.shared.config import get_settings
 from src.shared.db.session import get_session
 
@@ -31,7 +36,7 @@ EffortLevel = Literal["low", "medium", "high", "xhigh", "max"]
 
 
 class SeatDTO(BaseModel):
-    model: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
     # None = omit --effort and let the CLI apply its own default.
     effort: EffortLevel | None = None
 
@@ -92,6 +97,43 @@ async def write_consilium_settings(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     return ConsiliumSettingsDTO.from_config(stored)
+
+
+class ReportSettingsDTO(BaseModel):
+    """Which model writes the narrative over a report's metrics."""
+
+    narrator_model: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
+
+    @classmethod
+    def from_config(cls, config: ReportConfig) -> ReportSettingsDTO:
+        return cls(narrator_model=config.narrator_model)
+
+    def to_config(self) -> ReportConfig:
+        return ReportConfig(narrator_model=self.narrator_model)
+
+
+@router.get("/reports", response_model=ReportSettingsDTO)
+async def read_report_settings(
+    session: AsyncSession = Depends(get_session),
+) -> ReportSettingsDTO:
+    """Model the next report's narrative will be written by."""
+    config = await repo.load_report(session, defaults=report_defaults(get_settings()))
+    return ReportSettingsDTO.from_config(config)
+
+
+@router.put("/reports", response_model=ReportSettingsDTO)
+async def write_report_settings(
+    payload: ReportSettingsDTO,
+    session: AsyncSession = Depends(get_session),
+) -> ReportSettingsDTO:
+    """Replace the narrator model; takes effect from the next report."""
+    try:
+        stored = await repo.save_report(session, payload.to_config())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    return ReportSettingsDTO.from_config(stored)
 
 
 class ScheduleDTO(BaseModel):

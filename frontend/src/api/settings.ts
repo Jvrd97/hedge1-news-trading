@@ -1,3 +1,6 @@
+// [review:need-review] selfreview-05
+// summary: typed client for /api/settings — consilium seats plus the model
+// that writes the narrative over a report's metrics.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
@@ -37,6 +40,34 @@ export function useSaveConsiliumSettings() {
       }),
     onSuccess: saved => {
       queryClient.setQueryData(["settings", "consilium"], saved);
+    },
+  });
+}
+
+/** Which model writes the narrative over a report's metrics. */
+export interface ReportSettings {
+  narrator_model: string;
+}
+
+export function useReportSettingsQuery() {
+  return useQuery<ReportSettings>({
+    queryKey: ["settings", "reports"],
+    queryFn: () => apiFetch<ReportSettings>("/api/settings/reports"),
+    staleTime: 10_000,
+  });
+}
+
+export function useSaveReportSettings() {
+  const queryClient = useQueryClient();
+  return useMutation<ReportSettings, Error, ReportSettings>({
+    mutationFn: payload =>
+      apiFetch<ReportSettings>("/api/settings/reports", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: saved => {
+      queryClient.setQueryData(["settings", "reports"], saved);
     },
   });
 }

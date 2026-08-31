@@ -1,6 +1,6 @@
-// [review:need-review] selfreview-04
-// summary: one report opened — the header, then one section per metric group,
-// each of which knows how to say "collected before I existed".
+// [review:need-review] selfreview-05
+// summary: one report opened — the header, the narrative, then one section per
+// metric group, each of which knows how to say "collected before I existed".
 import { useReportQuery } from "@/api/reports";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -16,6 +16,7 @@ import { DivergenceTable } from "./DivergenceTable";
 import { DuplicatesTable } from "./DuplicatesTable";
 import { formatMoment } from "./format";
 import { FunnelTable } from "./FunnelTable";
+import { NarrativeBlock } from "./NarrativeBlock";
 import { NotCollected } from "./NotCollected";
 import { RefusalsTable } from "./RefusalsTable";
 import { ReliabilityTables } from "./ReliabilityTables";
@@ -24,9 +25,13 @@ import { SpeedTables } from "./SpeedTables";
 import { TradingTables } from "./TradingTables";
 
 /**
- * One report, group by group.
+ * One report: the narrative, then the numbers it was written from.
  *
- * The order is the order the pipeline runs in — what came in, what was
+ * The narrative leads because it is what a reader starts with, and every
+ * figure in it comes from the tables below — the model is given the metrics
+ * and told to state no number that is not among them.
+ *
+ * Below it the order is the order the pipeline runs in — what came in, what was
  * decided, where the stages disagreed, what was duplicated, what it cost and
  * how long it took — and then the three groups that judge the result rather
  * than describe the work: what broke, what the trades were worth, and how the
@@ -74,6 +79,10 @@ export function ReportDetail({ reportId }: { reportId: number }) {
             answer, not a failure.
           </p>
         )}
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Narrative</h3>
+          <NarrativeBlock narrative={data.narrative} />
+        </section>
         <section className="space-y-2">
           <h3 className="text-sm font-medium">Loss funnel</h3>
           <FunnelTable funnel={metrics.funnel} />
@@ -141,12 +150,6 @@ export function ReportDetail({ reportId }: { reportId: number }) {
             <SeatsTables seats={metrics.seats} />
           )}
         </section>
-        {data.narrative === null ? null : (
-          <section className="space-y-2">
-            <h3 className="text-sm font-medium">Narrative</h3>
-            <p className="text-sm whitespace-pre-wrap">{data.narrative}</p>
-          </section>
-        )}
       </CardContent>
     </Card>
   );

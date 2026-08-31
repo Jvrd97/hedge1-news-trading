@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-02
-# summary: integration — the reports endpoints: list, detail, 404, and manual
-# collection over an arbitrary window including an empty one.
+# [review:need-review] selfreview-05
+# summary: integration — the reports endpoints: list, detail, 404, manual
+# collection over an arbitrary window, and the narrative on a collected report.
 """Integration: the `/api/reports` endpoints.
 
 Boundary: testcontainers Postgres behind an ASGITransport FastAPI client —
@@ -12,15 +12,25 @@ What these lock down:
   * the detail endpoint reads back what collection wrote
   * an unknown id is 404, a backwards period is 422
   * collecting over a quiet window succeeds and says there was no data
+  * a collected report carries its narrative and what the narration cost
+
+The narrator is stubbed for the whole file: no endpoint test may reach a
+provider, and the seam is `services.configured_narrator`, the one place that
+turns the stored model name into a client.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from src.reports.narrator import Narrative, Narrator
 from src.shared.config import get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
@@ -37,6 +47,25 @@ pytestmark = pytest.mark.usefixtures("clean_reports_db")
 PERIOD_START = datetime(2026, 8, 20, tzinfo=UTC)
 PERIOD_END = datetime(2026, 8, 21, tzinfo=UTC)
 INSIDE = PERIOD_START + timedelta(hours=4)
+
+NARRATIVE_TEXT = "Одна новость, один синтез, ни одного сигнала."
+NARRATIVE_COST = Decimal("0.018000")
+
+
+class _FixedNarrative:
+    """Stands in for the LLM pass so the endpoint suite stays offline."""
+
+    async def narrate(self, metrics: Mapping[str, Any]) -> Narrative | None:
+        return Narrative(text=NARRATIVE_TEXT, model="stub", cost_usd=NARRATIVE_COST)
+
+
+@pytest.fixture(autouse=True)
+def _stub_narrator() -> Iterator[None]:
+    async def _configured(session: AsyncSession) -> Narrator:
+        return _FixedNarrative()
+
+    with patch("src.reports.services.configured_narrator", _configured):
+        yield
 
 
 def _client() -> AsyncClient:
@@ -90,7 +119,8 @@ async def test_manual_collection_returns_the_stored_report(
     assert response.status_code == 201
     body = response.json()
     assert body["report_type"] == "daily"
-    assert body["narrative"] is None
+    assert body["narrative"] == NARRATIVE_TEXT
+    assert Decimal(body["cost_usd"]) == NARRATIVE_COST
     assert body["metrics"]["has_data"] is True
     funnel = {stage["stage"]: stage["count"] for stage in body["metrics"]["funnel"]}
     assert funnel["news"] == 1
@@ -153,3 +183,16 @@ async def test_collecting_a_quiet_window_succeeds(reports_engine: AsyncEngine) -
     assert body["report_type"] == "weekly"
     assert body["metrics"]["has_data"] is False
     assert all(stage["count"] == 0 for stage in body["metrics"]["funnel"])
+
+
+async def test_a_collected_report_is_listed_as_having_a_narrative(
+    reports_engine: AsyncEngine,
+) -> None:
+    """`has_narrative` is what the list uses to say the text was assembled."""
+    await _seed_one_tick(reports_engine)
+
+    async with _client() as client:
+        await client.post("/api/reports/collect", json=_collect_body())
+        listed = await client.get("/api/reports")
+
+    assert [row["has_narrative"] for row in listed.json()] == [True]

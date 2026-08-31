@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-02
-# summary: persistence for system_reports — insert one report, list newest
-# first, fetch one by id; the ORM row never leaves this module.
+# [review:need-review] selfreview-05
+# summary: persistence for system_reports — insert one report, attach the
+# narrative and its price, list newest first, fetch one by id.
 """Persistence for stored reports.
 
 Every function returns `StoredReport`, a plain frozen record. The ORM row
@@ -58,6 +58,29 @@ async def insert_report(
         cost_usd=cost_usd,
     )
     session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return _to_stored(row)
+
+
+async def attach_narrative(
+    session: AsyncSession,
+    report_id: int,
+    *,
+    narrative: str,
+    cost_usd: Decimal,
+) -> StoredReport:
+    """Write the narrative and what it cost onto an already stored report.
+
+    A second write rather than a wider INSERT: the metrics are the expensive
+    part and are committed before the LLM is called, so a provider that never
+    answers leaves a report with numbers instead of no report at all.
+    """
+    row = await session.get(SystemReport, report_id)
+    if row is None:
+        raise LookupError(f"unknown report: {report_id}")
+    row.narrative = narrative
+    row.cost_usd = cost_usd
     await session.commit()
     await session.refresh(row)
     return _to_stored(row)

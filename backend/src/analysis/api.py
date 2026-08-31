@@ -1,6 +1,6 @@
-# [review:need-review] run11-05-asset-mention-check
-# summary: expose get_instrument_labels/get_instrument_terms and label the
-# keyword-suggestion call
+# [review:need-review] selfreview-05
+# summary: expose complete_text — one free-form completion on a named model,
+# the single door through which non-trading callers reach an LLM
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -24,7 +24,7 @@ from src.analysis.adapters.openai import (
     _SYNTHESIZER_MODEL,
     OpenAIClient,
 )
-from src.analysis.consilium.schemas import Turn, Verdict
+from src.analysis.consilium.schemas import ChatReply, Turn, Verdict
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import (
     LLMBudgetExceededError,
@@ -294,6 +294,31 @@ async def suggest_keywords_for_epic(epic: str) -> str:
         return await client.suggest_keywords_for_epic(epic, label=label)
 
 
+async def complete_text(
+    messages: list[dict[str, str]], *, model: str
+) -> ChatReply | None:
+    """One free-form completion on `model`, for a caller outside the trading path.
+
+    Cross-module entry point (ADR-0003/0013): a service that wants prose out of
+    an LLM asks here rather than holding a client of its own, which is what
+    keeps every provider credential and every tariff inside `analysis/`.
+
+    Deliberately not billed and not persisted. No `CostTracker`: the callers
+    are one call per artefact rather than a wave, so the tick's daily cap has
+    nothing to protect against. No `llm_calls` row either — that table is the
+    pipeline's ledger, and a self-report's own spend appearing there would
+    show up as pipeline cost in the next report's money metrics.
+
+    Returns None when the provider fails; raises only on misconfiguration.
+    """
+    settings = get_settings()
+    if not settings.openai_api_key:
+        raise RuntimeError("OpenAI API key is not configured")
+    async with httpx.AsyncClient() as http:
+        client = OpenAIClient(http, settings.openai_api_key)
+        return await client.complete_text(messages, model=model)
+
+
 async def save_signal(
     session: AsyncSession,
     news_id: int,
@@ -390,6 +415,7 @@ __all__ = [
     "CLASSIFIER_ASSETS",
     "AnalysisService",
     "ChainClassification",
+    "ChatReply",
     "Classification",
     "ClassifiedNewsItem",
     "ConsiliumTurnRow",
@@ -417,6 +443,7 @@ __all__ = [
     "Verdict",
     "analysis_service_cm",
     "analysis_stats_for_run",
+    "complete_text",
     "entry_price_estimates_by_signal_ids",
     "fetch_consilium_by_synthesis",
     "filter_unanalyzed_news_ids",

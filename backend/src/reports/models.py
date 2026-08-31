@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-02
+# [review:need-review] selfreview-05
 # summary: the system_reports table — one row per reported period, metrics as
-# JSONB, narrative left NULL until the LLM slice fills it.
+# JSONB, narrative NULL when the model did not answer.
 from __future__ import annotations
 
 from datetime import datetime
@@ -47,9 +47,11 @@ class SystemReport(Base):
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    # Filled by the LLM pass in a later slice; NULL means "numbers only".
+    # Written by the narrator pass over `metrics`; NULL means the model was
+    # asked and did not answer, which the UI renders as "not assembled".
     narrative: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # What producing this report cost. Zero while there is no LLM in the path.
+    # What producing this report cost: the narrator's single call. Zero when
+    # no narrative was assembled — a failed call is not billed.
     cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(10, 6), nullable=False, server_default=text("0")
     )

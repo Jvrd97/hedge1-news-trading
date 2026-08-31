@@ -1,5 +1,6 @@
-# [review:need-review] run11-11-source-and-date-in-pack
-# summary: the synth prompt renders the pack from PackItem, with source and date
+# [review:need-review] selfreview-05
+# summary: the chat call takes the model as an argument and prices it from a
+# per-model tariff table, so callers outside the consilium can name their own
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -84,6 +85,27 @@ COST_PER_COMPLETION_TOKEN_MINI: Decimal = Decimal("0.0000006")
 # llm_calls.cost_usd so the daily-budget cap (ADR-0015) keeps protecting spend.
 COST_PER_PROMPT_TOKEN_GPT55: Decimal = Decimal("0.000005")
 COST_PER_COMPLETION_TOKEN_GPT55: Decimal = Decimal("0.000015")
+
+# Per-token price by model, as `(prompt, completion)`. The filter and the
+# classifier share one model, so one entry covers both.
+_TARIFFS: dict[str, tuple[Decimal, Decimal]] = {
+    _FILTER_MODEL: (COST_PER_PROMPT_TOKEN_MINI, COST_PER_COMPLETION_TOKEN_MINI),
+    _CLASSIFIER_MODEL: (COST_PER_PROMPT_TOKEN_MINI, COST_PER_COMPLETION_TOKEN_MINI),
+    _SYNTHESIZER_MODEL: (COST_PER_PROMPT_TOKEN_GPT55, COST_PER_COMPLETION_TOKEN_GPT55),
+}
+
+# An unlisted model is billed at the most expensive tariff we know. Guessing
+# low is how a call walks past the ADR-0015 cap without being noticed; guessing
+# high only makes the cap conservative.
+_DEFAULT_TARIFF: tuple[Decimal, Decimal] = (
+    COST_PER_PROMPT_TOKEN_GPT55,
+    COST_PER_COMPLETION_TOKEN_GPT55,
+)
+
+
+def _tariff(model: str) -> tuple[Decimal, Decimal]:
+    """Per-token prompt and completion price for `model`."""
+    return _TARIFFS.get(model, _DEFAULT_TARIFF)
 
 # Trim the article body before the filter call — relevance needs the gist, not
 # the whole page, and this keeps token cost bounded.
@@ -468,7 +490,7 @@ async def _openai_call(
     cost_tracker: CostTracker | None,
     timeout: float = 60.0,  # noqa: ASYNC109 - httpx per-request timeout
 ) -> tuple[dict[str, Any], int, int, Decimal] | None:
-    """Shared chat-completions call for the consilium methods (gpt-5.5 tariff).
+    """Shared chat-completions call, priced from `model`'s tariff.
 
     Returns `(data, prompt_tokens, completion_tokens, cost_usd)` or None on any
     API error (fail-closed). Honours the ADR-0015 budget guard inside the
@@ -499,9 +521,10 @@ async def _openai_call(
     prompt_tokens = int(usage.get("prompt_tokens", 0))
     completion_tokens = int(usage.get("completion_tokens", 0))
     log_cached_prompt_tokens(model, usage)
+    prompt_rate, completion_rate = _tariff(model)
     cost_usd = (
-        Decimal(prompt_tokens) * COST_PER_PROMPT_TOKEN_GPT55
-        + Decimal(completion_tokens) * COST_PER_COMPLETION_TOKEN_GPT55
+        Decimal(prompt_tokens) * prompt_rate
+        + Decimal(completion_tokens) * completion_rate
     )
     if cost_tracker is not None:
         await cost_tracker.record(cost_usd)
@@ -868,12 +891,31 @@ class OpenAIClient:
     ) -> ChatReply | None:
         """Free-form consilium chat turn (consilium-04). Returns None on any
         API error (fail-closed) so the moderator can degrade gracefully."""
+        return await self.complete_text(
+            messages, model=_SYNTHESIZER_MODEL, cost_tracker=cost_tracker
+        )
+
+    async def complete_text(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str,
+        cost_tracker: CostTracker | None = None,
+    ) -> ChatReply | None:
+        """One free-form completion on an explicitly named model.
+
+        The same call `chat()` makes, with the model chosen by the caller
+        instead of pinned to the synthesizer. It exists for the read-only
+        summaries that live outside the trading path — the self-report
+        narrative first — whose model is runtime configuration, not a
+        pipeline constant. Fail-closed like every other adapter method.
+        """
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
         result = await _openai_call(
             self._http,
             self._api_key,
-            model=_SYNTHESIZER_MODEL,
+            model=model,
             messages=messages,
             response_format=None,
             cost_tracker=cost_tracker,
@@ -884,7 +926,7 @@ class OpenAIClient:
         content = data["choices"][0]["message"]["content"]
         return ChatReply(
             content=content if isinstance(content, str) else "",
-            model=_SYNTHESIZER_MODEL,
+            model=model,
             tokens_in=prompt_tokens,
             tokens_out=completion_tokens,
             cost_usd=cost_usd,

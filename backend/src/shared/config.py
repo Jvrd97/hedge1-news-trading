@@ -1,5 +1,6 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: filter threshold recalibrated to 0.4 against the new impact scale
+# [review:need-review] selfreview-05
+# summary: added REPORT_NARRATOR_MODEL — the default model for the LLM pass
+# over a self-report's metrics, overridden by the stored settings row
 from __future__ import annotations
 
 from decimal import Decimal
@@ -122,6 +123,15 @@ class Settings(BaseSettings):
             "Path to the Claude Code binary used when "
             "consilium_provider='claude_cli'. Must be authenticated on the "
             "host (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN)."
+        ),
+    )
+    report_narrator_model: str = Field(
+        default="gpt-5.5",
+        description=(
+            "OpenAI model that writes the narrative over a self-report's "
+            "metrics. Only the default: the stored settings row wins once the "
+            "operator has saved one, so the model changes without a redeploy. "
+            "One call per report, outside the tick's daily budget (ADR-0015)."
         ),
     )
     consilium_veto_threshold: float = Field(

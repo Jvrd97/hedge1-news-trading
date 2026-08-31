@@ -1,16 +1,18 @@
-# [review:need-review] selfreview-01
-# summary: persistence for runtime settings — the consilium singleton plus the
-# job_schedules rows the scheduler reads and the settings UI edits.
+# [review:need-review] selfreview-05
+# summary: persistence for runtime settings — the consilium and report-narrator
+# singletons plus the job_schedules rows the scheduler reads and the UI edits.
 """Persistence for the runtime configuration the UI edits.
 
-Two shapes share this module because they share a habit: the row is the source
-of truth at run time, and reading it is cheap enough to do on every tick.
+Three shapes share this module because they share a habit: the row is the
+source of truth at run time, and reading it is cheap enough to do on every
+tick.
 
-`load()` is the only consilium reader the pipeline needs — it returns the
-stored row, or seeds one from the env defaults when the table is still empty,
-so a fresh deployment behaves exactly like it did before the settings UI
-existed. `list_schedules()` is its counterpart for the scheduler: the rows are
-seeded by the migration, so there is nothing to fall back to.
+`load()` is the only consilium reader the pipeline needs, and `load_report()`
+its counterpart for the report narrator — each returns the stored row, or
+seeds one from the env defaults when the table is still empty, so a fresh
+deployment behaves exactly like it did before the settings UI existed.
+`list_schedules()` needs no such fallback: those rows are seeded by the
+migration.
 """
 
 from __future__ import annotations
@@ -22,7 +24,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.scheduler.schedules import JobSchedule, validate
-from src.settings.models import SINGLETON_ID, ConsiliumSettings, JobScheduleRow
+from src.settings.models import (
+    SINGLETON_ID,
+    ConsiliumSettings,
+    JobScheduleRow,
+    ReportSettings,
+)
 
 # Effort levels the Claude CLI accepts for `--effort`; None means "omit the
 # flag". Anything outside this set is rejected before it reaches the CLI.
@@ -97,6 +104,54 @@ def _to_config(row: ConsiliumSettings) -> ConsiliumConfig:
         analyst=SeatConfig(row.analyst_model, row.analyst_effort),
         critic=SeatConfig(row.critic_model, row.critic_effort),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ReportConfig:
+    """Which model writes the narrative over a report's metrics."""
+
+    narrator_model: str
+
+
+async def load_report(
+    session: AsyncSession,
+    *,
+    defaults: ReportConfig,
+) -> ReportConfig:
+    """Stored report configuration, seeded from `defaults` when absent."""
+    row = await session.get(ReportSettings, SINGLETON_ID)
+    if row is None:
+        session.add(
+            ReportSettings(id=SINGLETON_ID, narrator_model=defaults.narrator_model)
+        )
+        await session.commit()
+        return defaults
+    return ReportConfig(narrator_model=row.narrator_model)
+
+
+async def save_report(session: AsyncSession, config: ReportConfig) -> ReportConfig:
+    """Upsert the single row and return what is now stored.
+
+    A blank name is refused here rather than at the provider: an empty model
+    reaches the API as a 400 hours later, on the evening the report was due.
+    """
+    model = config.narrator_model.strip()
+    if not model:
+        raise ValueError("narrator model must not be blank")
+
+    row = await session.get(ReportSettings, SINGLETON_ID)
+    if row is None:
+        row = ReportSettings(id=SINGLETON_ID, narrator_model=model)
+        session.add(row)
+    else:
+        row.narrator_model = model
+    row.updated_at = datetime.now(UTC)
+    await session.commit()
+
+    stored = (
+        await session.execute(select(ReportSettings).where(ReportSettings.id == SINGLETON_ID))
+    ).scalar_one()
+    return ReportConfig(narrator_model=stored.narrator_model)
 
 
 async def list_schedules(session: AsyncSession) -> list[JobSchedule]:

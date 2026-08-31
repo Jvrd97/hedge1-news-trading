@@ -1,10 +1,11 @@
-# [review:need-review] selfreview-02
-# summary: report assembly — period to metrics to one stored row — plus the
-# daily_report job handler and the window a scheduled run covers.
+# [review:need-review] selfreview-05
+# summary: report assembly — period to metrics to one stored row, then the LLM
+# pass that writes the narrative over those metrics without ever risking them.
 """Assembling a report.
 
-The whole job is three steps: take a period, compute the metrics, store one
-row. Two things are worth stating out loud.
+The job is four steps: take a period, compute the metrics, store one row, and
+ask a model to read the numbers back as prose. Three things are worth stating
+out loud.
 
 A quiet period is not an error. A window in which nothing ran produces a
 report of zeros with `has_data: false` — "nothing happened" is an answer the
@@ -15,6 +16,12 @@ A scheduled daily run reports on the 24 hours behind its fire time, not on a
 calendar day. The job fires in the evening; a calendar day would leave the
 hours between the fire time and midnight out of every report, and the trailing
 window makes consecutive runs join edge to edge with no gap and no overlap.
+
+The narrative cannot cost the report. The metrics are nine SQL groups over a
+period and they are committed before the model is called; a provider that
+refuses, times out or is not configured at all leaves the numbers stored and
+`narrative` NULL, which the list and the detail both render as "not
+assembled". Text is the part of a report the operator can do without.
 """
 
 from __future__ import annotations
@@ -24,10 +31,15 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.analysis.api import complete_text
 from src.reports import repo
 from src.reports.metrics import collect_metrics
 from src.reports.models import REPORT_TYPE_DAILY, REPORT_TYPES
+from src.reports.narrator import LLMNarrator, Narrator
 from src.reports.repo import StoredReport
+from src.settings.defaults import report_defaults
+from src.settings.repo import load_report
+from src.shared.config import get_settings
 from src.shared.db.session import get_sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -51,8 +63,13 @@ async def build_report(
     report_type: str,
     period_start: datetime,
     period_end: datetime,
+    narrator: Narrator | None = None,
 ) -> StoredReport:
-    """Compute the metrics for a period and store them as one report.
+    """Compute the metrics for a period, store them, and narrate them.
+
+    `narrator` defaults to the model named in the settings row, so a saved
+    change applies to the next report with no redeploy. Passing one explicitly
+    is how a test keeps a provider out of the path.
 
     Raises `InvalidPeriodError` before touching the database when the period
     is not a forward-running window or the type is not one we know.
@@ -65,12 +82,49 @@ async def build_report(
     metrics = await collect_metrics(
         session, period_start=period_start, period_end=period_end
     )
-    return await repo.insert_report(
+    report = await repo.insert_report(
         session,
         report_type=report_type,
         period_start=period_start,
         period_end=period_end,
         metrics=metrics.as_dict(),
+    )
+    return await _narrate(session, report, narrator)
+
+
+async def configured_narrator(session: AsyncSession) -> Narrator:
+    """The narrator the next report will use: stored model, env as its default."""
+    config = await load_report(session, defaults=report_defaults(get_settings()))
+    return LLMNarrator(complete_text, model=config.narrator_model)
+
+
+async def _narrate(
+    session: AsyncSession, report: StoredReport, narrator: Narrator | None
+) -> StoredReport:
+    """Attach a narrative to a stored report, or leave it unassembled.
+
+    Every failure path ends the same way — the report as it already is. The
+    `LLMNarrator` contract says a provider failure comes back as `None`, and
+    the broad catch covers the rest: reading the settings row, and any
+    narrator that breaks that contract by raising. Nothing here is worth
+    losing metrics that are already on disk over.
+    """
+    try:
+        resolved = narrator if narrator is not None else await configured_narrator(session)
+        narrative = await resolved.narrate(report.metrics)
+    except Exception:
+        logger.warning(
+            "report_narrative_failed report_id=%s", report.id, exc_info=True
+        )
+        return report
+    if narrative is None:
+        logger.warning("report_narrative_unassembled report_id=%s", report.id)
+        return report
+    return await repo.attach_narrative(
+        session,
+        report.id,
+        narrative=narrative.text,
+        cost_usd=narrative.cost_usd,
     )
 
 
@@ -96,5 +150,6 @@ async def run_daily_report(now: datetime | None = None) -> None:
             "report_id": report.id,
             "period_start": period_start.isoformat(),
             "period_end": period_end.isoformat(),
+            "has_narrative": report.narrative is not None,
         },
     )
