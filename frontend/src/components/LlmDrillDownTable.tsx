@@ -26,7 +26,6 @@ const DECISION_VARIANT: Record<
   none: "outline",
   filter_down_fail_closed: "destructive",
   openai_error: "destructive",
-  budget_exceeded: "destructive",
 };
 
 function formatDate(iso: string): string {

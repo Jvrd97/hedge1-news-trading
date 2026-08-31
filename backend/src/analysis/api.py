@@ -59,6 +59,7 @@ from src.analysis.repo import (
     period_stats,
     signal_ids_by_epic,
     signal_ids_for_run,
+    today_cost_usd,
 )
 from src.analysis.repo import (
     entry_price_estimates_by_signal_ids as _entry_price_estimates_by_signal_ids,
@@ -437,4 +438,5 @@ __all__ = [
     "signal_ids_for_run",
     "suggest_keywords_for_epic",
     "synthesis_ids_by_signal_ids",
+    "today_cost_usd",
 ]

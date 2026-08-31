@@ -166,10 +166,23 @@ class PeriodStatsDTO(BaseModel):
     qwen_confidence_avg: float | None
     qwen_confidence_max: float | None
     borderline_count: int
+    # Today's metered spend against the daily cap (ADR-0015 promised this on
+    # the dashboard; until now the only signal of exhaustion was a tick dying).
+    # Both are strings: Decimal money must not round-trip through a float.
+    spent_today_usd: str
+    daily_budget_usd: str
 
     @classmethod
-    def from_row(cls, stats: PeriodStats) -> PeriodStatsDTO:
+    def from_row(
+        cls,
+        stats: PeriodStats,
+        *,
+        spent_today_usd: Decimal,
+        daily_budget_usd: Decimal,
+    ) -> PeriodStatsDTO:
         return cls(
+            spent_today_usd=str(spent_today_usd),
+            daily_budget_usd=str(daily_budget_usd),
             total_calls=stats.total_calls,
             decision_counts=stats.decision_counts,
             qwen_confidence_min=stats.qwen_confidence_min,

@@ -112,7 +112,6 @@ const DECISION_COLORS: Record<string, string> = {
   no_epic: "#a78bfa",
   signal: "#10b981",
   none: "#6b7280",
-  budget_exceeded: "#f59e0b",
   openai_error: "#ef4444",
   quote_error: "#ef4444",
   classify_error: "#ef4444",

@@ -59,6 +59,9 @@ export interface LlmPeriodStats {
   qwen_confidence_avg: number | null;
   qwen_confidence_max: number | null;
   borderline_count: number;
+  // Decimal money as a string — see the backend DTO.
+  spent_today_usd: string;
+  daily_budget_usd: string;
 }
 
 // Poll faster while a pipeline run is in flight so the tab fills in live.

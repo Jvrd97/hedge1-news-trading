@@ -33,6 +33,34 @@ function fmtConfidence(value: number | null): string {
   return value === null ? "—" : value.toFixed(2);
 }
 
+/** Today's metered spend against the daily cap. */
+function BudgetBar({ stats }: { stats: LlmPeriodStats }) {
+  const spent = Number(stats.spent_today_usd);
+  const limit = Number(stats.daily_budget_usd);
+  const pct = limit > 0 ? Math.min(100, (spent / limit) * 100) : 0;
+  // Amber from three quarters: past that a long tick can exhaust the rest.
+  const tone =
+    pct >= 100 ? "bg-destructive" : pct >= 75 ? "bg-amber-500" : "bg-emerald-500";
+  return (
+    <div className="rounded border border-border bg-card/30 p-4">
+      <div className="flex items-baseline justify-between">
+        <p className="text-xs text-muted-foreground">Daily LLM budget</p>
+        <p className="font-mono text-xs">
+          ${spent.toFixed(4)} / ${limit.toFixed(2)}
+        </p>
+      </div>
+      <div className="mt-2 h-2 w-full overflow-hidden rounded bg-muted">
+        <div className={`h-full ${tone}`} style={{ width: `${pct}%` }} />
+      </div>
+      <p className="mt-1 text-[10px] text-muted-foreground">
+        {pct >= 100
+          ? "Cap reached — the next tick will refuse paid calls."
+          : `${(100 - pct).toFixed(0)}% left today. Claude CLI seats bill the subscription and are not counted here.`}
+      </p>
+    </div>
+  );
+}
+
 function SummaryBlock({ stats }: { stats: LlmPeriodStats }) {
   const decisions = Object.entries(stats.decision_counts);
   return (
@@ -136,7 +164,12 @@ export function AiPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {stats ? <SummaryBlock stats={stats} /> : null}
+          {stats ? (
+            <>
+              <BudgetBar stats={stats} />
+              <SummaryBlock stats={stats} />
+            </>
+          ) : null}
           <LlmDrillDownTable calls={calls ?? []} />
           {canLoadMore ? (
             <div className="flex justify-center">

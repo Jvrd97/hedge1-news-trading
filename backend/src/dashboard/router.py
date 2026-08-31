@@ -28,6 +28,7 @@ from src.analysis.api import (
     signal_ids_by_epic,
     signal_ids_for_run,
     synthesis_ids_by_signal_ids,
+    today_cost_usd,
 )
 from src.dashboard.dtos import (
     AccountDTO,
@@ -274,7 +275,11 @@ async def get_llm_stats(
         _parse_period(period),
         threshold=settings.filter_relevance_threshold,
     )
-    return PeriodStatsDTO.from_row(stats)
+    return PeriodStatsDTO.from_row(
+        stats,
+        spent_today_usd=await today_cost_usd(session),
+        daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
+    )
 
 
 @router.get("/account", response_model=AccountDTO)
