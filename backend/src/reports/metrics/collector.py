@@ -22,7 +22,10 @@ from src.reports.metrics.divergence import Divergence, collect_divergence
 from src.reports.metrics.duplicates import Duplicates, collect_duplicates
 from src.reports.metrics.funnel import Funnel, collect_funnel
 from src.reports.metrics.refusals import Refusals, collect_refusals
+from src.reports.metrics.reliability import Reliability, collect_reliability
+from src.reports.metrics.seats import Seats, collect_seats
 from src.reports.metrics.speed import Speed, collect_speed
+from src.reports.metrics.trading import Trading, collect_trading
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,9 @@ class ReportMetrics:
     duplicates: Duplicates
     cost: Cost
     speed: Speed
+    reliability: Reliability
+    trading: Trading
+    seats: Seats
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-safe shape stored in `system_reports.metrics`."""
@@ -56,6 +62,9 @@ class ReportMetrics:
             "duplicates": self.duplicates.as_dict(),
             "cost": self.cost.as_dict(),
             "speed": self.speed.as_dict(),
+            "reliability": self.reliability.as_dict(),
+            "trading": self.trading.as_dict(),
+            "seats": self.seats.as_dict(),
         }
 
 
@@ -80,6 +89,9 @@ async def collect_metrics(
         executed=funnel.count("executed"),
     )
     speed = await collect_speed(session, period_start, period_end)
+    reliability = await collect_reliability(session, period_start, period_end)
+    trading = await collect_trading(session, period_start, period_end)
+    seats = await collect_seats(session, period_start, period_end)
     has_data = (
         any(stage.count for stage in funnel.stages)
         or any(count for _, count in refusals.by_reason)
@@ -96,4 +108,7 @@ async def collect_metrics(
         duplicates=duplicates,
         cost=cost,
         speed=speed,
+        reliability=reliability,
+        trading=trading,
+        seats=seats,
     )

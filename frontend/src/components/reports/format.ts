@@ -14,11 +14,25 @@ const MS_PER_SECOND = 1000;
 /** Below this a duration reads better in milliseconds than in seconds. */
 const SECONDS_THRESHOLD_MS = MS_PER_SECOND;
 
+const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+
 export function formatMs(value: number | null): string {
   if (value === null) return "—";
   return value < SECONDS_THRESHOLD_MS
     ? `${value} ms`
     : `${(value / MS_PER_SECOND).toFixed(1)} s`;
+}
+
+/**
+ * A span a position was held for, rather than a call latency: minutes up to an
+ * hour, hours beyond it. Seconds would be false precision on a hold time.
+ */
+export function formatDuration(ms: number | null): string {
+  if (ms === null) return "—";
+  return ms < MS_PER_HOUR
+    ? `${(ms / MS_PER_MINUTE).toFixed(1)} min`
+    : `${(ms / MS_PER_HOUR).toFixed(1)} h`;
 }
 
 /**
@@ -31,6 +45,22 @@ export function formatMoney(value: string | null): string {
     ? value.replace(/0+$/, "").replace(/\.$/, "")
     : value;
   return `$${trimmed}`;
+}
+
+/**
+ * A signed decimal string — a P&L, which can be negative and whose sign is the
+ * whole point. The minus is moved in front of the unit, and a positive value
+ * is marked with a plus so a win never reads as an unlabelled magnitude.
+ */
+export function formatSignedMoney(value: string | null): string {
+  if (value === null) return "—";
+  const negative = value.startsWith("-");
+  const digits = negative ? value.slice(1) : value;
+  const trimmed = digits.includes(".")
+    ? digits.replace(/0+$/, "").replace(/\.$/, "")
+    : digits;
+  if (negative) return `-${trimmed}`;
+  return Number(trimmed) === 0 ? trimmed : `+${trimmed}`;
 }
 
 export function formatMoment(iso: string): string {

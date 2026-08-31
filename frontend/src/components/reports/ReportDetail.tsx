@@ -18,15 +18,21 @@ import { formatMoment } from "./format";
 import { FunnelTable } from "./FunnelTable";
 import { NotCollected } from "./NotCollected";
 import { RefusalsTable } from "./RefusalsTable";
+import { ReliabilityTables } from "./ReliabilityTables";
+import { SeatsTables } from "./SeatsTables";
 import { SpeedTables } from "./SpeedTables";
+import { TradingTables } from "./TradingTables";
 
 /**
  * One report, group by group.
  *
- * The order is the order the pipeline runs in: what came in, what was decided,
- * where the stages disagreed, what was duplicated, what it cost and how long
- * it took. Each group added after the first slice may be absent from an older
- * report, and absent is rendered as "not collected", never as zero.
+ * The order is the order the pipeline runs in — what came in, what was
+ * decided, where the stages disagreed, what was duplicated, what it cost and
+ * how long it took — and then the three groups that judge the result rather
+ * than describe the work: what broke, what the trades were worth, and how the
+ * consilium's seats behaved. Each group added after the first slice may be
+ * absent from an older report, and absent is rendered as "not collected",
+ * never as zero.
  */
 export function ReportDetail({ reportId }: { reportId: number }) {
   const { data, isLoading, isError, error } = useReportQuery(reportId);
@@ -109,6 +115,30 @@ export function ReportDetail({ reportId }: { reportId: number }) {
             <NotCollected />
           ) : (
             <SpeedTables speed={metrics.speed} />
+          )}
+        </section>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Reliability</h3>
+          {metrics.reliability === undefined ? (
+            <NotCollected />
+          ) : (
+            <ReliabilityTables reliability={metrics.reliability} />
+          )}
+        </section>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Trading result</h3>
+          {metrics.trading === undefined ? (
+            <NotCollected />
+          ) : (
+            <TradingTables trading={metrics.trading} />
+          )}
+        </section>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">Consilium seats</h3>
+          {metrics.seats === undefined ? (
+            <NotCollected />
+          ) : (
+            <SeatsTables seats={metrics.seats} />
           )}
         </section>
         {data.narrative === null ? null : (

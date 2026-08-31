@@ -1,7 +1,7 @@
-# [review:need-review] selfreview-03
+# [review:need-review] selfreview-04
 # summary: raw-SQL row seeding shared by the reports metrics/services/API
-# tests; gained run finish times, article sources, directions, latencies
-# and llm_calls rows for the divergence/duplicates/cost/speed groups.
+# tests; gained run errors, consilium turns, verdict directions and closed /
+# failed trades for the reliability, trading and seats groups.
 """Seed helpers for the reports tests.
 
 Raw SQL on purpose: the metrics module is SQL, so the fixtures must not go
@@ -50,14 +50,20 @@ async def insert_run(
     started_at: datetime,
     finished_at: datetime | None = None,
     status: str = "completed",
+    error: str | None = None,
 ) -> int:
     """One orchestrator tick. `finished_at=None` is a run still in flight."""
     result = await conn.execute(
         text(
-            "INSERT INTO orchestrator_runs (started_at, finished_at, status)"
-            " VALUES (:started_at, :finished_at, :status) RETURNING id"
+            "INSERT INTO orchestrator_runs (started_at, finished_at, status, error)"
+            " VALUES (:started_at, :finished_at, :status, :error) RETURNING id"
         ),
-        {"started_at": started_at, "finished_at": finished_at, "status": status},
+        {
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "status": status,
+            "error": error,
+        },
     )
     return int(result.scalar_one())
 
@@ -243,15 +249,63 @@ async def insert_verdict(
     synthesis_id: int,
     agent: str,
     has_veto: bool,
+    direction: str | None = None,
+    confidence: str | None = None,
 ) -> None:
+    """One seat's final vote. `direction=None` is an abstention (NONE)."""
     await conn.execute(
         text(
             "INSERT INTO consilium_verdicts"
             " (synthesis_id, agent, direction, confidence, rationale, has_veto)"
-            " VALUES (:synthesis_id, :agent, NULL, NULL, NULL, :has_veto)"
+            " VALUES (:synthesis_id, :agent, :direction,"
+            "  CAST(:confidence AS numeric), NULL, :has_veto)"
         ),
-        {"synthesis_id": synthesis_id, "agent": agent, "has_veto": has_veto},
+        {
+            "synthesis_id": synthesis_id,
+            "agent": agent,
+            "has_veto": has_veto,
+            "direction": direction,
+            "confidence": confidence,
+        },
     )
+
+
+async def insert_turn(
+    conn: AsyncConnection,
+    *,
+    synthesis_id: int,
+    turn_idx: int,
+    agent: str,
+    content: str,
+    created_at: datetime,
+    role: str = "assistant",
+    model: str = "deepseek",
+) -> int:
+    """One line of the consilium transcript.
+
+    `content` is what the seats metric reads to decide whether a seat argued a
+    direction before its final vote, so tests write the protocol vocabulary
+    (uppercase BUY / SELL) exactly as a seat would.
+    """
+    result = await conn.execute(
+        text(
+            "INSERT INTO consilium_turns"
+            " (synthesis_id, turn_idx, agent, role, content, model, cost_usd,"
+            "  created_at)"
+            " VALUES (:synthesis_id, :turn_idx, :agent, :role, :content, :model, 0,"
+            "  :created_at) RETURNING id"
+        ),
+        {
+            "synthesis_id": synthesis_id,
+            "turn_idx": turn_idx,
+            "agent": agent,
+            "role": role,
+            "content": content,
+            "model": model,
+            "created_at": created_at,
+        },
+    )
+    return int(result.scalar_one())
 
 
 async def insert_intent(
@@ -282,20 +336,34 @@ async def insert_trade(
     created_at: datetime,
     status: str,
     closed_at: datetime | None = None,
+    direction: str = "BUY",
+    size: str = "1",
+    entry_price_estimate: str = "100",
+    take_profit_price: str = "110",
+    stop_loss_price: str = "90",
+    closed_price: str | None = None,
+    failure_reason: str | None = None,
 ) -> int:
     """One execution attempt.
 
     `closed_at` matters beyond bookkeeping: the `trades_active_per_asset`
     partial unique index allows only one open non-terminal trade per asset, so
     a second CONFIRMED row on the same asset has to be closed.
+
+    Prices arrive as strings and are cast in SQL: the columns are NUMERIC, and
+    routing a price through a Python float is how a seeded 110 becomes
+    109.99999999999999 and a take-profit exit stops looking like one.
     """
     result = await conn.execute(
         text(
             "INSERT INTO trades"
             " (intent_id, asset, direction, size, entry_price_estimate,"
-            "  take_profit_price, stop_loss_price, status, closed_at, created_at)"
-            " VALUES (:intent_id, :asset, 'BUY', 1, 100, 110, 90, :status,"
-            "  :closed_at, :created_at) RETURNING id"
+            "  take_profit_price, stop_loss_price, status, closed_at,"
+            "  closed_price, failure_reason, created_at)"
+            " VALUES (:intent_id, :asset, :direction, CAST(:size AS numeric),"
+            "  CAST(:entry AS numeric), CAST(:tp AS numeric), CAST(:sl AS numeric),"
+            "  :status, :closed_at, CAST(:closed_price AS numeric),"
+            "  :failure_reason, :created_at) RETURNING id"
         ),
         {
             "intent_id": intent_id,
@@ -303,6 +371,13 @@ async def insert_trade(
             "status": status,
             "closed_at": closed_at,
             "created_at": created_at,
+            "direction": direction,
+            "size": size,
+            "entry": entry_price_estimate,
+            "tp": take_profit_price,
+            "sl": stop_loss_price,
+            "closed_price": closed_price,
+            "failure_reason": failure_reason,
         },
     )
     return int(result.scalar_one())

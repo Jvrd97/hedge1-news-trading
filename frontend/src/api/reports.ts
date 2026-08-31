@@ -1,6 +1,6 @@
-// [review:need-review] selfreview-03
+// [review:need-review] selfreview-04
 // summary: typed client for /api/reports — list the stored reports, open one,
-// collect one by hand, and read the six metric groups a report carries.
+// collect one by hand, and read the nine metric groups a report carries.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
@@ -139,10 +139,102 @@ export interface Speed {
   slowest_calls: SlowCall[];
 }
 
+/** One orchestrator tick that ended in `failed`, with what it reported. */
+export interface RunFailure {
+  run_id: number;
+  started_at: string;
+  finished_at: string | null;
+  /** Truncated server-side; null means the run recorded no error text. */
+  error: string | null;
+}
+
+/** One execution attempt the broker refused, with the reason it gave. */
+export interface TradeFailure {
+  trade_id: number;
+  intent_id: number;
+  asset: string;
+  created_at: string;
+  reason: string | null;
+}
+
+export interface StatusCount {
+  status: string;
+  count: number;
+}
+
+export interface Reliability {
+  runs: number;
+  by_status: StatusCount[];
+  failed_runs: RunFailure[];
+  /** Null when there were no runs — not a 0% failure rate. */
+  run_failure_rate_pct: number | null;
+  intents: number;
+  /** Approved intents that never became a `trades` row at all. */
+  intents_without_trade: number;
+  trades: number;
+  by_trade_status: StatusCount[];
+  confirmed_trades: number;
+  failed_trades: number;
+  /** Still PENDING or SENT: neither succeeded nor failed. */
+  unresolved_trades: number;
+  failure_rate_pct: number | null;
+  by_failure: { reason: string; count: number }[];
+  failures: TradeFailure[];
+  truncated: boolean;
+}
+
+export interface Trading {
+  opened: number;
+  closed: number;
+  /** Marked closed with no closing price — valued nowhere, counted here. */
+  unpriced_closes: number;
+  /** False when nothing closed: no result to state, not a zero result. */
+  has_data: boolean;
+  wins: number;
+  losses: number;
+  flat: number;
+  win_rate_pct: number | null;
+  /** Price units × size, signed. A string, never parsed for arithmetic. */
+  realized_pnl: string;
+  gross_profit: string;
+  /** Negative. */
+  gross_loss: string;
+  avg_hold_ms: number | null;
+  max_hold_ms: number | null;
+  by_exit: { kind: string; count: number }[];
+}
+
+/** One consilium seat's conduct over the period. */
+export interface SeatBehaviour {
+  seat: string;
+  verdicts: number;
+  vetoes: number;
+  veto_pct: number | null;
+  directional: number;
+  abstentions: number;
+  /** Argued one direction in the discussion, then did not vote for it. */
+  concessions: number;
+  /** Share of this seat's abstentions, not of its verdicts. */
+  concession_pct: number | null;
+  confidence_scored: number;
+  avg_confidence: number | null;
+  min_confidence: number | null;
+  max_confidence: number | null;
+  confidence_buckets: { label: string; count: number }[];
+}
+
+export interface Seats {
+  syntheses: number;
+  verdicts: number;
+  /** Column order for the confidence bands, present even with no seats. */
+  bucket_labels: string[];
+  by_seat: SeatBehaviour[];
+}
+
 /**
- * The metrics blob as stored. The four groups added in slice 03 are optional:
- * reports collected before it exist in the table and carry only the first two,
- * and a missing group is "not collected then", not an empty one.
+ * The metrics blob as stored. Every group after the first two is optional:
+ * reports collected by an earlier slice exist in the table without the groups
+ * added later, and a missing group is "not collected then", not an empty one.
  */
 export interface ReportMetrics {
   period_start: string;
@@ -158,6 +250,9 @@ export interface ReportMetrics {
   duplicates?: Duplicates;
   cost?: Cost;
   speed?: Speed;
+  reliability?: Reliability;
+  trading?: Trading;
+  seats?: Seats;
 }
 
 export interface Report extends ReportSummary {

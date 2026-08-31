@@ -3,7 +3,7 @@
 # caller sees `collect_metrics` and never the module a counter lives in.
 """What the system did over a period, as numbers.
 
-Six groups; the rest arrive in later slices.
+Nine groups — the full set the self-review asked for.
 
 **The loss funnel.** Six stages, each counted in its own table, each narrowed
 by the same half-open window `[period_start, period_end)`. The interesting
@@ -40,6 +40,20 @@ else.
 stage, the only clock the schema keeps is `latency_ms` on
 `news_classifications` and `asset_synthesis` — `llm_calls` has no duration
 column — so the slowest calls are read from those two tables.
+
+**Reliability.** Failed runs, refused executions and intents that never became
+an attempt, each carrying the text the system recorded about it. A counter of
+failures is what the dashboard already shows; the reason is what makes it
+actionable.
+
+**Trading result.** Win rate, realized P&L, time in position and the
+take-profit / stop-loss split, over the trades *closed* in the period. It is
+the only group that measures outcome rather than work, and the only one that
+can honestly say "no data" — with nothing closed, there is no result to state.
+
+**Seat behaviour.** The consilium seen from its seats: how often the critic's
+veto fires, how often a seat argues a direction and then abstains, and how
+confident each seat is when it votes.
 
 Everything here is a `SELECT`. No clock is read, no row is written, and the
 answer depends only on the period and the rows in it — collecting the same
@@ -88,6 +102,25 @@ from src.reports.metrics.refusals import (
     UNRECORDED_REASON,
     Refusals,
 )
+from src.reports.metrics.reliability import (
+    MAX_FAILED_RUNS,
+    MAX_FAILURE_REASONS,
+    MAX_REASON_CHARS,
+    MAX_TRADE_FAILURES,
+    RUN_STATUS_OTHER,
+    RUN_STATUSES,
+    TRADE_STATUSES,
+    UNRECORDED_FAILURE,
+    Reliability,
+    RunFailure,
+    TradeFailure,
+)
+from src.reports.metrics.seats import (
+    CONFIDENCE_BUCKET_EDGES,
+    CONFIDENCE_BUCKET_LABELS,
+    SeatBehaviour,
+    Seats,
+)
 from src.reports.metrics.speed import (
     LATENCY_STAGE_CLASSIFICATION,
     LATENCY_STAGE_SYNTHESIS,
@@ -97,8 +130,17 @@ from src.reports.metrics.speed import (
     Speed,
     StageLatency,
 )
+from src.reports.metrics.trading import (
+    EXIT_KINDS,
+    EXIT_OTHER,
+    EXIT_STOP_LOSS,
+    EXIT_TAKE_PROFIT,
+    Trading,
+)
 
 __all__ = [
+    "CONFIDENCE_BUCKET_EDGES",
+    "CONFIDENCE_BUCKET_LABELS",
     "COST_STAGES",
     "COST_STAGE_CLASSIFIER",
     "COST_STAGE_CONSILIUM",
@@ -110,6 +152,10 @@ __all__ = [
     "DIVERGENCE_INVENTED",
     "DIVERGENCE_KINDS",
     "DUPLICATE_WINDOW",
+    "EXIT_KINDS",
+    "EXIT_OTHER",
+    "EXIT_STOP_LOSS",
+    "EXIT_TAKE_PROFIT",
     "FUNNEL_STAGES",
     "LATENCY_STAGES",
     "LATENCY_STAGE_CLASSIFICATION",
@@ -118,8 +164,16 @@ __all__ = [
     "MAX_COST_RUNS",
     "MAX_DIVERGENCE_CASES",
     "MAX_DUPLICATE_CLUSTERS",
+    "MAX_FAILED_RUNS",
+    "MAX_FAILURE_REASONS",
+    "MAX_REASON_CHARS",
     "MAX_SLOWEST_CALLS",
+    "MAX_TRADE_FAILURES",
     "REFUSAL_REASONS",
+    "RUN_STATUSES",
+    "RUN_STATUS_OTHER",
+    "TRADE_STATUSES",
+    "UNRECORDED_FAILURE",
     "UNRECORDED_REASON",
     "Cost",
     "CostBucket",
@@ -130,10 +184,16 @@ __all__ = [
     "Funnel",
     "FunnelStage",
     "Refusals",
+    "Reliability",
     "ReportMetrics",
     "RunCost",
+    "RunFailure",
+    "SeatBehaviour",
+    "Seats",
     "SlowCall",
     "Speed",
     "StageLatency",
+    "TradeFailure",
+    "Trading",
     "collect_metrics",
 ]
