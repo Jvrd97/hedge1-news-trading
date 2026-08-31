@@ -1,5 +1,7 @@
-# [review:need-review] selfreview-02
-# summary: raw-SQL row seeding shared by the reports metrics/services/API tests.
+# [review:need-review] selfreview-03
+# summary: raw-SQL row seeding shared by the reports metrics/services/API
+# tests; gained run finish times, article sources, directions, latencies
+# and llm_calls rows for the divergence/duplicates/cost/speed groups.
 """Seed helpers for the reports tests.
 
 Raw SQL on purpose: the metrics module is SQL, so the fixtures must not go
@@ -32,6 +34,9 @@ _TABLES_IN_DELETE_ORDER = (
     "orchestrator_runs",
 )
 
+# Latency every seeded row carries unless a test cares about the number.
+DEFAULT_LATENCY_MS = 10
+
 
 async def truncate_report_tables(conn: AsyncConnection) -> None:
     """Empty every table the funnel counts, so a period is exactly what we seed."""
@@ -39,32 +44,54 @@ async def truncate_report_tables(conn: AsyncConnection) -> None:
         await conn.execute(text(f"DELETE FROM {table}"))
 
 
-async def insert_run(conn: AsyncConnection, *, started_at: datetime) -> int:
+async def insert_run(
+    conn: AsyncConnection,
+    *,
+    started_at: datetime,
+    finished_at: datetime | None = None,
+    status: str = "completed",
+) -> int:
+    """One orchestrator tick. `finished_at=None` is a run still in flight."""
     result = await conn.execute(
         text(
-            "INSERT INTO orchestrator_runs (started_at, status)"
-            " VALUES (:started_at, 'completed') RETURNING id"
+            "INSERT INTO orchestrator_runs (started_at, finished_at, status)"
+            " VALUES (:started_at, :finished_at, :status) RETURNING id"
         ),
-        {"started_at": started_at},
+        {"started_at": started_at, "finished_at": finished_at, "status": status},
     )
     return int(result.scalar_one())
 
 
-async def insert_news(conn: AsyncConnection, *, key: str, fetched_at: datetime) -> int:
-    """One article. `key` only has to be unique — it fills both hash columns."""
+async def insert_news(
+    conn: AsyncConnection,
+    *,
+    key: str,
+    fetched_at: datetime,
+    source: str = "reuters",
+    published_at: datetime | None = None,
+    title: str | None = None,
+) -> int:
+    """One article. `key` only has to be unique — it fills both hash columns.
+
+    `source` and `published_at` are what the duplicate detector groups on, so
+    they are separate from `fetched_at`: eight retellings of one event arrive
+    in the same fetch but carry their own publication times.
+    """
     digest = key.ljust(64, "0")[:64]
     result = await conn.execute(
         text(
             "INSERT INTO news"
             " (uuid_from_elements, url_hash, url, title, snippet, source,"
             "  published_at, fetched_at)"
-            " VALUES (:h, :h, :url, :title, '', 'reuters', :fetched_at, :fetched_at)"
+            " VALUES (:h, :h, :url, :title, '', :source, :published_at, :fetched_at)"
             " RETURNING id"
         ),
         {
             "h": digest,
             "url": f"https://example.com/{key}",
-            "title": f"headline {key}",
+            "title": title or f"headline {key}",
+            "source": source,
+            "published_at": published_at or fetched_at,
             "fetched_at": fetched_at,
         },
     )
@@ -77,6 +104,9 @@ async def insert_classification(
     news_id: int,
     created_at: datetime,
     asset: str | None,
+    direction: str | None = None,
+    latency_ms: int = DEFAULT_LATENCY_MS,
+    model: str = "gpt-4o-mini",
 ) -> int:
     """Stage-1 verdict. `asset=None` is the classifier saying "nothing tradeable"."""
     result = await conn.execute(
@@ -84,10 +114,54 @@ async def insert_classification(
             "INSERT INTO news_classifications"
             " (news_id, asset, direction, confidence, model, raw_response,"
             "  latency_ms, cost_usd, created_at)"
-            " VALUES (:news_id, :asset, NULL, NULL, 'gpt-4o-mini', '{}'::jsonb,"
-            "  10, 0, :created_at) RETURNING id"
+            " VALUES (:news_id, :asset, :direction, NULL, :model, '{}'::jsonb,"
+            "  :latency_ms, 0, :created_at) RETURNING id"
         ),
-        {"news_id": news_id, "asset": asset, "created_at": created_at},
+        {
+            "news_id": news_id,
+            "asset": asset,
+            "direction": direction,
+            "model": model,
+            "latency_ms": latency_ms,
+            "created_at": created_at,
+        },
+    )
+    return int(result.scalar_one())
+
+
+async def insert_llm_call(
+    conn: AsyncConnection,
+    *,
+    news_id: int,
+    created_at: datetime,
+    decision: str,
+    model: str = "gpt-4o-mini",
+    cost_usd: str = "0",
+    run_id: int | None = None,
+    synthesis_id: int | None = None,
+) -> int:
+    """One row of the spend ledger.
+
+    `decision` is what the pipeline stamped the call with — `classifier`,
+    `consilium_turn`, `relevant`/`irrelevant` for the filter — and it is also
+    the only link between a classification and the run it happened in.
+    """
+    result = await conn.execute(
+        text(
+            "INSERT INTO llm_calls"
+            " (news_id, model, decision, cost_usd, created_at, run_id, synthesis_id)"
+            " VALUES (:news_id, :model, :decision, CAST(:cost_usd AS numeric),"
+            "  :created_at, :run_id, :synthesis_id) RETURNING id"
+        ),
+        {
+            "news_id": news_id,
+            "model": model,
+            "decision": decision,
+            "cost_usd": cost_usd,
+            "created_at": created_at,
+            "run_id": run_id,
+            "synthesis_id": synthesis_id,
+        },
     )
     return int(result.scalar_one())
 
@@ -127,6 +201,8 @@ async def insert_synthesis(
     decision: str | None,
     direction: str | None = None,
     signal_id: int | None = None,
+    latency_ms: int = DEFAULT_LATENCY_MS,
+    model: str = "consilium",
 ) -> int:
     """One `asset_synthesis` row.
 
@@ -143,7 +219,8 @@ async def insert_synthesis(
             " (tick_id, asset, signal_id, direction, confidence, rationale, model,"
             "  raw_response, latency_ms, cost_usd, degraded, created_at)"
             " VALUES (:tick_id, :asset, :signal_id, :direction, NULL, NULL,"
-            "  'consilium', CAST(:raw_response AS jsonb), 10, 0, false, :created_at)"
+            "  :model, CAST(:raw_response AS jsonb), :latency_ms, 0, false,"
+            "  :created_at)"
             " RETURNING id"
         ),
         {
@@ -151,6 +228,8 @@ async def insert_synthesis(
             "asset": asset,
             "signal_id": signal_id,
             "direction": direction,
+            "model": model,
+            "latency_ms": latency_ms,
             "raw_response": raw_response,
             "created_at": created_at,
         },

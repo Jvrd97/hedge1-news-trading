@@ -1,6 +1,6 @@
-// [review:need-review] selfreview-02
+// [review:need-review] selfreview-03
 // summary: typed client for /api/reports — list the stored reports, open one,
-// and collect one by hand over an explicit window.
+// collect one by hand, and read the six metric groups a report carries.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
@@ -33,6 +33,117 @@ export interface ReasonCount {
   count: number;
 }
 
+/** How many stage-1 classifications carried one direction. */
+export interface DirectionCount {
+  direction: string;
+  count: number;
+}
+
+/** One asset in one run where the two analysis stages disagreed. */
+export interface DivergenceCase {
+  kind: string;
+  run_id: number;
+  asset: string;
+  synthesis_id: number;
+  stage1: DirectionCount[];
+  stage2: string;
+  created_at: string;
+}
+
+export interface Divergence {
+  /** Every synthesis in the period; `agreed` plus the kinds add back up to it. */
+  compared: number;
+  agreed: number;
+  by_kind: { kind: string; count: number }[];
+  cases: DivergenceCase[];
+  /** The case list was cut, not the counters. */
+  truncated: boolean;
+}
+
+/** Articles the period treated as separate facts about one event. */
+export interface DuplicateCluster {
+  source: string;
+  asset: string;
+  size: number;
+  first_published_at: string;
+  last_published_at: string;
+  sample_title: string;
+}
+
+export interface Duplicates {
+  /** How close in time two articles must be to count as one story. */
+  window_minutes: number;
+  news: number;
+  stories: number;
+  duplicates: number;
+  duplicate_pct: number | null;
+  clusters: DuplicateCluster[];
+  truncated: boolean;
+}
+
+/** Spend under one key — a stage, or a model. Money is a string, never a float. */
+export interface CostBucket {
+  key: string;
+  calls: number;
+  cost_usd: string;
+}
+
+export interface RunCost {
+  run_id: number;
+  calls: number;
+  cost_usd: string;
+}
+
+export interface Cost {
+  total_usd: string;
+  calls: number;
+  by_stage: CostBucket[];
+  by_model: CostBucket[];
+  by_run: RunCost[];
+  /** Inside the total, outside `by_run`: calls written with no run stamp. */
+  unattributed_usd: string;
+  per_run_usd: string | null;
+  per_signal_usd: string | null;
+  per_trade_usd: string | null;
+  truncated: boolean;
+}
+
+export interface StageLatency {
+  stage: string;
+  calls: number;
+  total_ms: number;
+  avg_ms: number | null;
+  max_ms: number | null;
+}
+
+/** `run_id` is set only for a synthesis; a classification does not carry one. */
+export interface SlowCall {
+  stage: string;
+  model: string;
+  latency_ms: number;
+  created_at: string;
+  run_id: number | null;
+  asset: string | null;
+  news_id: number | null;
+}
+
+export interface Speed {
+  runs: number;
+  finished_runs: number;
+  /** Still in flight when the report was collected — counted, never timed. */
+  unfinished_runs: number;
+  total_run_ms: number;
+  avg_run_ms: number | null;
+  max_run_ms: number | null;
+  by_stage: StageLatency[];
+  slowest_calls: SlowCall[];
+}
+
+/**
+ * The metrics blob as stored. The four groups added in slice 03 are optional:
+ * reports collected before it exist in the table and carry only the first two,
+ * and a missing group is "not collected then", not an empty one.
+ */
 export interface ReportMetrics {
   period_start: string;
   period_end: string;
@@ -43,6 +154,10 @@ export interface ReportMetrics {
     by_reason: ReasonCount[];
     veto_verdicts: number;
   };
+  divergence?: Divergence;
+  duplicates?: Duplicates;
+  cost?: Cost;
+  speed?: Speed;
 }
 
 export interface Report extends ReportSummary {
