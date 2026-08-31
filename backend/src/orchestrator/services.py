@@ -480,10 +480,20 @@ async def _run_phase2_synth(
             has_veto=verdict.has_veto,
         )
 
+    # One line per tick answering "why no signal": which assets entered the
+    # wave and how each ended. Previously every rejection logged separately
+    # and nothing tied them together.
+    outcomes: dict[str, str] = {}
+
     def _on_complete(
         asset: str, outcome: Outcome, inputs: SynthInputs | None
     ) -> None:
         progress.wave2_finish(asset)
+        outcomes[asset] = (
+            outcome.error
+            if outcome.error is not None
+            else (outcome.synthesis.direction if outcome.synthesis else "no_synthesis")
+        )
         if outcome.error is not None:
             logger.warning(
                 "phase2_synth_outcome_error asset=%s tick_id=%d error=%s",
@@ -548,6 +558,15 @@ async def _run_phase2_synth(
         on_complete=_on_complete,
         on_turn=_on_turn,
         on_verdict=_on_verdict,
+    )
+    considered = [a for a, items in classifications_by_asset.items() if items]
+    logger.info(
+        "phase2_synth_summary tick_id=%d considered=%d outcomes=%s skipped=%s",
+        tick_id,
+        len(considered),
+        # e.g. {'GOLD': 'BUY', 'TSLA': 'NONE'}
+        outcomes or "{}",
+        [a for a in considered if a not in outcomes] or "none",
     )
 
 

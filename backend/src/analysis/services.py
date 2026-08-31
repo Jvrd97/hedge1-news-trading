@@ -737,12 +737,22 @@ class AnalysisServiceImpl:
                 )
                 raise
 
+        # Everything needed to answer "why did this tick produce no signal"
+        # without opening a SQL client: the tag the aggregator chose, how long
+        # the seats talked, who actually voted, and whether the critic vetoed.
+        raw = synthesis.raw_response or {}
         logger.info(
-            "synthesize: tick=%d asset=%s direction=%s confidence=%s",
+            "synthesize: tick=%d asset=%s direction=%s confidence=%s "
+            "reason=%s turns=%d voted=%s veto=%s degraded=%s",
             tick_id,
             asset,
             synthesis.direction,
             synthesis.confidence,
+            raw.get("decision"),
+            len(consilium.turns),
+            ",".join(v.agent for v in consilium.verdicts) or "none",
+            any(v.has_veto for v in consilium.verdicts),
+            consilium.degraded_reason or "no",
         )
         return Outcome.ok(synthesis=replace(synthesis, signal_id=signal_id))
 

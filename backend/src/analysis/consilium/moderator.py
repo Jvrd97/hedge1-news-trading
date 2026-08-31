@@ -357,8 +357,17 @@ class Moderator:
             tp = coordinator_vote.take_profit_price
             sl = coordinator_vote.stop_loss_price
             if entry is None or tp is None or sl is None:
-                # No usable price levels — cannot open a position.
+                # No usable price levels — cannot open a position. The reason
+                # tag has to follow: leaving it at "majority" recorded a
+                # decision the consilium never took (run11-21).
+                logger.warning(
+                    "consilium %s: majority %s dropped to NONE — coordinator "
+                    "returned no entry/TP/SL",
+                    asset,
+                    direction,
+                )
                 direction = "NONE"
+                decision_reason = "prices_missing"
                 entry = tp = sl = None
         else:
             entry = tp = sl = None
