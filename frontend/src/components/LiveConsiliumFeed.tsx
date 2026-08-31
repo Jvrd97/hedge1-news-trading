@@ -121,6 +121,96 @@ function CopyButton({
   );
 }
 
+/** One asset's discussion: its own scroll box and its own auto-scroll. */
+function AssetColumn({
+  asset,
+  turns,
+  verdicts,
+  collapsed,
+  onToggle,
+}: {
+  asset: string;
+  turns: PipelineConsiliumTurn[];
+  verdicts: PipelineConsiliumVerdict[];
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const tailRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!collapsed) {
+      tailRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [turns.length, collapsed]);
+
+  return (
+    <div className="flex flex-col rounded-md border border-border bg-card/30">
+      <div className="flex items-center gap-2 border-b px-2 py-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        <button
+          type="button"
+          onClick={onToggle}
+          className="flex items-center gap-1 text-foreground hover:text-primary"
+          title={collapsed ? "Expand" : "Collapse"}
+        >
+          <span className="font-mono text-[10px]">{collapsed ? "▸" : "▾"}</span>
+          {asset}
+          <span className="font-mono text-muted-foreground">
+            ({turns.length})
+          </span>
+        </button>
+        {verdicts.map((v) => {
+          const tone = toneFor(v.agent);
+          return (
+            <span
+              key={`${v.agent}-verdict`}
+              className={`rounded px-1.5 py-0.5 font-mono ${tone.badge}`}
+              title={`${tone.label} verdict`}
+            >
+              {v.direction ?? "NONE"}
+              {v.has_veto ? " · VETO" : ""}
+            </span>
+          );
+        })}
+        <CopyButton
+          text={transcriptAsText(turns, verdicts)}
+          label="Copy"
+          className="ml-auto"
+        />
+      </div>
+      {collapsed ? null : (
+        <ol className="max-h-96 space-y-3 overflow-y-auto p-2">
+          {turns.map((t) => {
+            const tone = toneFor(t.agent);
+            return (
+              <li
+                key={`${t.asset}-${t.agent}-${t.turn_idx}`}
+                className={`rounded-md border border-l-4 bg-muted/20 text-xs ${tone.border}`}
+              >
+                <div className="flex items-center gap-2 border-b px-3 py-1.5 font-mono text-muted-foreground">
+                  <span>#{t.turn_idx}</span>
+                  <span className={`rounded px-1.5 py-0.5 ${tone.badge}`}>
+                    {tone.label}
+                  </span>
+                  <span>· {t.role}</span>
+                  <CopyButton
+                    text={turnAsText(t)}
+                    label="Copy"
+                    className="ml-auto"
+                  />
+                </div>
+                <div className="px-3 py-2">
+                  <Markdown>{t.content}</Markdown>
+                </div>
+              </li>
+            );
+          })}
+          <div ref={tailRef} />
+        </ol>
+      )}
+    </div>
+  );
+}
+
 /**
  * Live consilium transcript (consilium-07): renders chat turns streamed into
  * the orchestrator progress snapshot while a tick is synthesizing, grouped by
@@ -129,11 +219,16 @@ function CopyButton({
  * mount this only while `running`.
  */
 export function LiveConsiliumFeed({ turns, verdicts }: LiveConsiliumFeedProps) {
-  const tailRef = useRef<HTMLDivElement | null>(null);
+  // Collapsed per asset, so a finished discussion can be folded away while a
+  // live one keeps streaming next to it.
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    tailRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns.length]);
+  const toggle = (asset: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(asset)) next.add(asset);
+      return next;
+    });
 
   if (turns.length === 0) {
     return (
@@ -150,74 +245,51 @@ export function LiveConsiliumFeed({ turns, verdicts }: LiveConsiliumFeedProps) {
     else verdictsByAsset.set(v.asset, [v]);
   }
 
+  const columns = [...groupByAsset(turns).entries()];
+
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs uppercase tracking-wide text-muted-foreground">
-          Live consilium ({turns.length})
+          Live consilium ({turns.length}) · {columns.length} assets
         </div>
-        <CopyButton
-          text={transcriptAsText(turns, verdicts)}
-          label="Copy all"
-        />
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-[11px] font-normal"
+            onClick={() =>
+              setCollapsed(
+                collapsed.size === columns.length
+                  ? new Set()
+                  : new Set(columns.map(([asset]) => asset)),
+              )
+            }
+          >
+            {collapsed.size === columns.length ? "Expand all" : "Collapse all"}
+          </Button>
+          <CopyButton
+            text={transcriptAsText(turns, verdicts)}
+            label="Copy all"
+          />
+        </div>
       </div>
-      <div className="max-h-80 space-y-6 overflow-y-auto pr-1">
-        {[...groupByAsset(turns).entries()].map(([asset, assetTurns]) => {
-          const assetVerdicts = verdictsByAsset.get(asset) ?? [];
-          return (
-            <div key={asset} className="space-y-3">
-              <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background/95 py-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground backdrop-blur">
-                <span className="text-foreground">{asset}</span>
-                {assetVerdicts.map((v) => {
-                  const tone = toneFor(v.agent);
-                  return (
-                    <span
-                      key={`${v.agent}-verdict`}
-                      className={`rounded px-1.5 py-0.5 font-mono ${tone.badge}`}
-                      title={`${tone.label} verdict`}
-                    >
-                      {v.direction ?? "NONE"}
-                      {v.has_veto ? " · VETO" : ""}
-                    </span>
-                  );
-                })}
-                <CopyButton
-                  text={transcriptAsText(assetTurns, assetVerdicts)}
-                  label="Copy"
-                  className="ml-auto"
-                />
-              </div>
-              <ol className="space-y-3">
-                {assetTurns.map((t) => {
-                  const tone = toneFor(t.agent);
-                  return (
-                    <li
-                      key={`${t.asset}-${t.agent}-${t.turn_idx}`}
-                      className={`rounded-md border border-l-4 bg-muted/20 text-xs ${tone.border}`}
-                    >
-                      <div className="flex items-center gap-2 border-b px-3 py-1.5 font-mono text-muted-foreground">
-                        <span>#{t.turn_idx}</span>
-                        <span className={`rounded px-1.5 py-0.5 ${tone.badge}`}>
-                          {tone.label}
-                        </span>
-                        <span>· {t.role}</span>
-                        <CopyButton
-                          text={turnAsText(t)}
-                          label="Copy"
-                          className="ml-auto"
-                        />
-                      </div>
-                      <div className="px-3 py-2">
-                        <Markdown>{t.content}</Markdown>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          );
-        })}
-        <div ref={tailRef} />
+
+      {/* One column per asset. A single ticker stays full width; beyond that
+          the discussions run side by side instead of one long scroll where
+          GOLD's argument is separated from TSLA's by fifty turns. */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {columns.map(([asset, assetTurns]) => (
+          <AssetColumn
+            key={asset}
+            asset={asset}
+            turns={assetTurns}
+            verdicts={verdictsByAsset.get(asset) ?? []}
+            collapsed={collapsed.has(asset)}
+            onToggle={() => toggle(asset)}
+          />
+        ))}
       </div>
     </section>
   );
