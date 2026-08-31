@@ -32,6 +32,18 @@ COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./alembic.ini
 RUN uv sync --no-dev
 
+# --- Stage 2b: test image ----------------------------------------------------
+# The runtime image installs `--no-dev`, so pytest lives nowhere a server can
+# reach it: `make test` assumed a workstation with uv on PATH, which the deploy
+# host does not have. This variant carries the dev group and the test suite.
+#
+# The suite drives testcontainers, so the container needs the host's Docker
+# socket to start its Postgres as a sibling. See the `test-docker` target.
+FROM python-build AS test
+COPY backend/tests ./tests
+RUN uv sync --frozen || uv sync
+CMD ["uv", "run", "pytest", "-q"]
+
 # --- Stage 3: runtime --------------------------------------------------------
 FROM python:3.14-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \

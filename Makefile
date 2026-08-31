@@ -17,7 +17,7 @@ WEB_PORT ?= $(shell sed -n 's/^WEB_PORT=//p' $(ENV_FILE) 2>/dev/null | tail -1)
 WEB_PORT := $(if $(WEB_PORT),$(WEB_PORT),8555)
 
 
-.PHONY: help up down restart logs migrate sync test lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics deploy claude-check ship
+.PHONY: help up down restart logs migrate sync test test-docker lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics deploy claude-check ship
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -57,8 +57,18 @@ migration:  ## Generate alembic revision; file written to backend/alembic/versio
 sync:  ## Trigger Capital.com account sync (slice 4a verification).
 	$(COMPOSE) --profile cli run --rm hedge1-cli python -m src.cli.main sync-account
 
-test:  ## Run backend test suite (testcontainers Postgres on host).
+test:  ## Run backend test suite (needs uv on PATH — workstation only).
 	cd backend && uv run pytest -q
+
+test-docker:  ## Run the suite inside a container (use this on the deploy host).
+	docker build --target test -f backend/Dockerfile -t hedge1-test .
+	# testcontainers starts Postgres as a sibling container, so the suite needs
+	# the host's Docker socket. --network host lets it reach the mapped port
+	# without host.docker.internal, which Linux does not provide by default.
+	docker run --rm --network host \
+		-v /var/run/docker.sock:/var/run/docker.sock \
+		-e TESTCONTAINERS_RYUK_DISABLED=true \
+		hedge1-test
 
 lint:  ## ruff check + mypy --strict on backend.
 	cd backend && uv run ruff check src tests && uv run mypy --strict src
