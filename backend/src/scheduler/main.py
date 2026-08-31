@@ -1,12 +1,20 @@
-"""hedge1-scheduler — the third entrypoint (ADR-0021).
+# [review:need-review] selfreview-01
+# summary: the scheduler loop now reads job_schedules from the database every
+# iteration and dispatches by job_name instead of firing one hardcoded cron.
+"""hedge1-scheduler — the third entrypoint (ADR-0021, ADR-0025).
 
-A timing-only croniter + asyncio loop that invokes
-`orchestrator.run_hourly_chain` at the top of every hour. It owns no business
-logic, no DB sessions, and no locking — the Postgres advisory lock and all I/O
-live inside `run_hourly_chain`. Run as `python -m src.scheduler.main`.
+A timing-only croniter + asyncio loop. It owns no business logic and no
+locking — the Postgres advisory lock and all trading I/O live inside the job
+handlers. Run as `python -m src.scheduler.main`.
 
-Missed-tick policy (ADR-0021): skip and wait for the next tick. We do not
-catch up. Replicas are capped at 1 in docker-compose; the advisory lock is the
+The cadence comes from the `job_schedules` table, not from a constant
+(ADR-0025). The table is re-read every iteration and the sleep is capped at
+`POLL_INTERVAL_SECONDS`, so an edit made in the settings UI takes effect
+within one poll and never needs a container restart.
+
+Missed-tick policy (ADR-0021): skip and wait for the next slot. We do not
+catch up — `schedules.due_fire_at` drops any slot older than its grace window.
+Replicas are capped at 1 in docker-compose; the advisory lock is the
 defense-in-depth if that is ever violated.
 """
 
@@ -14,60 +22,117 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
-from croniter import croniter
-
 from src.orchestrator.services import run_hourly_chain
+from src.scheduler.schedules import InvalidScheduleError, JobSchedule, due_fire_at, next_run_at
+from src.settings import repo
+from src.shared.db.session import get_sessionmaker
 from src.shared.logging import configure_logging
 
 logger = logging.getLogger(__name__)
 
-# Every 6 hours UTC-aligned at 00/06/12/18 (consilium-01). ADR-0021: the
-# schedule lives in code, not in config or DB.
-CRON_EXPR = "0 */6 * * *"
+# Longest the loop will sleep, however far away the next slot is. This is the
+# worst-case delay between saving a schedule in the UI and the loop honouring
+# it, and it must stay below `schedules.MISSED_TICK_GRACE_SECONDS` so a slot
+# landing between two polls is still recognised as due.
+POLL_INTERVAL_SECONDS = 30.0
+
+# Floor on the sleep. `asyncio.sleep` can return a hair early, which would put
+# the loop just before the slot it is waiting for; without a floor those near
+# misses would re-read the database in a tight spin.
+MIN_SLEEP_SECONDS = 0.5
+
+JobHandler = Callable[[], Awaitable[None]]
+
+# What each `job_name` in `job_schedules` actually runs. A row whose name is
+# missing here is inert: the report jobs are seeded disabled and get their
+# handlers in later slices.
+JOB_HANDLERS: dict[str, JobHandler] = {
+    "hourly_chain": run_hourly_chain,
+}
 
 
-def seconds_until_next_tick(now: datetime) -> float:
-    """Wall-clock seconds from `now` until the next cron firing.
+async def load_schedules() -> list[JobSchedule]:
+    """Every schedule as currently stored. Own session, released immediately."""
+    session_factory = get_sessionmaker()
+    async with session_factory() as session:
+        return await repo.list_schedules(session)
 
-    Recomputed every iteration so the loop tracks the wall clock instead of
-    drifting the way a fixed `asyncio.sleep(3600)` would. `get_next` is
-    strictly future, so calling exactly on the hour returns the *next* hour.
+
+async def record_run(job_name: str, fire_at: datetime) -> None:
+    """Claim a slot for a job before running it, so it cannot fire twice."""
+    session_factory = get_sessionmaker()
+    async with session_factory() as session:
+        await repo.record_run(session, job_name, fire_at)
+
+
+def sleep_seconds(schedules: list[JobSchedule], now: datetime) -> float:
+    """How long to sleep: until the earliest next run, capped at the poll.
+
+    A schedule that cannot be read is ignored rather than fatal — the loop
+    still has to serve the jobs whose rows are fine.
     """
-    next_run: datetime = croniter(CRON_EXPR, now).get_next(datetime)
-    return (next_run - now).total_seconds()
+    soonest = POLL_INTERVAL_SECONDS
+    for schedule in schedules:
+        try:
+            upcoming = next_run_at(schedule, now)
+        except InvalidScheduleError:
+            continue
+        if upcoming is None:
+            continue
+        soonest = min(soonest, (upcoming - now).total_seconds())
+    return max(soonest, MIN_SLEEP_SECONDS)
 
 
-async def _run_tick() -> None:
-    """Run one hourly chain.
+async def run_due_jobs(schedules: list[JobSchedule], now: datetime) -> None:
+    """Run every job whose slot has just passed and is still unclaimed."""
+    for schedule in schedules:
+        try:
+            fire_at = due_fire_at(schedule, now)
+        except InvalidScheduleError:
+            logger.exception("schedule_unreadable", extra={"job_name": schedule.job_name})
+            continue
+        if fire_at is None:
+            continue
+        await record_run(schedule.job_name, fire_at)
+        await _run_job(schedule.job_name, fire_at)
+
+
+async def _run_job(job_name: str, fire_at: datetime) -> None:
+    """Run one job's handler.
 
     A failure is logged and swallowed — one bad tick must never kill the
-    scheduler loop. The chain itself isolates per-signal failures; this guard
-    catches anything that escapes it (e.g. a DB outage).
+    scheduler loop. Each handler isolates its own per-item failures; this
+    guard catches whatever escapes them (e.g. a DB outage).
     """
-    logger.info("tick_started")
+    handler = JOB_HANDLERS.get(job_name)
+    if handler is None:
+        logger.warning("job_has_no_handler", extra={"job_name": job_name})
+        return
+
+    logger.info("tick_started", extra={"job_name": job_name, "fire_at": fire_at.isoformat()})
     try:
-        await run_hourly_chain()
-        logger.info("tick_finished")
+        await handler()
+        logger.info("tick_finished", extra={"job_name": job_name})
     except Exception:
-        logger.exception("hourly_chain_failed")
+        logger.exception("job_failed", extra={"job_name": job_name})
 
 
 async def run_scheduler() -> None:
-    """Sleep until the next tick, run it, repeat forever."""
-    logger.info(
-        "scheduler_started",
-        extra={
-            "cron_expr": CRON_EXPR,
-            "next_tick_seconds": seconds_until_next_tick(datetime.now(UTC)),
-        },
-    )
+    """Re-read the schedules, run what is due, sleep, repeat forever."""
+    logger.info("scheduler_started", extra={"poll_interval_seconds": POLL_INTERVAL_SECONDS})
     while True:
-        sleep_for = seconds_until_next_tick(datetime.now(UTC))
-        if sleep_for > 0:
-            await asyncio.sleep(sleep_for)
-        await _run_tick()
+        try:
+            schedules = await load_schedules()
+        except Exception:
+            # A database blip must not end the loop; retry on the next poll.
+            logger.exception("schedules_unreadable")
+            schedules = []
+
+        await run_due_jobs(schedules, datetime.now(UTC))
+        await asyncio.sleep(sleep_seconds(schedules, datetime.now(UTC)))
 
 
 def main() -> None:

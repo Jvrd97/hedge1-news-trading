@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+# [review:need-review] selfreview-01
+# summary: dashboard API; the hourly-chain schedule view now reads the
+# job_schedules row instead of the removed CRON_EXPR constant.
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,7 +84,8 @@ from src.portfolio.api import (
     list_account_snapshots,
     portfolio_service_cm,
 )
-from src.scheduler.main import CRON_EXPR
+from src.scheduler.schedules import InvalidScheduleError, next_run_at
+from src.settings import repo as settings_repo
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -767,29 +770,48 @@ class ScheduleResult(BaseModel):
     """Hourly-chain schedule view for the dashboard: where we are in the cron."""
 
     cron_expr: str
-    next_run: str  # ISO-8601 UTC of the next firing
+    timezone: str
+    enabled: bool
+    next_run: str | None  # ISO-8601 UTC of the next firing; None when disabled
     last_run_started_at: str | None
     last_run_finished_at: str | None
-    seconds_until_next: float
+    seconds_until_next: float | None
+
+
+HOURLY_CHAIN_JOB = "hourly_chain"
 
 
 @router.get("/orchestrator/schedule", response_model=ScheduleResult)
-async def get_schedule() -> ScheduleResult:
-    """Compute next-firing time of the hourly chain on demand.
+async def get_schedule(session: AsyncSession = Depends(get_session)) -> ScheduleResult:
+    """Next firing of the hourly chain, derived from the stored schedule.
 
-    The cron expression is the single source of truth (ADR-0021) — we re-derive
-    next_run from it rather than caching, so wall-clock drift can't desync the
-    dashboard countdown from the scheduler.
+    The `job_schedules` row is the single source of truth (ADR-0025) — the same
+    row the scheduler reads. next_run is re-derived per request rather than
+    cached, so wall-clock drift cannot desync the countdown from the scheduler.
     """
+    schedules = {s.job_name: s for s in await settings_repo.list_schedules(session)}
+    schedule = schedules.get(HOURLY_CHAIN_JOB)
+    if schedule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"no schedule row for {HOURLY_CHAIN_JOB!r}",
+        )
+
     now = datetime.now(UTC)
-    next_run: datetime = croniter(CRON_EXPR, now).get_next(datetime)
+    try:
+        next_run = next_run_at(schedule, now)
+    except InvalidScheduleError:
+        # A row edited straight in SQL must not 500 the whole dashboard.
+        next_run = None
     snap = progress.snapshot()
     return ScheduleResult(
-        cron_expr=CRON_EXPR,
-        next_run=next_run.isoformat(),
+        cron_expr=schedule.cron_expr,
+        timezone=schedule.timezone,
+        enabled=schedule.enabled,
+        next_run=next_run.isoformat() if next_run else None,
         last_run_started_at=snap.get("started_at"),
         last_run_finished_at=snap.get("finished_at"),
-        seconds_until_next=(next_run - now).total_seconds(),
+        seconds_until_next=(next_run - now).total_seconds() if next_run else None,
     )
 
 

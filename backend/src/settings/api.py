@@ -1,23 +1,28 @@
-# [review:need-review] consilium-runtime-settings
-# summary: GET/PUT the consilium seat models and effort levels behind
-# /api/settings/consilium.
-"""FastAPI router for the runtime consilium settings.
+# [review:need-review] selfreview-01
+# summary: GET/PUT the consilium seats behind /api/settings/consilium plus the
+# job schedules behind /api/settings/schedules.
+"""FastAPI router for the runtime settings the UI edits.
 
 GET returns what the next tick will use — the stored row, or the env defaults
-when nothing has been saved yet. PUT replaces all three seats at once: a
-partial write would leave the panel showing a mix of old and new values.
+when nothing has been saved yet. PUT replaces all three consilium seats at
+once: a partial write would leave the panel showing a mix of old and new
+values. Schedules are addressed one job at a time, since they are independent
+of each other.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.scheduler.schedules import InvalidScheduleError, JobSchedule, next_run_at
 from src.settings import repo
 from src.settings.defaults import consilium_defaults
+from src.settings.models import CRON_EXPR_MAX_LENGTH, TIMEZONE_MAX_LENGTH
 from src.settings.repo import EFFORT_LEVELS, ConsiliumConfig, SeatConfig
 from src.shared.config import get_settings
 from src.shared.db.session import get_session
@@ -87,3 +92,85 @@ async def write_consilium_settings(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     return ConsiliumSettingsDTO.from_config(stored)
+
+
+class ScheduleDTO(BaseModel):
+    """One job schedule as the settings panel sees it.
+
+    `next_run_at` is derived, never stored: it is the answer the operator is
+    actually after when editing a cron expression, and it is `None` for a
+    disabled job or for a row too corrupt to read.
+    """
+
+    job_name: str
+    cron_expr: str
+    timezone: str
+    enabled: bool
+    last_run_at: datetime | None
+    next_run_at: datetime | None
+
+    @classmethod
+    def from_schedule(cls, schedule: JobSchedule, now: datetime) -> ScheduleDTO:
+        return cls(
+            job_name=schedule.job_name,
+            cron_expr=schedule.cron_expr,
+            timezone=schedule.timezone,
+            enabled=schedule.enabled,
+            last_run_at=schedule.last_run_at,
+            next_run_at=_next_run_or_none(schedule, now),
+        )
+
+
+class ScheduleUpdateDTO(BaseModel):
+    """The three fields an operator may change. The job name is the URL."""
+
+    cron_expr: str = Field(min_length=1, max_length=CRON_EXPR_MAX_LENGTH)
+    timezone: str = Field(min_length=1, max_length=TIMEZONE_MAX_LENGTH)
+    enabled: bool
+
+
+def _next_run_or_none(schedule: JobSchedule, now: datetime) -> datetime | None:
+    """Next firing, or `None` if this row cannot produce one.
+
+    A row written through this API always validates; one edited straight in
+    SQL might not, and a single bad row must not blank the whole panel.
+    """
+    try:
+        return next_run_at(schedule, now)
+    except InvalidScheduleError:
+        return None
+
+
+@router.get("/schedules", response_model=list[ScheduleDTO])
+async def read_schedules(
+    session: AsyncSession = Depends(get_session),
+) -> list[ScheduleDTO]:
+    """Every job schedule, with the moment each one fires next."""
+    now = datetime.now(UTC)
+    return [ScheduleDTO.from_schedule(s, now) for s in await repo.list_schedules(session)]
+
+
+@router.put("/schedules/{job_name}", response_model=ScheduleDTO)
+async def write_schedule(
+    job_name: str,
+    payload: ScheduleUpdateDTO,
+    session: AsyncSession = Depends(get_session),
+) -> ScheduleDTO:
+    """Rewrite one schedule; the scheduler picks it up without a restart."""
+    try:
+        updated = await repo.update_schedule(
+            session,
+            job_name,
+            cron_expr=payload.cron_expr,
+            timezone=payload.timezone,
+            enabled=payload.enabled,
+        )
+    except InvalidScheduleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown job: {job_name!r}"
+        )
+    return ScheduleDTO.from_schedule(updated, datetime.now(UTC))

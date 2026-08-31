@@ -393,3 +393,51 @@ Postgres, autouse на сессию) роняет любой прогон. Юн�
 и `test_consilium_live_stream_integration.py::test_run_synth_wave_streams_turns_into_progress`
 падали до правки — проверено прогоном на `git stash`. `ruff check src tests` и
 `mypy --strict src` чисты.
+
+## 2026-08-31 — selfreview-01
+
+Расписание переехало из константы `CRON_EXPR` в таблицу `job_schedules`.
+Планировщик перечитывает её каждую итерацию и спит не дольше 30 секунд,
+поэтому правка во вкладке Settings подхватывается без рестарта контейнера.
+
+Три вещи, которые стоит проверить внимательно.
+
+Смысл `last_run_at` — это слот cron, для которого задача запустилась, а не
+момент окончания прогона. Отметка ставится **до** вызова обработчика: иначе
+часовой прогон успел бы стартовать второй раз на следующем опросе.
+
+Политика пропущенного тика из ADR-0021 держится на окне
+`MISSED_TICK_GRACE_SECONDS = 90` в `scheduler/schedules.py`. Окно обязано быть
+шире интервала опроса (30 с), иначе слот, попавший между двумя опросами,
+потерялся бы; и заметно уже самой частой каденции, иначе тик, пропущенный за
+время простоя, воскрес бы часом позже. Пара констант связана — правка одной без
+другой ломает инвариант, и на это есть тест.
+
+Планировщик получил зависимость от БД на пути таймингов. Сбой чтения
+логируется и цикл продолжает работу; нечитаемая строка (cron или зона, правленые
+прямо в SQL) пропускается, остальные задачи идут дальше.
+
+Тронуто файлов: 13 (7 new, 6 mod).
+
+| Файл | | Что |
+|---|---|---|
+| `src/scheduler/schedules.py` | new | расписание как доменное понятие: валидация cron и зоны, следующий запуск по местным часам, окно пропущенного тика |
+| `alembic/versions/d8e9f0a1b2c3_job_schedules.py` | new | таблица `job_schedules` + засев трёх строк; `downgrade` дропает таблицу |
+| `tests/unit/test_scheduler_schedules.py` | new | 20 тестов: обе стороны перехода на летнее время, невалидный cron, незнакомая зона, `enabled: false`, отказ догонять |
+| `tests/unit/test_scheduler.py` | mod | переписан под цикл, читающий БД: диспетчеризация по `job_name`, потолок сна, живучесть при мёртвой БД |
+| `tests/integration/test_scheduler_reads_db.py` | new | планировщик на настоящей таблице: запуск по строке, правка без рестарта, 20:00 по Берлину летом и зимой |
+| `tests/integration/test_settings_schedules.py` | new | засев миграции, валидация на записи, `record_run`, эндпоинты списка и обновления |
+| `tests/integration/test_job_schedules_migration.py` | new | обратимость: down на одну ревизию, таблицы нет, up — три строки на месте |
+| `src/scheduler/main.py` | mod | `CRON_EXPR` удалена; цикл читает `job_schedules`, диспетчеризует через `JOB_HANDLERS`, спит не дольше `POLL_INTERVAL_SECONDS` |
+| `src/settings/models.py` | mod | ORM-модель `JobScheduleRow` рядом с `ConsiliumSettings` |
+| `src/settings/repo.py` | mod | `list_schedules` / `update_schedule` / `record_run` по образцу консилиума |
+| `src/settings/api.py` | mod | `GET /api/settings/schedules`, `PUT /api/settings/schedules/{job_name}`; невалидный cron и зона → 422, неизвестная задача → 404 |
+| `src/dashboard/router.py` | mod | `/orchestrator/schedule` берёт строку из БД вместо удалённой константы; `next_run` стал nullable |
+| `frontend/src/api/schedules.ts`, `frontend/src/pages/SettingsPage.tsx` | new / mod | редактор трёх расписаний во вкладке Settings с вычисленным временем следующего запуска |
+
+`ruff check src tests` и `mypy --strict src` чисты. Новых тестов 60, все зелёные.
+Вся сюита: 48 падений — те же самые 48, что падают на чистом HEAD (сверено
+прогоном в отдельном worktree, множества имён совпадают побайтно). Плюс
+`tests/unit/test_qwen_client.py` не собирается — импортирует удалённый
+`src.analysis.adapters.qwen`, поломка досталась от прошлых коммитов и роняет
+сбор всей сюиты; прогоны делались с `--ignore` на этот файл.

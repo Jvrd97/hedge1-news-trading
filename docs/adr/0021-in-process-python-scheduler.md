@@ -1,8 +1,9 @@
 # ADR-0021: In-process Python scheduler (third entrypoint) — partially supersedes ADR-0010
 
-- **Status**: Accepted
+- **Status**: Accepted, partially superseded by [`0025-job-schedules-in-db.md`](0025-job-schedules-in-db.md)
 - **Date**: 2026-05-13
 - **Supersedes (in part)**: [`0010-two-entrypoints.md`](0010-two-entrypoints.md)
+- **Superseded (in part) by**: [`0025-job-schedules-in-db.md`](0025-job-schedules-in-db.md) (2026-08-31) — расписание переехало из константы `CRON_EXPR` в таблицу `job_schedules`. Заменены два пункта: «hardcoded cron expression in the module» в разделе Decision и запрет «Schedule configuration in env vars or DB» в разделе «What this rules out». Всё остальное — отдельный процесс, одна реплика, отсутствие очередей и брокеров, политика пропущенного тика — остаётся в силе.
 
 ## Context
 

@@ -1,3 +1,6 @@
+// [review:need-review] selfreview-01
+// summary: pipeline card shows the stored schedule's zone and disabled state;
+// the countdown target may now be null.
 /**
  * Single-screen dashboard: composes existing endpoints into one overview.
  *
@@ -121,7 +124,7 @@ const DECISION_COLORS: Record<string, string> = {
 
 // ── live countdown for the next hourly tick ────────────────────────────────
 
-function useCountdown(targetIso: string | undefined) {
+function useCountdown(targetIso: string | null | undefined) {
   // Re-render once a second so the visible mm:ss ticks down; we re-fetch the
   // backend value every 10s separately to avoid clock drift compounding.
   const [tick, setTick] = useState(0);
@@ -322,7 +325,9 @@ function PipelineCard() {
           </div>
         </div>
         <CardDescription className="text-xs">
-          Hourly chain · cron {schedule?.cron_expr ?? "—"}
+          Hourly chain · cron {schedule?.cron_expr ?? "—"} ·{" "}
+          {schedule?.timezone ?? "—"}
+          {schedule && !schedule.enabled ? " · disabled" : ""}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

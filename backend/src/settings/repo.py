@@ -1,21 +1,28 @@
-# [review:need-review] consilium-runtime-settings
-# summary: read/write the single consilium_settings row, seeding it from env
-# defaults on first read.
-"""Persistence for the runtime consilium configuration.
+# [review:need-review] selfreview-01
+# summary: persistence for runtime settings — the consilium singleton plus the
+# job_schedules rows the scheduler reads and the settings UI edits.
+"""Persistence for the runtime configuration the UI edits.
 
-`load()` is the only reader the pipeline needs: it returns the stored row, or
-seeds one from the env defaults when the table is still empty, so a fresh
-deployment behaves exactly like it did before the settings UI existed.
+Two shapes share this module because they share a habit: the row is the source
+of truth at run time, and reading it is cheap enough to do on every tick.
+
+`load()` is the only consilium reader the pipeline needs — it returns the
+stored row, or seeds one from the env defaults when the table is still empty,
+so a fresh deployment behaves exactly like it did before the settings UI
+existed. `list_schedules()` is its counterpart for the scheduler: the rows are
+seeded by the migration, so there is nothing to fall back to.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.settings.models import SINGLETON_ID, ConsiliumSettings
+from src.scheduler.schedules import JobSchedule, validate
+from src.settings.models import SINGLETON_ID, ConsiliumSettings, JobScheduleRow
 
 # Effort levels the Claude CLI accepts for `--effort`; None means "omit the
 # flag". Anything outside this set is rejected before it reaches the CLI.
@@ -89,4 +96,68 @@ def _to_config(row: ConsiliumSettings) -> ConsiliumConfig:
         coordinator=SeatConfig(row.coordinator_model, row.coordinator_effort),
         analyst=SeatConfig(row.analyst_model, row.analyst_effort),
         critic=SeatConfig(row.critic_model, row.critic_effort),
+    )
+
+
+async def list_schedules(session: AsyncSession) -> list[JobSchedule]:
+    """Every job schedule, ordered by name so the UI list never reshuffles."""
+    rows = (
+        await session.execute(select(JobScheduleRow).order_by(JobScheduleRow.job_name))
+    ).scalars()
+    return [_to_schedule(row) for row in rows]
+
+
+async def update_schedule(
+    session: AsyncSession,
+    job_name: str,
+    *,
+    cron_expr: str,
+    timezone: str,
+    enabled: bool,
+) -> JobSchedule | None:
+    """Rewrite one schedule; `None` when no such job exists.
+
+    Validation runs before the write so an unparseable expression can never
+    reach the scheduler loop. Rows are seeded by the migration and jobs need a
+    handler in code, so an unknown name is a caller error, not a row to create.
+    """
+    validate(cron_expr, timezone)
+
+    row = await session.get(JobScheduleRow, job_name)
+    if row is None:
+        return None
+    row.cron_expr = cron_expr
+    row.timezone = timezone
+    row.enabled = enabled
+    row.updated_at = datetime.now(UTC)
+    await session.commit()
+
+    stored = (
+        await session.execute(
+            select(JobScheduleRow).where(JobScheduleRow.job_name == job_name)
+        )
+    ).scalar_one()
+    return _to_schedule(stored)
+
+
+async def record_run(session: AsyncSession, job_name: str, fire_at: datetime) -> None:
+    """Stamp the slot a job just fired for.
+
+    Written before the job runs: a long run must not leave the slot unclaimed
+    and fire a second time on the next poll.
+    """
+    row = await session.get(JobScheduleRow, job_name)
+    if row is None:
+        return
+    row.last_run_at = fire_at
+    await session.commit()
+
+
+def _to_schedule(row: JobScheduleRow) -> JobSchedule:
+    return JobSchedule(
+        job_name=row.job_name,
+        cron_expr=row.cron_expr,
+        timezone=row.timezone,
+        enabled=row.enabled,
+        last_run_at=row.last_run_at,
     )
