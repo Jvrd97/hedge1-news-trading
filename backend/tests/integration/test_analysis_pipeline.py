@@ -180,8 +180,10 @@ async def test_relevant_news_produces_classification_only(test_engine: AsyncEngi
         classifications = list((await session.execute(select(NewsClassification))).scalars())
         signals = list((await session.execute(select(Signal))).scalars())
 
-    assert len(calls) == 1
-    assert calls[0].decision == "relevant"
+    # Two rows now: the filter verdict and the classification. The classifier
+    # used to write only into `news_classifications`, so the daily budget —
+    # which reads `llm_calls` — never saw its spend (run11-19).
+    assert {c.decision for c in calls} == {"relevant", "classifier"}
     assert len(classifications) == 1
     assert classifications[0].asset == "US500"
     assert classifications[0].direction == "BUY"

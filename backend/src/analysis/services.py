@@ -299,7 +299,11 @@ class AnalysisServiceImpl:
         # Open a fresh session for the persistence step so a retry has a
         # clean transactional baseline.
         return await self._persist_classification(
-            news_id=news_id, result=result, filter_outcome=filter_outcome, attempt=1
+            news_id=news_id,
+            result=result,
+            filter_outcome=filter_outcome,
+            attempt=1,
+            tick_id=tick_id,
         )
 
     async def run_filter_and_classify_wave(
@@ -579,6 +583,7 @@ class AnalysisServiceImpl:
         result: Classification,
         filter_outcome: FilterOutcome | None,
         attempt: int,
+        tick_id: int | None = None,
     ) -> Outcome:
         async with db_semaphore(), self._sessionmaker() as session:
             try:
@@ -593,6 +598,18 @@ class AnalysisServiceImpl:
                     latency_ms=result.latency_ms,
                     cost_usd=result.cost_usd,
                     prompt_text=result.prompt_text,
+                )
+                # The classifier's spend lived only in `news_classifications`,
+                # so `today_cost_usd` — which reads `llm_calls` — seeded the
+                # daily cap short by every classification of the day.
+                await repo.record_llm_call(
+                    session,
+                    news_id=news_id,
+                    model=result.model,
+                    decision="classifier",
+                    cost_usd=result.cost_usd,
+                    raw_response=result.raw_response,
+                    run_id=tick_id,
                 )
                 await session.commit()
             except IntegrityError:
@@ -622,6 +639,7 @@ class AnalysisServiceImpl:
                     result=result,
                     filter_outcome=filter_outcome,
                     attempt=attempt + 1,
+                    tick_id=tick_id,
                 )
             except SQLAlchemyError as exc:
                 await session.rollback()

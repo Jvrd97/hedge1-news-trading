@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -648,10 +648,12 @@ async def period_stats(session: AsyncSession, period: Period, *, threshold: floa
 async def analysis_stats_for_run(session: AsyncSession, run_id: int) -> RunAnalysisStats:
     """LLM cost + news/signal counts for one orchestrator run.
 
-    Cost has two sources:
-      * `llm_calls.cost_usd` for every filter/classifier call with
-        `run_id = run_id` (populated since Slice 0).
-      * `asset_synthesis.cost_usd` for every synth call with `tick_id = run_id`.
+    Cost has two sources, and they overlap: a consilium turn is written both as
+    an `llm_calls` row (carrying `synthesis_id`) and into the synthesis' own
+    `cost_usd` total. Summing both columns counted every turn twice, so the sum
+    here takes only the rows with no `synthesis_id` — filter and classifier —
+    and lets `asset_synthesis` account for the consilium. `llm_calls_count`
+    still counts every row: the double-count was in the money, not the calls.
 
     `news_count` is distinct news_id across `llm_calls` (i.e. how many news
     items the wave-1 fan-out touched in this run). `signals_count` is rows in
@@ -661,7 +663,15 @@ async def analysis_stats_for_run(session: AsyncSession, run_id: int) -> RunAnaly
     llm_agg = (
         await session.execute(
             select(
-                func.coalesce(func.sum(LLMCall.cost_usd), Decimal("0")),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (LLMCall.synthesis_id.is_(None), LLMCall.cost_usd),
+                            else_=Decimal("0"),
+                        )
+                    ),
+                    Decimal("0"),
+                ),
                 func.count(LLMCall.id),
                 func.count(LLMCall.news_id.distinct()),
             ).where(LLMCall.run_id == run_id)
