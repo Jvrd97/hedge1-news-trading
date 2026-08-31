@@ -7,6 +7,7 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -27,6 +28,20 @@ _SEARCH_URL = "https://api.currentsapi.services/v1/search"
 _FREE_TIER_MAX_PAGE_SIZE = 20
 _RATE_LIMIT_RETRIES = 0
 _RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
+
+
+def _publisher_of(item: dict[str, Any]) -> str:
+    """Publisher for one Currents article: its domain, author as a last resort.
+
+    `News.source` feeds the consilium pack, where "Reuters" and "a personal
+    blog" must not read alike. Currents returns no publisher field, so the URL
+    host is the only honest answer.
+    """
+    url = str(item.get("url") or "")
+    host = urlsplit(url).netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host or str(item.get("source") or item.get("author") or "")
 
 
 def _strip_nul(s: str) -> str:
@@ -89,7 +104,16 @@ class CurrentApiClient:
                         response.status_code, label, keyword, response.text[:500],
                     )
                 response.raise_for_status()
-                news_items: list[dict[str, Any]] = response.json().get("news", [])
+                payload = response.json()
+                # A 200 carrying {"status": "error"} would otherwise surface as
+                # a quiet "fetched 0 articles" and look like a slow news hour.
+                if payload.get("status") not in (None, "ok"):
+                    logger.warning(
+                        "currents_api %s kw=%r: HTTP 200 with status=%r msg=%r",
+                        label, keyword, payload.get("status"),
+                        str(payload.get("msg") or payload.get("message"))[:200],
+                    )
+                news_items: list[dict[str, Any]] = payload.get("news", [])
                 logger.info(
                     "currents_api fetched %d articles for %s kw=%r",
                     len(news_items), label, keyword,
@@ -264,7 +288,10 @@ class CurrentApiClient:
                 "description": item.get("description") or "",
                 "published": published,
                 "url": url,
-                "source": item.get("source") or item.get("author") or "",
+                # Currents has no `source` field — the fallback wrote the
+                # author's name into a column every reader takes for the
+                # publisher. The domain is the publisher (run11-24).
+                "source": _publisher_of(item),
                 "url_hash": url_hash,
                 "uuid_from_elements": self.create_uuid_for_news(
                     title=title, published=published, url=url

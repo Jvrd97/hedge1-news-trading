@@ -32,7 +32,9 @@ class AggregatedDecision:
     `direction is None` means no trade (veto, scatter, or split). `confidence`
     is the mean of the agreeing verdicts on a win, else None. `majority_agents`
     lists the agents whose vote formed the win (empty on NONE). `reason` is a
-    short tag for logs/UI: "veto" | "unanimous" | "majority" | "none".
+    short tag for logs/UI: "veto" | "unanimous" | "majority" |
+    "no_votes" (every seat abstained) | "scatter" (votes cast, no majority) |
+    "prices_missing" (majority reached, coordinator returned no levels).
     """
 
     direction: str | None
@@ -72,7 +74,8 @@ def aggregate(
             counts.setdefault(verdict.direction, []).append(verdict)
 
     if not counts:
-        return _none("none")
+        # Nobody named a direction: every seat abstained.
+        return _none("no_votes")
 
     ranked = sorted(counts.items(), key=lambda kv: len(kv[1]), reverse=True)
     top_direction, top_verdicts = ranked[0]
@@ -80,7 +83,10 @@ def aggregate(
     runner_up_count = len(ranked[1][1]) if len(ranked) > 1 else 0
 
     if top_count < _MIN_WINNING_VOTES or top_count <= runner_up_count:
-        return _none("none")
+        # Votes were cast but did not converge — a tie, or a lone dissenter
+        # short of the winning threshold. Distinct from "no_votes": here the
+        # seats disagreed, which is worth telling apart when tuning the rule.
+        return _none("scatter")
 
     confidences = [
         v.confidence for v in top_verdicts if v.confidence is not None
