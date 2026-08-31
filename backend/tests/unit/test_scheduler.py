@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-01
-# summary: unit tests for the scheduler loop reading job_schedules — dispatch by
-# job_name, capped sleep, disabled rows, and survival of bad rows and a dead DB.
+# [review:need-review] selfreview-02
+# summary: unit tests for the scheduler loop reading job_schedules; the wired-
+# handler assertion now expects daily_report alongside hourly_chain.
 """Unit: the scheduler loop. Pure, zero I/O — the repo calls are patched out.
 
 The scheduler is timing-only (ADR-0021): business logic and the advisory lock
@@ -45,9 +45,10 @@ def test_cron_expr_constant_is_gone() -> None:
     assert not hasattr(scheduler_main, "CRON_EXPR")
 
 
-def test_hourly_chain_is_the_only_wired_handler() -> None:
-    # The report jobs are seeded disabled and get handlers in slices 02 and 07.
-    assert set(JOB_HANDLERS) == {"hourly_chain"}
+def test_only_jobs_with_code_behind_them_are_wired() -> None:
+    # `weekly_report` is still seeded disabled and gets its handler in slice 07;
+    # a row without a handler is inert, not an error.
+    assert set(JOB_HANDLERS) == {"hourly_chain", "daily_report"}
 
 
 def test_poll_interval_stays_inside_the_grace_window() -> None:

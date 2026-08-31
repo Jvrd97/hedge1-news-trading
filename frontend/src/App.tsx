@@ -1,3 +1,5 @@
+// [review:need-review] selfreview-02
+// summary: added the Reports route and its nav entry.
 import {
   QueryClient,
   QueryClientProvider,
@@ -18,6 +20,7 @@ import { HealthPage } from "@/pages/HealthPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { NewsPage } from "@/pages/NewsPage";
+import { ReportsPage } from "@/pages/ReportsPage";
 import { RunsPage } from "@/pages/RunsPage";
 import { SignalsPage } from "@/pages/SignalsPage";
 import { TickersPage } from "@/pages/TickersPage";
@@ -43,6 +46,7 @@ type Route =
   | "tickers"
   | "epics"
   | "runs"
+  | "reports"
   | "ai"
   | "account"
   | "logs"
@@ -65,6 +69,7 @@ const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
   { key: "tickers", label: "Tickers" },
   { key: "epics", label: "Epics" },
   { key: "runs", label: "Runs" },
+  { key: "reports", label: "Reports" },
   { key: "ai", label: "AI" },
   { key: "account", label: "Account" },
   { key: "logs", label: "Logs" },
@@ -418,6 +423,8 @@ export function App() {
           <EpicsPage />
         ) : route === "runs" ? (
           <RunsPage />
+        ) : route === "reports" ? (
+          <ReportsPage />
         ) : route === "ai" ? (
           <AiPage />
         ) : route === "account" ? (

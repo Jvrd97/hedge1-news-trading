@@ -1,5 +1,61 @@
 # SESSION_REVIEW — backend
 
+## 2026-08-31 — selfreview-02
+
+Скелет отчётов: таблица `system_reports`, две первые группы метрик, вкладка
+Reports и ручная сборка за произвольное окно. Задача `daily_report` из слайса 01
+включена и получила обработчик.
+
+Тронуто файлов: 16 (12 new, 4 mod).
+
+| Файл | | Что |
+|---|---|---|
+| `src/reports/metrics.py` | new | воронка потерь по шести таблицам и счётчики тегов агрегатора; только `SELECT`, часов внутри нет |
+| `src/reports/models.py` | new | `SystemReport` — период, тип, `metrics` JSONB, `narrative` (пока NULL), `cost_usd` |
+| `src/reports/repo.py` | new | вставка, список «новые сверху», выборка по id; ORM-строка наружу не выходит |
+| `src/reports/services.py` | new | период → метрики → строка; окно дневного прогона и обработчик `daily_report` |
+| `src/reports/api.py` | new | `GET /api/reports`, `GET /api/reports/{id}`, `POST /api/reports/collect` |
+| `alembic/versions/a1c2d3e4f5a6_system_reports.py` | new | создаёт таблицу и включает `daily_report`; `downgrade` отменяет оба действия |
+| `tests/integration/test_reports_metrics_funnel.py` | new | 7 тестов: каждый этап, сужение, полуоткрытый период, пустое окно, доли, детерминированность |
+| `tests/integration/test_reports_metrics_refusals.py` | new | 6 тестов: все теги, фиксированная форма, `unrecorded`, вето по `consilium_verdicts` |
+| `tests/integration/test_reports_services.py` | new | 5 тестов: одна строка на период, JSONB туда-обратно, пустой период, порядок списка, обратный период |
+| `tests/integration/test_reports_api.py` | new | 7 тестов: список, ручная сборка, деталь, 404, 422 на обратный период и чужой тип |
+| `tests/integration/test_system_reports_migration.py` | new | обратимость: down дропает таблицу и гасит задачу, up возвращает оба |
+| `tests/unit/test_reports_daily_job.py` | new | окно дневного прогона, стык соседних окон, диспетчеризация `daily_report` |
+| `tests/integration/conftest.py` | new | движок на тестовой БД и **не**-autouse очистка таблиц конвейера |
+| `tests/integration/_reports_seed.py` | new | засев строк сырым SQL — предмет проверки это SQL, через ту же ORM его мерить нельзя |
+| `src/scheduler/main.py` | mod | `daily_report` в `JOB_HANDLERS`; `weekly_report` по-прежнему инертен |
+| `src/web/main.py` | mod | регистрация роутера отчётов |
+| `frontend/src/api/reports.ts`, `frontend/src/pages/ReportsPage.tsx`, `frontend/src/App.tsx` | new / new / mod | вкладка Reports: список, полный отчёт с двумя таблицами, три окна ручной сборки |
+| `tests/unit/test_scheduler.py`, `tests/integration/test_settings_schedules.py` | mod | два утверждения слайса 01 устарели: обработчиков теперь два, `daily_report` включён |
+
+### На что смотреть ревьюеру
+
+Тег причины отказа **персистится**, но не колонкой: модератор кладёт его в
+`asset_synthesis.raw_response` под ключом `decision`. Метрики читают оттуда —
+это контракт между `analysis` и `reports`, зафиксированный в ADR-0026.
+Переименование ключа ломает отчёты, и об этом скажет только тест.
+
+Синтез без ключа `decision` (одноагентный синтезатор, доконсилиумные строки)
+идёт в корзину `unrecorded`, а не пропадает: сумма счётчиков равна числу
+синтезов за период.
+
+Исполнением считается только `status = 'CONFIRMED'`. Сделка, застрявшая в
+`PENDING` на момент сборки, попадёт в отчёт как потеря и задним числом не
+досчитается — период режется по `created_at`.
+
+Дневной прогон покрывает 24 часа назад от момента запуска, а не календарные
+сутки: задача стоит на 20:00, и календарный день оставил бы вечер вне отчётов.
+
+`tests/integration/conftest.py` заведён впервые. Фикстура очистки **не**
+autouse намеренно — остальная интеграционная сюита засевает те же таблицы.
+
+`ruff check src tests` и `mypy --strict src` чисты; `tsc --noEmit` и `oxlint`
+чисты. Новых тестов 30, все зелёные. Вся сюита: 48 падений — те же самые 48,
+унаследованные от main (`AnalysisServiceImpl.__init__()`), число не выросло.
+`tests/unit/test_qwen_client.py` по-прежнему не собирается; прогоны делались
+с `--ignore` на этот файл.
+
 ## 2026-08-30 — consilium-claude-cli
 
 Перевод трёх мест консилиума на транспорт через Claude Code CLI. Модератор,

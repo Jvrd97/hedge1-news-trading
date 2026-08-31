@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-01
-# summary: the scheduler loop now reads job_schedules from the database every
-# iteration and dispatches by job_name instead of firing one hardcoded cron.
+# [review:need-review] selfreview-02
+# summary: the scheduler loop reads job_schedules from the database every
+# iteration; daily_report now resolves to the report builder.
 """hedge1-scheduler — the third entrypoint (ADR-0021, ADR-0025).
 
 A timing-only croniter + asyncio loop. It owns no business logic and no
@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from src.orchestrator.services import run_hourly_chain
+from src.reports.services import run_daily_report
 from src.scheduler.schedules import InvalidScheduleError, JobSchedule, due_fire_at, next_run_at
 from src.settings import repo
 from src.shared.db.session import get_sessionmaker
@@ -47,10 +48,11 @@ MIN_SLEEP_SECONDS = 0.5
 JobHandler = Callable[[], Awaitable[None]]
 
 # What each `job_name` in `job_schedules` actually runs. A row whose name is
-# missing here is inert: the report jobs are seeded disabled and get their
-# handlers in later slices.
+# missing here is inert: `weekly_report` is still seeded disabled and gets its
+# handler in a later slice.
 JOB_HANDLERS: dict[str, JobHandler] = {
     "hourly_chain": run_hourly_chain,
+    "daily_report": run_daily_report,
 }
 
 

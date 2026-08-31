@@ -1,3 +1,5 @@
+# [review:need-review] selfreview-02
+# summary: mount the reports router alongside the existing /api routers.
 """FastAPI application factory and ASGI entrypoint.
 
 The image runs this module via `uvicorn src.web.main:app` (see Dockerfile).
@@ -17,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from src.dashboard.router import router as dashboard_router
 from src.health.router import router as health_router
 from src.prices.api import router as prices_router
+from src.reports.api import router as reports_router
 from src.settings.api import router as settings_router
 from src.shared.clients.capital_com.api import router as epics_router
 from src.shared.http_logging import HttpAccessLogMiddleware
@@ -33,6 +36,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router, prefix="/api")
     app.include_router(dashboard_router, prefix="/api")
     app.include_router(prices_router, prefix="/api")
+    app.include_router(reports_router, prefix="/api")
     app.include_router(epics_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
 

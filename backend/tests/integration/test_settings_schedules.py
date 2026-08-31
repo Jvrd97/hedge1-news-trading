@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-01
-# summary: integration tests for the job_schedules rows — the migration seed,
-# validated updates, run recording, and the HTTP list/update endpoints.
+# [review:need-review] selfreview-02
+# summary: integration tests for the job_schedules rows — the seed assertion now
+# expects daily_report enabled, since slice 02 gave it a handler.
 """Integration: the `job_schedules` rows and the endpoints over them.
 
 What these lock down:
@@ -70,10 +70,14 @@ async def test_hourly_chain_keeps_the_cadence_that_was_hardcoded(
     assert hourly.enabled is True
 
 
-async def test_report_jobs_are_seeded_disabled(db_session: AsyncSession) -> None:
+async def test_a_report_job_is_enabled_once_it_has_a_handler(
+    db_session: AsyncSession,
+) -> None:
+    """`daily_report` was seeded disabled and switched on by the slice that
+    gave it a handler; `weekly_report` still waits for its own."""
     schedules = {s.job_name: s for s in await repo.list_schedules(db_session)}
 
-    assert schedules["daily_report"].enabled is False
+    assert schedules["daily_report"].enabled is True
     assert schedules["weekly_report"].enabled is False
     assert schedules["daily_report"].timezone == "Europe/Berlin"
 

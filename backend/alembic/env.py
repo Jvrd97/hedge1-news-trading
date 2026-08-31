@@ -1,3 +1,5 @@
+# [review:need-review] selfreview-02
+# summary: register src.reports.models with Base.metadata for autogenerate.
 """Async Alembic env. Reads DSN from `DATABASE_URL`, falls back to
 `sqlalchemy.url` in alembic.ini (kept empty by default so misconfiguration
 fails loudly).
@@ -24,6 +26,7 @@ import src.prices.models  # noqa: F401 — register Price with Base.metadata
 import src.shared.clients.capital_com.models  # noqa: F401 — register CapitalComMarket with Base.metadata
 import src.orchestrator.models  # noqa: F401 — register OrchestratorRun with Base.metadata
 import src.settings.models  # noqa: F401 — register ConsiliumSettings with Base.metadata
+import src.reports.models  # noqa: F401 — register SystemReport with Base.metadata
 
 config = context.config
 
