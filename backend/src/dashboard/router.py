@@ -488,6 +488,20 @@ async def get_chart_candles(
     identically per executor.py). On a 4xx/5xx broker error we surface a 502
     so the frontend can show its error state without crashing.
     """
+    # Capital.com refuses a window that reaches into the future with
+    # {"errorCode":"error.invalid.daterange"}, and the chart then renders
+    # nothing. Clamping here keeps every client honest, not just our own.
+    now = datetime.now(UTC)
+    if to_ts.tzinfo is None:
+        to_ts = to_ts.replace(tzinfo=UTC)
+    if from_ts.tzinfo is None:
+        from_ts = from_ts.replace(tzinfo=UTC)
+    to_ts = min(to_ts, now)
+    if from_ts >= to_ts:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"empty window after clamping to now: from={from_ts} to={to_ts}",
+        )
     try:
         async with CapitalClient.create(settings) as capital:
             raw_bars = await capital.get_price_history_window(

@@ -31,12 +31,14 @@ interface ChartPageProps {
 }
 
 const WINDOW_HOURS_BEFORE = 24;
-const WINDOW_HOURS_AFTER = 24;
 
 function buildWindow(): { from: string; to: string } {
   const now = Date.now();
   const fromMs = now - WINDOW_HOURS_BEFORE * 3600_000;
-  const toMs = now + WINDOW_HOURS_AFTER * 3600_000;
+  // The window must not reach into the future: Capital.com answers
+  // {"errorCode":"error.invalid.daterange"} and the chart showed nothing at
+  // all. It used to ask for now + 24h to leave room on the right edge.
+  const toMs = now;
   // Capital.com expects naive ISO-8601 in UTC; FastAPI accepts ISO with offset.
   return {
     from: new Date(fromMs).toISOString(),

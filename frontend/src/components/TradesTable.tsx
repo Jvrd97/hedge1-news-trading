@@ -1,5 +1,8 @@
 import type { Quote } from "@/api/quotes";
 import type { Trade } from "@/api/trades";
+import { useState } from "react";
+
+import { TradeDetailDialog } from "@/components/TradeDetailDialog";
 import { epicForAsset } from "@/lib/assetMapping";
 import {
   Table,
@@ -59,6 +62,13 @@ function dealId(trade: Trade): string {
 }
 
 export function TradesTable({ items, quotes }: TradesTableProps) {
+  // The row that is currently expanded, with the reference price already
+  // resolved so the dialog does not recompute quote lookups.
+  const [detail, setDetail] = useState<{
+    trade: Trade;
+    refPrice: number | null;
+  } | null>(null);
+
   if (items.length === 0) {
     return (
       <p className="text-sm text-muted-foreground text-center py-8">
@@ -70,6 +80,14 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
   }
 
   return (
+    <>
+    {detail ? (
+      <TradeDetailDialog
+        trade={detail.trade}
+        refPrice={detail.refPrice}
+        onClose={() => setDetail(null)}
+      />
+    ) : null}
     <Table>
       <TableHeader>
         <TableRow>
@@ -107,7 +125,12 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
                 : "text-muted-foreground"
             : "text-muted-foreground";
           return (
-          <TableRow key={trade.id}>
+          <TableRow
+            key={trade.id}
+            onClick={() => setDetail({ trade, refPrice })}
+            className="cursor-pointer"
+            title="Open trade details"
+          >
             <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
               {formatUtc(trade.created_at)}
             </TableCell>
@@ -154,9 +177,14 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
             >
               {dealId(trade).slice(0, 8)}
             </TableCell>
-            <TableCell className="text-xs">
-              {trade.status === "FAILED" && trade.failure_reason ? (
-                <span className="italic text-red-400">
+            {/* One line with the reason on hover: the full broker message
+                wrapped across ten lines and stretched the row (run11 UI). */}
+            <TableCell className="max-w-[14rem] text-xs">
+              {trade.failure_reason ? (
+                <span
+                  className="block truncate italic text-red-400"
+                  title={trade.failure_reason}
+                >
                   {trade.failure_reason}
                 </span>
               ) : null}
@@ -164,6 +192,7 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
             <TableCell>
               <a
                 href={`#/chart/${encodeURIComponent(trade.asset)}`}
+                onClick={(e) => e.stopPropagation()}
                 title="Open chart"
                 aria-label={`Open chart for ${trade.asset}`}
                 className="inline-flex items-center justify-center px-2 py-1 rounded text-sm hover:bg-accent"
@@ -176,5 +205,6 @@ export function TradesTable({ items, quotes }: TradesTableProps) {
         })}
       </TableBody>
     </Table>
+    </>
   );
 }
