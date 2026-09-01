@@ -8,7 +8,8 @@
     "start": "NODE_ENV=production bun src/index.ts",
     "build": "bun run build.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --quiet src"
+    "lint": "oxlint --quiet src",
+    "test": "bun test src"
   },
   "dependencies": {
     "@radix-ui/react-label": "^2.1.7",

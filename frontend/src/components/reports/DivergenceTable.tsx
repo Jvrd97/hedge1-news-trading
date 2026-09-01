@@ -11,14 +11,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { DIVERGENCE_LABELS, labelFor } from "./labels";
 
 /** What each disagreement between the two analysis stages is. */
-const DIVERGENCE_LABELS: Readonly<Record<string, string>> = {
-  dropped: "Stage 2 dropped a direction",
-  invented: "Stage 2 direction nobody proposed",
-  flipped: "Stage 2 reversed stage 1",
-};
-
 /** One stage-1 direction tally, rendered as "BUY×2, SELL×1". */
 function formatStage1(stage1: { direction: string; count: number }[]): string {
   return stage1.length === 0
@@ -37,7 +32,7 @@ export function DivergenceTable({ divergence }: { divergence: Divergence }) {
       <p className="text-xs text-muted-foreground">
         {divergence.compared} syntheses compared · {divergence.agreed} agreed ·{" "}
         {divergence.by_kind
-          .map(row => `${DIVERGENCE_LABELS[row.kind] ?? row.kind}: ${row.count}`)
+          .map(row => `${labelFor(DIVERGENCE_LABELS, row.kind)}: ${row.count}`)
           .join(" · ")}
       </p>
       {divergence.cases.length === 0 ? (
@@ -67,7 +62,7 @@ export function DivergenceTable({ divergence }: { divergence: Divergence }) {
                 </TableCell>
                 <TableCell className="font-mono text-xs">{row.stage2}</TableCell>
                 <TableCell className="text-xs">
-                  {DIVERGENCE_LABELS[row.kind] ?? row.kind}
+                  {labelFor(DIVERGENCE_LABELS, row.kind)}
                 </TableCell>
               </TableRow>
             ))}

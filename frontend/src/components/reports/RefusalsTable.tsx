@@ -12,17 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
-/** What each aggregator tag means, in the order the backend returns them. */
-const REASON_LABELS: Readonly<Record<string, string>> = {
-  veto: "Critic veto",
-  scatter: "Votes cast, no majority",
-  no_votes: "Every seat abstained",
-  prices_missing: "Majority, but no price levels",
-  unanimous: "Unanimous",
-  majority: "Majority",
-  unrecorded: "No tag recorded",
-};
+import { labelFor, REASON_LABELS } from "./labels";
 
 /** Tags that mean a trade was refused. The other two mean it went ahead. */
 const REFUSING_REASONS = new Set([
@@ -46,7 +36,7 @@ export function RefusalsTable({ byReason }: { byReason: ReasonCount[] }) {
       <TableBody>
         {byReason.map(row => (
           <TableRow key={row.reason}>
-            <TableCell>{REASON_LABELS[row.reason] ?? row.reason}</TableCell>
+            <TableCell>{labelFor(REASON_LABELS, row.reason)}</TableCell>
             <TableCell>
               <Badge
                 variant={REFUSING_REASONS.has(row.reason) ? "destructive" : "secondary"}

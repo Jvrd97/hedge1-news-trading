@@ -13,14 +13,9 @@ import {
 } from "@/components/ui/table";
 
 import { formatDuration, formatPct, formatSignedMoney } from "./format";
+import { EXIT_LABELS, labelFor } from "./labels";
 
 /** How a position left the market. */
-const EXIT_LABELS: Readonly<Record<string, string>> = {
-  take_profit: "Take profit reached",
-  stop_loss: "Stop loss hit",
-  other: "Closed at neither level",
-};
-
 /**
  * The realized result of the period.
  *
@@ -98,7 +93,7 @@ export function TradingTables({ trading }: { trading: Trading }) {
           {trading.by_exit.map(row => (
             <TableRow key={row.kind}>
               <TableCell className="text-xs">
-                {EXIT_LABELS[row.kind] ?? row.kind}
+                {labelFor(EXIT_LABELS, row.kind)}
               </TableCell>
               <TableCell className="text-right font-mono">{row.count}</TableCell>
             </TableRow>

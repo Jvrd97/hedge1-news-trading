@@ -13,13 +13,9 @@ import {
 } from "@/components/ui/table";
 
 import { formatMs } from "./format";
+import { labelFor, LATENCY_STAGE_LABELS } from "./labels";
 
 /** The two stages that record a duration of their own. */
-const LATENCY_STAGE_LABELS: Readonly<Record<string, string>> = {
-  classification: "Classification",
-  synthesis: "Synthesis",
-};
-
 /**
  * How long the period took. A run still in flight is counted and left untimed;
  * per-stage durations come from the two tables that keep a clock.
@@ -45,7 +41,7 @@ export function SpeedTables({ speed }: { speed: Speed }) {
           {speed.by_stage.map(stage => (
             <TableRow key={stage.stage}>
               <TableCell className="text-xs">
-                {LATENCY_STAGE_LABELS[stage.stage] ?? stage.stage}
+                {labelFor(LATENCY_STAGE_LABELS, stage.stage)}
               </TableCell>
               <TableCell className="text-right font-mono">{stage.calls}</TableCell>
               <TableCell className="text-right font-mono">
@@ -72,7 +68,7 @@ export function SpeedTables({ speed }: { speed: Speed }) {
             {speed.slowest_calls.map(call => (
               <TableRow key={`${call.stage}-${call.created_at}-${call.latency_ms}`}>
                 <TableCell className="text-xs">
-                  {LATENCY_STAGE_LABELS[call.stage] ?? call.stage}
+                  {labelFor(LATENCY_STAGE_LABELS, call.stage)}
                 </TableCell>
                 <TableCell className="font-mono text-xs">
                   {call.asset ?? "—"}

@@ -13,16 +13,7 @@ import {
 } from "@/components/ui/table";
 
 import { formatPct } from "./format";
-
-/** Stage labels for the funnel; the backend supplies the order and the keys. */
-const STAGE_LABELS: Readonly<Record<string, string>> = {
-  news: "News ingested",
-  relevant: "Relevant to an asset",
-  syntheses: "Syntheses produced",
-  signals: "Signals emitted",
-  intents: "Intents approved",
-  executed: "Trades executed",
-};
+import { labelFor, STAGE_LABELS } from "./labels";
 
 /**
  * The loss funnel. The number worth reading is not any single stage but the
@@ -42,7 +33,7 @@ export function FunnelTable({ funnel }: { funnel: FunnelStage[] }) {
       <TableBody>
         {funnel.map(stage => (
           <TableRow key={stage.stage}>
-            <TableCell>{STAGE_LABELS[stage.stage] ?? stage.stage}</TableCell>
+            <TableCell>{labelFor(STAGE_LABELS, stage.stage)}</TableCell>
             <TableCell className="text-right font-mono">{stage.count}</TableCell>
             <TableCell className="text-right font-mono text-muted-foreground">
               {formatPct(stage.kept_pct)}

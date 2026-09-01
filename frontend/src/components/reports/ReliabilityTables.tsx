@@ -13,23 +13,9 @@ import {
 } from "@/components/ui/table";
 
 import { formatMoment, formatPct } from "./format";
+import { RUN_STATUS_LABELS, TRADE_STATUS_LABELS } from "./labels";
 
 /** Orchestrator run states, as the operator reads them. */
-const RUN_STATUS_LABELS: Readonly<Record<string, string>> = {
-  running: "Still running",
-  completed: "Completed",
-  failed: "Failed",
-  other: "Unrecognised state",
-};
-
-/** Trade FSM states. PENDING and SENT never resolved either way. */
-const TRADE_STATUS_LABELS: Readonly<Record<string, string>> = {
-  PENDING: "Pending",
-  SENT: "Sent to broker",
-  CONFIRMED: "Confirmed",
-  FAILED: "Refused",
-};
-
 /** The backend's bucket for a failure whose cause was never written down. */
 const UNRECORDED_FAILURE = "unrecorded";
 

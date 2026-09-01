@@ -13,15 +13,9 @@ import {
 } from "@/components/ui/table";
 
 import { formatMoney } from "./format";
+import { COST_STAGE_LABELS, labelFor } from "./labels";
 
 /** Where the money went, by the decision tag the pipeline stamps. */
-const COST_STAGE_LABELS: Readonly<Record<string, string>> = {
-  filter: "Relevance filter",
-  classifier: "Classifier (stage 1)",
-  consilium: "Consilium (stage 3)",
-  other: "Unrecognised tag",
-};
-
 /** The backend quantizes money to six decimals; this is its zero. */
 const ZERO_MONEY = "0.000000";
 
@@ -49,7 +43,7 @@ export function CostTables({ cost }: { cost: Cost }) {
           {cost.by_stage.map(bucket => (
             <TableRow key={bucket.key}>
               <TableCell className="text-xs">
-                {COST_STAGE_LABELS[bucket.key] ?? bucket.key}
+                {labelFor(COST_STAGE_LABELS, bucket.key)}
               </TableCell>
               <TableCell className="text-right font-mono">{bucket.calls}</TableCell>
               <TableCell className="text-right font-mono">

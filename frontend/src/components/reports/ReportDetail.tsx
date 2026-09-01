@@ -1,8 +1,12 @@
-// [review:need-review] selfreview-05
-// summary: one report opened — the header, the narrative, then one section per
-// metric group, each of which knows how to say "collected before I existed".
+// [review:need-review] reports-copy-01
+// summary: one report opened — the header with a copy-the-whole-thing button,
+// the narrative, then one section per metric group, each of which knows how to
+// say "collected before I existed".
+import { useState } from "react";
+
 import { useReportQuery } from "@/api/reports";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -22,6 +26,7 @@ import { RefusalsTable } from "./RefusalsTable";
 import { ReliabilityTables } from "./ReliabilityTables";
 import { SeatsTables } from "./SeatsTables";
 import { SpeedTables } from "./SpeedTables";
+import { reportToMarkdown } from "./toMarkdown";
 import { TradingTables } from "./TradingTables";
 
 /**
@@ -39,8 +44,14 @@ import { TradingTables } from "./TradingTables";
  * absent from an older report, and absent is rendered as "not collected",
  * never as zero.
  */
+/** How long the button says "Copied" before going back to its own label. */
+const COPIED_FEEDBACK_MS = 2000;
+
 export function ReportDetail({ reportId }: { reportId: number }) {
   const { data, isLoading, isError, error } = useReportQuery(reportId);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
 
   if (isLoading || !data) {
     return (
@@ -63,9 +74,35 @@ export function ReportDetail({ reportId }: { reportId: number }) {
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">Report #{data.id}</CardTitle>
-          <Badge variant={metrics.has_data ? "success" : "secondary"}>
-            {metrics.has_data ? data.report_type : "no data"}
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant={metrics.has_data ? "success" : "secondary"}>
+              {metrics.has_data ? data.report_type : "no data"}
+            </Badge>
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => {
+                // Every section, as Markdown — the tables survive a paste into
+                // an issue, which plain selected text does not.
+                navigator.clipboard
+                  .writeText(reportToMarkdown(data))
+                  .then(() => setCopyState("copied"))
+                  // The clipboard needs a secure origin; over plain http on a
+                  // LAN address it rejects, and silence would read as success.
+                  .catch(() => setCopyState("failed"))
+                  .finally(() => {
+                    setTimeout(() => setCopyState("idle"), COPIED_FEEDBACK_MS);
+                  });
+              }}
+            >
+              {copyState === "copied"
+                ? "Copied"
+                : copyState === "failed"
+                  ? "Copy failed"
+                  : "Copy report"}
+            </Button>
+          </div>
         </div>
         <CardDescription className="text-xs">
           {formatMoment(data.period_start)} → {formatMoment(data.period_end)} ·
