@@ -13,6 +13,7 @@ import {
   type CredentialSource,
   type Verification,
 } from "@/api/settings";
+import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -196,9 +197,11 @@ export function CredentialsBlock() {
 
   // 403 is the gate answering, not a failure: the panel is deliberately absent
   // on a deployment without Basic Auth, and saying so beats an error banner.
+  // The status comes off ApiError — the body carries FastAPI's `detail`, which
+  // never mentions the code, so reading the message would never match.
   if (isError || !data) {
     const message = error instanceof Error ? error.message : "unknown error";
-    const gated = message.includes("403");
+    const gated = error instanceof ApiError && error.status === 403;
     return (
       <Card>
         <CardHeader className="pb-3">
