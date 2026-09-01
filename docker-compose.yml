@@ -86,7 +86,12 @@ services:
       timeout: 5s
       retries: 10
     ports:
-      - "${WEB_PORT:-8555}:8000"
+      # Bind address, not just a port: a publication without one lands on
+      # 0.0.0.0, and Docker writes its own iptables rules ahead of UFW, so no
+      # firewall rule takes it back (same lesson as Postgres above). The
+      # default is loopback — a host that wants this reachable names the
+      # interface explicitly, e.g. WEB_BIND=<tailnet ip> in its env file.
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8555}:8000"
 
   # Second entrypoint per ADR-0010. Not started by default — invoked ad-hoc:
   #   docker compose run --rm hedge1-cli alembic upgrade head
@@ -233,7 +238,9 @@ services:
     ports:
       # Overridable: a host that already runs something on 3000 sets
       # FRONTEND_PORT in its env file instead of editing this file.
-      - "${FRONTEND_PORT:-3555}:3000"
+      # FRONTEND_BIND picks the interface; see the note on hedge1-web above for
+      # why the default is loopback rather than every address.
+      - "${FRONTEND_BIND:-127.0.0.1}:${FRONTEND_PORT:-3555}:3000"
     # Bind src + styles so Bun --hot picks up host edits without `make rebuild`.
     # node_modules stays inside the container (anonymous volume) to avoid the
     # host's empty bind clobbering the image's installed deps.
