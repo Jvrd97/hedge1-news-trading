@@ -16,6 +16,14 @@ COMPOSE  := docker compose --env-file $(ENV_FILE)
 WEB_PORT ?= $(shell sed -n 's/^WEB_PORT=//p' $(ENV_FILE) 2>/dev/null | tail -1)
 WEB_PORT := $(if $(WEB_PORT),$(WEB_PORT),8555)
 
+# Host address it is published on. The health check below has to reach the
+# service where compose actually put it: a deployment that names an interface
+# (a tailnet address, say) no longer answers on localhost, and curling
+# localhost there fails a deploy whose containers are perfectly healthy.
+# Same default as compose.
+WEB_BIND ?= $(shell sed -n 's/^WEB_BIND=//p' $(ENV_FILE) 2>/dev/null | tail -1)
+WEB_BIND := $(if $(WEB_BIND),$(WEB_BIND),127.0.0.1)
+
 
 .PHONY: help up down restart logs migrate sync test test-docker lint typecheck rebuild rebuild-web rebuild-frontend redeploy redeploy-web redeploy-frontend clean ps dev update-prod load-epics deploy claude-check ship
 
@@ -116,7 +124,7 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 			echo "  → table populated, skipping load-epics (run 'make load-epics' manually to refresh)"; \
 		fi
 	@sleep 3
-	@curl -fsS http://localhost:$(WEB_PORT)/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
+	@curl -fsS http://$(WEB_BIND):$(WEB_PORT)/api/health > /dev/null && echo "✓ update-prod OK" || (echo "✗ health check failed at http://$(WEB_BIND):$(WEB_PORT)"; $(COMPOSE) logs --tail=50 hedge1-web; exit 1)
 
 deploy:  ## Alias for update-prod — the one command CI runs over SSH.
 	$(MAKE) update-prod
