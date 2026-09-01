@@ -14,7 +14,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from src.analysis.consilium import ANALYST_AGENT, COORDINATOR_AGENT, CRITIC_AGENT, Verdict
+from src.analysis.consilium import (
+    ANALYST_AGENT,
+    COORDINATOR_AGENT,
+    CRITIC_AGENT,
+    OPTIMIST_AGENT,
+    Verdict,
+)
 from src.analysis.consilium.aggregator import AggregatedDecision, aggregate
 
 _THRESHOLD = 0.8
@@ -133,3 +139,82 @@ def test_empty_verdicts_returns_none() -> None:
     result = _aggregate([])
     assert result.direction is None
     assert result.has_veto is False
+
+
+# ── the fourth seat (consilium-optimist-01) ─────────────────────────────────
+#
+# The optimist joins as an ordinary voter: it holds no veto and gets no extra
+# weight. What changes is the arithmetic, so these lock down the combinations a
+# fourth voice makes possible and the three-seat table could not produce.
+
+
+def test_four_seats_split_two_two_is_no_trade() -> None:
+    """An even split has no strict plurality — the tie is not broken by seat."""
+    result = _aggregate(
+        [
+            _v(COORDINATOR_AGENT, "BUY", 0.7),
+            _v(OPTIMIST_AGENT, "BUY", 0.8),
+            _v(ANALYST_AGENT, "SELL", 0.7),
+            _v(CRITIC_AGENT, "SELL", 0.7),
+        ]
+    )
+
+    assert result.direction is None
+    assert result.reason == "scatter"
+
+
+def test_four_seats_three_to_one_carries() -> None:
+    result = _aggregate(
+        [
+            _v(COORDINATOR_AGENT, "BUY", 0.8),
+            _v(OPTIMIST_AGENT, "BUY", 0.8),
+            _v(ANALYST_AGENT, "BUY", 0.8),
+            _v(CRITIC_AGENT, "SELL", 0.6),
+        ]
+    )
+
+    assert result.direction == "BUY"
+    assert OPTIMIST_AGENT in result.majority_agents
+
+
+def test_the_optimist_holds_no_veto() -> None:
+    """Only the critic can kill a majority on its own — the mirror seat cannot."""
+    result = _aggregate(
+        [
+            _v(COORDINATOR_AGENT, "BUY", 0.8),
+            _v(ANALYST_AGENT, "BUY", 0.8),
+            _v(CRITIC_AGENT, "BUY", 0.7),
+            _v(OPTIMIST_AGENT, None, 0.95),
+        ]
+    )
+
+    assert result.direction == "BUY"
+    assert result.has_veto is False
+
+
+def test_the_critic_still_vetoes_over_a_four_seat_majority() -> None:
+    result = _aggregate(
+        [
+            _v(COORDINATOR_AGENT, "BUY", 0.8),
+            _v(ANALYST_AGENT, "BUY", 0.8),
+            _v(OPTIMIST_AGENT, "BUY", 0.9),
+            _v(CRITIC_AGENT, None, 0.9),
+        ]
+    )
+
+    assert result.direction is None
+    assert result.reason == "veto"
+
+
+def test_the_optimist_alone_cannot_carry_a_trade() -> None:
+    """One voice is not a majority — the floor of two votes still applies."""
+    result = _aggregate(
+        [
+            _v(OPTIMIST_AGENT, "BUY", 0.9),
+            _v(COORDINATOR_AGENT, None, 0.6),
+            _v(ANALYST_AGENT, None, 0.6),
+            _v(CRITIC_AGENT, None, 0.6),
+        ]
+    )
+
+    assert result.direction is None

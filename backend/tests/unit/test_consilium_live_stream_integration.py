@@ -77,6 +77,7 @@ def _svc() -> AnalysisServiceImpl:
             coordinator=SeatConfig("deepseek/x"),
             analyst=SeatConfig("deepseek/x"),
             critic=SeatConfig("deepseek/x"),
+            optimist=SeatConfig("deepseek/x"),
         ),
         veto_threshold=0.8,
         classifier_assets=("GOLD",),

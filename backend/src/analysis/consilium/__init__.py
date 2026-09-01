@@ -17,6 +17,7 @@ from src.analysis.consilium.moderator import (
     HARD_CAP_TURNS,
     MAX_TURNS_PER_AGENT,
     MIN_TURNS_PER_AGENT,
+    OPTIMIST_AGENT,
     Moderator,
 )
 from src.analysis.consilium.schemas import ConsiliumResult, Turn, Verdict
@@ -29,6 +30,7 @@ __all__ = [
     "HARD_CAP_TURNS",
     "MAX_TURNS_PER_AGENT",
     "MIN_TURNS_PER_AGENT",
+    "OPTIMIST_AGENT",
     "AggregatedDecision",
     "ConsiliumResult",
     "Moderator",

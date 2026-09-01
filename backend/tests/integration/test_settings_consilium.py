@@ -23,6 +23,7 @@ DEFAULTS = ConsiliumConfig(
     coordinator=SeatConfig("deepseek/coordinator"),
     analyst=SeatConfig("deepseek/analyst"),
     critic=SeatConfig("deepseek/critic"),
+    optimist=SeatConfig("deepseek/optimist"),
 )
 
 
@@ -47,6 +48,7 @@ async def test_saved_values_win_over_defaults(db_session: AsyncSession) -> None:
             coordinator=SeatConfig("claude-opus-4-8", "high"),
             analyst=SeatConfig("claude-opus-4-8", "max"),
             critic=SeatConfig("claude-sonnet-5", None),
+            optimist=SeatConfig("claude-opus-4-8", "medium"),
         ),
     )
 
@@ -64,5 +66,6 @@ async def test_unknown_effort_level_is_refused(db_session: AsyncSession) -> None
                 coordinator=SeatConfig("claude-opus-4-8", "ludicrous"),
                 analyst=SeatConfig("claude-opus-4-8"),
                 critic=SeatConfig("claude-opus-4-8"),
+                optimist=SeatConfig("claude-opus-4-8"),
             ),
         )

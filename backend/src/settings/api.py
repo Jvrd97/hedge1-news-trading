@@ -64,6 +64,7 @@ class ConsiliumSettingsDTO(BaseModel):
     coordinator: SeatDTO
     analyst: SeatDTO
     critic: SeatDTO
+    optimist: SeatDTO
 
     @classmethod
     def from_config(cls, config: ConsiliumConfig) -> ConsiliumSettingsDTO:
@@ -73,6 +74,9 @@ class ConsiliumSettingsDTO(BaseModel):
             ),
             analyst=SeatDTO(model=config.analyst.model, effort=_effort(config.analyst.effort)),
             critic=SeatDTO(model=config.critic.model, effort=_effort(config.critic.effort)),
+            optimist=SeatDTO(
+                model=config.optimist.model, effort=_effort(config.optimist.effort)
+            ),
         )
 
     def to_config(self) -> ConsiliumConfig:
@@ -80,6 +84,7 @@ class ConsiliumSettingsDTO(BaseModel):
             coordinator=SeatConfig(self.coordinator.model, self.coordinator.effort),
             analyst=SeatConfig(self.analyst.model, self.analyst.effort),
             critic=SeatConfig(self.critic.model, self.critic.effort),
+            optimist=SeatConfig(self.optimist.model, self.optimist.effort),
         )
 
 

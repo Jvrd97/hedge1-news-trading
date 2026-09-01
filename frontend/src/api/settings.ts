@@ -19,6 +19,7 @@ export interface ConsiliumSettings {
   coordinator: SeatSettings;
   analyst: SeatSettings;
   critic: SeatSettings;
+  optimist: SeatSettings;
 }
 
 export function useConsiliumSettingsQuery() {

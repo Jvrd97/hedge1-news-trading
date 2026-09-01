@@ -46,6 +46,7 @@ from src.analysis.consilium import (
     ANALYST_AGENT,
     COORDINATOR_AGENT,
     CRITIC_AGENT,
+    OPTIMIST_AGENT,
     ConsiliumResult,
     Moderator,
     Turn,
@@ -424,6 +425,7 @@ class AnalysisServiceImpl:
             ),
             analysts=[
                 (ANALYST_AGENT, "analyst", self._seat(self._consilium.analyst)),
+                (OPTIMIST_AGENT, "optimist", self._seat(self._consilium.optimist)),
                 (CRITIC_AGENT, "critic", self._seat(self._consilium.critic)),
             ],
             critic_agent=CRITIC_AGENT,

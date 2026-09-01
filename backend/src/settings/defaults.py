@@ -23,6 +23,7 @@ def consilium_defaults(settings: Settings) -> ConsiliumConfig:
         coordinator=SeatConfig(settings.consilium_coordinator_model),
         analyst=SeatConfig(settings.consilium_analyst_model),
         critic=SeatConfig(settings.consilium_critic_model),
+        optimist=SeatConfig(settings.consilium_optimist_model),
     )
 
 

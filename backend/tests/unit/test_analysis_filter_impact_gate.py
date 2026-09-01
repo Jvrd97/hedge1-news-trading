@@ -81,7 +81,9 @@ def _make_svc(result: OpenAIFilterResult) -> AnalysisServiceImpl:
         openrouter_api_key="k",
         consilium_provider="openrouter",
         claude_cli_binary="claude",
-        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat),
+        consilium=ConsiliumConfig(
+            coordinator=seat, analyst=seat, critic=seat, optimist=seat
+        ),
         veto_threshold=0.5,
         classifier_assets=("US500",),
     )

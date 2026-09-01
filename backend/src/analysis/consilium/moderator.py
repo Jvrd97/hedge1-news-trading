@@ -52,6 +52,7 @@ HARD_CAP_TURNS: int = 75
 COORDINATOR_AGENT = "COORDINATOR"
 ANALYST_AGENT = "ANALYST"
 CRITIC_AGENT = "CRITIC"
+OPTIMIST_AGENT = "OPTIMIST"
 
 # Retained from consilium-03 for backward references; the 04 loop is bounded
 # by the per-agent floor/ceiling below rather than a fixed round count.
@@ -93,6 +94,18 @@ _ROLE_GUIDANCE = {
         "You are the critic in a trading consilium. Hunt for red flags and"
         " counter-arguments; you may argue for NONE (no trade) when the case"
         " is weak."
+    ),
+    # The critic's mirror. Without it the only seat with an explicit licence to
+    # take a position was the one arguing against taking one, and the table
+    # abstained on every synthesis it produced across runs 19-24.
+    "optimist": (
+        "You are the optimist in a trading consilium. Build the strongest"
+        " honest case FOR taking a position: name the asymmetry, the entry, the"
+        " invalidation and what would have to be true. Answer the critic's red"
+        " flags rather than repeating them. You are not a cheerleader — do not"
+        " invent a catalyst, and say plainly when the case cannot be made. But"
+        " an unproven case is not a refuted one, and 'wait for confirmation' is"
+        " a position with a cost: name that cost."
     ),
 }
 

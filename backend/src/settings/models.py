@@ -49,10 +49,14 @@ class ConsiliumSettings(Base):
     )
     analyst_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
     critic_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
+    optimist_model: Mapped[str] = mapped_column(
+        String(MODEL_NAME_MAX_LENGTH), nullable=False
+    )
     # NULL effort = leave the flag off and let the CLI pick its own default.
     coordinator_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     analyst_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     critic_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    optimist_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

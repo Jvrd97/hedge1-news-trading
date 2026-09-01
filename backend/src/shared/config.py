@@ -139,6 +139,14 @@ class Settings(BaseSettings):
             "holds the veto in the aggregation rule (consilium-04)."
         ),
     )
+    consilium_optimist_model: str = Field(
+        default="deepseek/deepseek-v4-pro",
+        description=(
+            "OpenRouter model slug for the consilium optimist seat. The seat "
+            "argues the case for taking a trade, so that abstaining is a "
+            "conclusion the table reaches rather than the only voice at it."
+        ),
+    )
     consilium_provider: str = Field(
         default="openrouter",
         description=(

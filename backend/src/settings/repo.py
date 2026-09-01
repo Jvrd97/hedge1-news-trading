@@ -49,6 +49,7 @@ class ConsiliumConfig:
     coordinator: SeatConfig
     analyst: SeatConfig
     critic: SeatConfig
+    optimist: SeatConfig
 
 
 async def load(
@@ -64,9 +65,11 @@ async def load(
             coordinator_model=defaults.coordinator.model,
             analyst_model=defaults.analyst.model,
             critic_model=defaults.critic.model,
+            optimist_model=defaults.optimist.model,
             coordinator_effort=defaults.coordinator.effort,
             analyst_effort=defaults.analyst.effort,
             critic_effort=defaults.critic.effort,
+            optimist_effort=defaults.optimist.effort,
         )
         session.add(row)
         await session.commit()
@@ -76,7 +79,7 @@ async def load(
 
 async def save(session: AsyncSession, config: ConsiliumConfig) -> ConsiliumConfig:
     """Upsert the single row and return what is now stored."""
-    for seat in (config.coordinator, config.analyst, config.critic):
+    for seat in (config.coordinator, config.analyst, config.critic, config.optimist):
         if seat.effort is not None and seat.effort not in EFFORT_LEVELS:
             raise ValueError(f"unknown effort level: {seat.effort!r}")
 
@@ -87,9 +90,11 @@ async def save(session: AsyncSession, config: ConsiliumConfig) -> ConsiliumConfi
     row.coordinator_model = config.coordinator.model
     row.analyst_model = config.analyst.model
     row.critic_model = config.critic.model
+    row.optimist_model = config.optimist.model
     row.coordinator_effort = config.coordinator.effort
     row.analyst_effort = config.analyst.effort
     row.critic_effort = config.critic.effort
+    row.optimist_effort = config.optimist.effort
     await session.commit()
 
     stored = (
@@ -103,6 +108,7 @@ def _to_config(row: ConsiliumSettings) -> ConsiliumConfig:
         coordinator=SeatConfig(row.coordinator_model, row.coordinator_effort),
         analyst=SeatConfig(row.analyst_model, row.analyst_effort),
         critic=SeatConfig(row.critic_model, row.critic_effort),
+        optimist=SeatConfig(row.optimist_model, row.optimist_effort),
     )
 
 

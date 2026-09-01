@@ -145,6 +145,7 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
             coordinator=SeatConfig("deepseek/deepseek-v4-pro"),
             analyst=SeatConfig("deepseek/deepseek-v4-pro"),
             critic=SeatConfig("deepseek/deepseek-v4-pro"),
+            optimist=SeatConfig("deepseek/deepseek-v4-pro"),
         ),
         veto_threshold=0.8,
         classifier_assets=("US500",),

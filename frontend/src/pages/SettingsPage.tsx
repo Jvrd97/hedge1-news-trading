@@ -55,6 +55,11 @@ const SEATS: ReadonlyArray<{ key: SeatKey; label: string; hint: string }> = [
     hint: "Argues the trade from the news and the tape.",
   },
   {
+    key: "optimist",
+    label: "Optimist",
+    hint: "Argues the case for acting, and names what waiting costs.",
+  },
+  {
     key: "critic",
     label: "Critic",
     hint: "Holds the veto — the seat that can kill a signal on its own.",
