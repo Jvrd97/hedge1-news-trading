@@ -58,6 +58,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
+      CODEX_CLI_BINARY: /usr/local/bin/codex
       CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
@@ -80,6 +82,7 @@ services:
     # the host's docker daemon — do NOT ship this mount to a real deployment.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=2).status == 200 else 1)"]
       interval: 5s
@@ -112,6 +115,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
+      CODEX_CLI_BINARY: /usr/local/bin/codex
       CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
@@ -129,6 +134,10 @@ services:
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
       CURRENT_API_KEY: ${CURRENT_API_KEY:-}
+    # Codex CLI login for FILTER_PROVIDER=codex_cli: a copy of ~/.codex/auth.json
+    # in CODEX_AUTH_DIR. Read-write on purpose — the CLI refreshes its token.
+    volumes:
+      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
@@ -156,6 +165,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
+      CODEX_CLI_BINARY: /usr/local/bin/codex
       CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
       CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
@@ -173,6 +184,10 @@ services:
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
       CURRENT_API_KEY: ${CURRENT_API_KEY:-}
+    # Codex CLI login for FILTER_PROVIDER=codex_cli: a copy of ~/.codex/auth.json
+    # in CODEX_AUTH_DIR. Read-write on purpose — the CLI refreshes its token.
+    volumes:
+      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
     entrypoint: []
     command: ["python", "-m", "src.scheduler.main"]
     # Liveness only — PID 1 is the scheduler loop, so `kill -0 1` succeeds

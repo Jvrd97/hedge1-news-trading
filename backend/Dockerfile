@@ -69,6 +69,20 @@ RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
         /usr/local/bin/claude --version; \
     fi
 
+# Codex CLI — the transport for the relevance filter and classifier when
+# FILTER_PROVIDER=codex_cli (billed against a ChatGPT subscription, no API key).
+# A static musl binary, so no Node runtime. Login is NOT baked in: compose
+# mounts a directory holding auth.json (`codex login` on a trusted machine).
+ARG INSTALL_CODEX_CLI=true
+RUN if [ "$INSTALL_CODEX_CLI" = "true" ]; then \
+        arch="$(uname -m)" && \
+        curl -fsSL "https://github.com/openai/codex/releases/latest/download/codex-${arch}-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp && \
+        install -m 0755 "/tmp/codex-${arch}-unknown-linux-musl" /usr/local/bin/codex && \
+        rm -f "/tmp/codex-${arch}-unknown-linux-musl" && \
+        /usr/local/bin/codex --version; \
+    fi
+
 COPY --from=python-build /app/.venv /app/.venv
 COPY --from=python-build /app/src /app/src
 COPY --from=python-build /app/alembic /app/alembic

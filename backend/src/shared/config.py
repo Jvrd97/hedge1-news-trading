@@ -165,6 +165,22 @@ class Settings(BaseSettings):
             "host (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN)."
         ),
     )
+    filter_provider: str = Field(
+        default="openai",
+        description=(
+            "Transport for the relevance filter and the stage-1 classifier: "
+            "'openai' (chat API, per-token, needs OPENAI_API_KEY) or "
+            "'codex_cli' (spawns `codex exec`, billed against the ChatGPT "
+            "subscription, no API key). The synthesizer is unaffected."
+        ),
+    )
+    codex_cli_binary: str = Field(
+        default="codex",
+        description=(
+            "Path to the Codex CLI used when filter_provider='codex_cli'. "
+            "Must be logged in on the host (`codex login`)."
+        ),
+    )
     report_narrator_model: str = Field(
         default="gpt-5.5",
         description=(

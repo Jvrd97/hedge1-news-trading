@@ -39,6 +39,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis import repo
 from src.analysis.adapters.claude_cli import ClaudeCLIClient
+from src.analysis.adapters.codex_cli import MODEL_LABEL as CODEX_MODEL_LABEL
+from src.analysis.adapters.codex_cli import CodexCLIClient
 from src.analysis.adapters.openai import OpenAIClient
 from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.concurrency import db_semaphore
@@ -186,11 +188,20 @@ class AnalysisServiceImpl:
         classifier_assets: tuple[str, ...],
         instrument_labels: InstrumentLabels | None = None,
         instrument_terms: InstrumentTerms | None = None,
+        filter_provider: str = "openai",
+        codex_cli_binary: str = "codex",
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
-        # Stages 1-2 (filter + classify) stay on gpt-4o-mini via OpenAIClient.
-        self._openai = OpenAIClient(http, openai_api_key)
+        # Stages 1-2 (filter + classify): gpt-4o-mini via the OpenAI API, or
+        # `codex exec` on a ChatGPT subscription when filter_provider='codex_cli'.
+        self._openai: OpenAIClient | CodexCLIClient
+        if filter_provider == "codex_cli":
+            self._openai = CodexCLIClient(binary=codex_cli_binary)
+            self._filter_model = CODEX_MODEL_LABEL
+        else:
+            self._openai = OpenAIClient(http, openai_api_key)
+            self._filter_model = "gpt-4o-mini"
         # Stage 3 consilium: three seats (coordinator/analyst/critic), each an
         # OpenRouter client. v1 points all three at DeepSeek (cheap; roles do
         # the differentiating) but the per-seat model is configurable. The
@@ -807,14 +818,14 @@ class AnalysisServiceImpl:
             await repo.record_llm_call(
                 session,
                 news_id=news_id,
-                model="gpt-4o-mini",
+                model=self._filter_model,
                 decision="filter_down_fail_closed",
                 run_id=tick_id,
             )
             await session.commit()
             outcome = FilterOutcome(
                 decision="filter_down_fail_closed",
-                model="gpt-4o-mini",
+                model=self._filter_model,
                 confidence=None,
             )
             logger.warning(

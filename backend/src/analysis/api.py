@@ -194,6 +194,8 @@ async def analysis_service_cm(
     classifier_assets: tuple[str, ...],
     instrument_labels: InstrumentLabels | None = None,
     instrument_terms: InstrumentTerms | None = None,
+    filter_provider: str = "openai",
+    codex_cli_binary: str = "codex",
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
 
@@ -219,6 +221,12 @@ async def analysis_service_cm(
             "OPENROUTER_API_KEY is required for the consilium pipeline "
             "(consilium-03). Set the env var or wire a per-deployment secret."
         )
+    if filter_provider == "codex_cli" and shutil.which(codex_cli_binary) is None:
+        raise RuntimeError(
+            f"FILTER_PROVIDER=codex_cli but {codex_cli_binary!r} is not on "
+            "PATH. Install the Codex CLI (logged in with `codex login`) or "
+            "set CODEX_CLI_BINARY to its full path."
+        )
     yield AnalysisServiceImpl(
         sessionmaker=sessionmaker,
         http=http,
@@ -233,6 +241,8 @@ async def analysis_service_cm(
         classifier_assets=classifier_assets,
         instrument_labels=instrument_labels,
         instrument_terms=instrument_terms,
+        filter_provider=filter_provider,
+        codex_cli_binary=codex_cli_binary,
     )
 
 
