@@ -153,3 +153,34 @@ export function useVerifyCredential() {
       }),
   });
 }
+
+/** Share of equity one trade may commit, as a fraction: 0.02 is 2%. */
+export interface RiskSettings {
+  position_pct: string;
+}
+
+/** Same ceiling the backend enforces; the field refuses anything above it. */
+export const MAX_POSITION_PCT = 25;
+
+export function useRiskSettingsQuery() {
+  return useQuery<RiskSettings>({
+    queryKey: ["settings", "risk"],
+    queryFn: () => apiFetch<RiskSettings>("/api/settings/risk"),
+    staleTime: 10_000,
+  });
+}
+
+export function useSaveRiskSettings() {
+  const queryClient = useQueryClient();
+  return useMutation<RiskSettings, Error, RiskSettings>({
+    mutationFn: payload =>
+      apiFetch<RiskSettings>("/api/settings/risk", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: saved => {
+      queryClient.setQueryData(["settings", "risk"], saved);
+    },
+  });
+}

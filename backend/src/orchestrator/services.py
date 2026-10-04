@@ -45,7 +45,7 @@ from src.prices.api import sma_or_none as prices_sma_or_none
 from src.risk.api import risk_service_cm
 from src.settings import repo as settings_repo
 from src.settings.credentials import resolved_settings
-from src.settings.defaults import consilium_defaults
+from src.settings.defaults import consilium_defaults, risk_defaults
 from src.shared.clients.capital_com import (
     CapitalAuthError,
     CapitalClient,
@@ -210,6 +210,8 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     openrouter_api_key=reveal(settings.openrouter_api_key),
                     consilium_provider=settings.consilium_provider,
                     claude_cli_binary=settings.claude_cli_binary,
+                    filter_provider=settings.filter_provider,
+                    codex_cli_binary=settings.codex_cli_binary,
                     consilium=consilium,
                     veto_threshold=settings.consilium_veto_threshold,
                     classifier_assets=classifier_assets,
@@ -588,6 +590,11 @@ async def _run_phase3(
     intent, so a signal is never re-evaluated; a risk *failure* leaves it
     unprocessed for the next tick to retry.
     """
+    # Read per tick, like the consilium seats: an edit on the dashboard sizes
+    # the next trade without a restart. Env only seeds the row.
+    risk_config = await settings_repo.load_risk(
+        session, defaults=risk_defaults(settings)
+    )
     async with (
         portfolio_service_cm(session, capital_client) as portfolio_svc,
         execution_service_cm(session, capital_client) as execution_svc,
@@ -596,7 +603,7 @@ async def _run_phase3(
             portfolio=portfolio_svc,
             execution=execution_svc,
             capital_client=capital_client,
-            max_position_pct=settings.max_position_pct,
+            max_position_pct=risk_config.position_pct,
             max_spread_pct=Decimal(str(settings.max_spread_pct)),
         ) as risk_svc,
     ):

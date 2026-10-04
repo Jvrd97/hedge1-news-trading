@@ -9,7 +9,7 @@ repo stays free of env knowledge.
 
 from __future__ import annotations
 
-from src.settings.repo import ConsiliumConfig, ReportConfig, SeatConfig
+from src.settings.repo import ConsiliumConfig, ReportConfig, RiskConfig, SeatConfig
 from src.shared.config import Settings
 
 
@@ -30,3 +30,8 @@ def consilium_defaults(settings: Settings) -> ConsiliumConfig:
 def report_defaults(settings: Settings) -> ReportConfig:
     """Report configuration implied by the REPORT_* env values."""
     return ReportConfig(narrator_model=settings.report_narrator_model)
+
+
+def risk_defaults(settings: Settings) -> RiskConfig:
+    """Per-trade share of equity implied by the MAX_POSITION_PCT env value."""
+    return RiskConfig(position_pct=settings.max_position_pct)

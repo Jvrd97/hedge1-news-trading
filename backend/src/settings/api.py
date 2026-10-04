@@ -21,6 +21,7 @@ writes broker credentials for a live trading account.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -34,13 +35,20 @@ from src.settings.credentials import (
     CredentialStatus,
     get_resolved_settings,
 )
-from src.settings.defaults import consilium_defaults, report_defaults
+from src.settings.defaults import consilium_defaults, report_defaults, risk_defaults
 from src.settings.models import (
     CRON_EXPR_MAX_LENGTH,
     MODEL_NAME_MAX_LENGTH,
     TIMEZONE_MAX_LENGTH,
 )
-from src.settings.repo import EFFORT_LEVELS, ConsiliumConfig, ReportConfig, SeatConfig
+from src.settings.repo import (
+    EFFORT_LEVELS,
+    MAX_POSITION_PCT,
+    ConsiliumConfig,
+    ReportConfig,
+    RiskConfig,
+    SeatConfig,
+)
 from src.settings.verification import VerificationResult, verify
 from src.shared.auth import require_auth_enabled
 from src.shared.config import Settings, get_settings
@@ -158,6 +166,43 @@ async def write_report_settings(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     return ReportSettingsDTO.from_config(stored)
+
+
+class RiskSettingsDTO(BaseModel):
+    """Per-trade share of equity as a fraction: 0.02 is 2%."""
+
+    position_pct: Decimal = Field(gt=0, le=MAX_POSITION_PCT, decimal_places=4)
+
+    @classmethod
+    def from_config(cls, config: RiskConfig) -> RiskSettingsDTO:
+        return cls(position_pct=config.position_pct)
+
+    def to_config(self) -> RiskConfig:
+        return RiskConfig(position_pct=self.position_pct)
+
+
+@router.get("/risk", response_model=RiskSettingsDTO)
+async def read_risk_settings(
+    session: AsyncSession = Depends(get_session),
+) -> RiskSettingsDTO:
+    """Share of equity the next trade is sized from."""
+    config = await repo.load_risk(session, defaults=risk_defaults(get_settings()))
+    return RiskSettingsDTO.from_config(config)
+
+
+@router.put("/risk", response_model=RiskSettingsDTO)
+async def write_risk_settings(
+    payload: RiskSettingsDTO,
+    session: AsyncSession = Depends(get_session),
+) -> RiskSettingsDTO:
+    """Replace the share; takes effect from the next tick's sizing."""
+    try:
+        stored = await repo.save_risk(session, payload.to_config())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    return RiskSettingsDTO.from_config(stored)
 
 
 class ScheduleDTO(BaseModel):

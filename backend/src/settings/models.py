@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, Numeric, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.shared.db.base import Base
@@ -80,6 +81,25 @@ class ReportSettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     narrator_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class RiskSettings(Base):
+    """Share of equity each trade may commit — one row, edited on the dashboard.
+
+    A fraction, not a percent: 0.02 is 2%, the same unit `_compute_size`
+    multiplies by. Env (`MAX_POSITION_PCT`) seeds the row on first read.
+    """
+
+    __tablename__ = "risk_settings"
+    __table_args__ = (
+        CheckConstraint(f"id = {SINGLETON_ID}", name="ck_risk_settings_singleton"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    position_pct: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

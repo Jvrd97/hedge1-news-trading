@@ -830,3 +830,17 @@ oxlint чисты. Новых тестов 38, все зелёные. Вся с�
 **Скрипт `bashs/review-status.sh` из правила 9 CLAUDE.md в репозитории
 отсутствует.** Счётчик статусов ревью посчитать нечем; маркеры проставлены
 вручную.
+
+## 2026-10-04 — codex-cli-filter + risk-position-pct-ui
+
+Files touched: 17.
+
+- new `src/analysis/adapters/codex_cli.py`, `tests/unit/test_analysis_codex_cli_client.py`
+- new `alembic/versions/5d2f8a1c9e47_risk_settings.py`, `tests/integration/test_settings_risk.py`
+- new `../frontend/src/components/PositionSizeControl.tsx`
+- mod `src/analysis/{api,services}.py`, `src/orchestrator/services.py`, `src/shared/config.py`
+- mod `src/settings/{api,defaults,models,repo}.py`
+- mod `Dockerfile`, `../docker-compose.yml`, `../.gitignore`
+- mod `../frontend/src/api/settings.ts`, `../frontend/src/pages/DashboardPage.tsx`
+
+Baseline: 48 failing tests before and after (stale `ollama_url`, advisory lock, qwen import); no new failures.

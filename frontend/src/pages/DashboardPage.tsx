@@ -48,6 +48,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Donut, type DonutSegment } from "@/components/Donut";
+import { PositionSizeControl } from "@/components/PositionSizeControl";
 
 // ── trade-side analytics (client-only — derives realized P&L from the
 //    /api/trades payload that already exists). ───────────────────────────────
@@ -216,6 +217,7 @@ function AccountCard() {
             </div>
           </>
         )}
+        <PositionSizeControl equity={data ? Number(data.equity) : null} />
       </CardContent>
     </Card>
   );

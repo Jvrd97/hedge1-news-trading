@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +30,7 @@ from src.settings.models import (
     ConsiliumSettings,
     JobScheduleRow,
     ReportSettings,
+    RiskSettings,
 )
 
 # Effort levels the Claude CLI accepts for `--effort`; None means "omit the
@@ -158,6 +160,54 @@ async def save_report(session: AsyncSession, config: ReportConfig) -> ReportConf
         await session.execute(select(ReportSettings).where(ReportSettings.id == SINGLETON_ID))
     ).scalar_one()
     return ReportConfig(narrator_model=stored.narrator_model)
+
+
+# Ceiling on the per-trade share of equity. A typo in the UI (20 for 2.0) must
+# not size a trade at the whole account; the dashboard enforces the same bound.
+MAX_POSITION_PCT = Decimal("0.25")
+
+
+@dataclass(frozen=True, slots=True)
+class RiskConfig:
+    """Fraction of equity one trade may commit (0.02 = 2%)."""
+
+    position_pct: Decimal
+
+
+def _check_position_pct(value: Decimal) -> None:
+    if not Decimal(0) < value <= MAX_POSITION_PCT:
+        raise ValueError(
+            f"position share must be above 0 and at most {MAX_POSITION_PCT} of equity"
+        )
+
+
+async def load_risk(session: AsyncSession, *, defaults: RiskConfig) -> RiskConfig:
+    """Stored risk configuration, seeded from `defaults` when absent."""
+    row = await session.get(RiskSettings, SINGLETON_ID)
+    if row is None:
+        session.add(RiskSettings(id=SINGLETON_ID, position_pct=defaults.position_pct))
+        await session.commit()
+        return defaults
+    return RiskConfig(position_pct=row.position_pct)
+
+
+async def save_risk(session: AsyncSession, config: RiskConfig) -> RiskConfig:
+    """Upsert the single row and return what is now stored."""
+    _check_position_pct(config.position_pct)
+
+    row = await session.get(RiskSettings, SINGLETON_ID)
+    if row is None:
+        row = RiskSettings(id=SINGLETON_ID, position_pct=config.position_pct)
+        session.add(row)
+    else:
+        row.position_pct = config.position_pct
+    row.updated_at = datetime.now(UTC)
+    await session.commit()
+
+    stored = (
+        await session.execute(select(RiskSettings).where(RiskSettings.id == SINGLETON_ID))
+    ).scalar_one()
+    return RiskConfig(position_pct=stored.position_pct)
 
 
 async def list_schedules(session: AsyncSession) -> list[JobSchedule]:
