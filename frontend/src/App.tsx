@@ -1,5 +1,5 @@
-// [review:need-review] selfreview-02
-// summary: added the Reports route and its nav entry.
+// [review:need-review] chat-memory
+// summary: added the Chat route and its nav entry.
 import {
   QueryClient,
   QueryClientProvider,
@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { AccountPage } from "@/pages/AccountPage";
 import { AiPage } from "@/pages/AiPage";
 import { ChartPage } from "@/pages/ChartPage";
+import { ChatPage } from "@/pages/ChatPage";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { DockerLogsPage } from "@/pages/DockerLogsPage";
 import { EpicsPage } from "@/pages/EpicsPage";
@@ -47,6 +48,7 @@ type Route =
   | "epics"
   | "runs"
   | "reports"
+  | "chat"
   | "ai"
   | "account"
   | "logs"
@@ -70,6 +72,7 @@ const ROUTES: ReadonlyArray<{ key: Route; label: string }> = [
   { key: "epics", label: "Epics" },
   { key: "runs", label: "Runs" },
   { key: "reports", label: "Reports" },
+  { key: "chat", label: "Chat" },
   { key: "ai", label: "AI" },
   { key: "account", label: "Account" },
   { key: "logs", label: "Logs" },
@@ -425,6 +428,8 @@ export function App() {
           <RunsPage />
         ) : route === "reports" ? (
           <ReportsPage />
+        ) : route === "chat" ? (
+          <ChatPage />
         ) : route === "ai" ? (
           <AiPage />
         ) : route === "account" ? (

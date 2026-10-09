@@ -174,6 +174,13 @@ class Settings(BaseSettings):
             "One call per report, outside the tick's daily budget (ADR-0015)."
         ),
     )
+    chat_model: str = Field(
+        default="sonnet",
+        description=(
+            "Model behind the operator chat: one reply per message, plus a "
+            "short memory-extraction call after it. Outside the tick's budget."
+        ),
+    )
     consilium_veto_threshold: float = Field(
         default=0.9,
         description=(

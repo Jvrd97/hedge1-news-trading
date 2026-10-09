@@ -830,3 +830,35 @@ oxlint чисты. Новых тестов 38, все зелёные. Вся с�
 **Скрипт `bashs/review-status.sh` из правила 9 CLAUDE.md в репозитории
 отсутствует.** Счётчик статусов ревью посчитать нечем; маркеры проставлены
 вручную.
+
+## 2026-10-09 — chat-memory
+
+Чат оператора с памятью: один тред, ответ модели через `analysis.api.complete_text`,
+модель из новой настройки `chat_model` (по умолчанию `sonnet`). В системный промпт идут
+факты из `chat_memory`, последние `HISTORY_MESSAGES` сообщений и снимок системы, собранный
+только через `api.py` других модулей. После ответа фоновая задача извлекает до трёх новых
+фактов (JSON) и хранит их без дублей по нормализованному ключу. Модель не ответила — 503,
+сообщение оператора сохранено.
+
+Тронуто файлов: 17 (11 new, 6 mod). `src/shared/config.py` изменён одним полем без
+review-маркера: файл параллельно правит другая задача, шапку не трогали намеренно.
+
+| Файл | | Что |
+|---|---|---|
+| `src/chat/__init__.py` | new | пакет чата |
+| `src/chat/models.py` | new | `chat_messages`, `chat_memory` (уникальный `content_key`, FK на сообщение с `SET NULL`) |
+| `src/chat/repo.py` | new | запись и чтение треда, факты через `ON CONFLICT DO NOTHING`, `SqlChatStore` |
+| `src/chat/services.py` | new | сборка промпта, `reply`, `remember`, разбор JSON фактов, нормализация |
+| `src/chat/snapshot.py` | new | снимок: счёт, сделки, последний отчёт, инструменты, сигналы, заголовки; каждая секция ограничена |
+| `src/chat/schemas.py` | new | Pydantic DTO |
+| `src/chat/api.py` | new | `/api/chat/messages`, `/api/chat/memory` |
+| `alembic/versions/c9d0e1f2a3b5_chat_tables.py` | new | миграция, down_revision `d4e5f6a7b8cb` |
+| `alembic/env.py` | mod | регистрация `src.chat.models` |
+| `src/web/main.py` | mod | подключение роутера чата |
+| `src/reports/api.py` | mod | `latest_report` — точка входа для других модулей |
+| `src/shared/config.py` | mod | поле `chat_model` |
+| `tests/unit/test_chat_services.py` | new | 18 тестов сервиса на фейковой модели |
+| `tests/integration/test_chat_api.py` | new | 6 тестов эндпоинтов на Postgres |
+| `frontend/src/api/chat.ts` | new | клиент и хуки react-query |
+| `frontend/src/pages/ChatPage.tsx` | new | страница чата и панель памяти |
+| `frontend/src/App.tsx` | mod | маршрут `chat` |

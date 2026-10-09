@@ -1,6 +1,6 @@
-# [review:need-review] apikeys-01
+# [review:need-review] chat-memory
 # summary: a startup check that refuses to boot when stored credentials exist
-# and the master key that opens them does not.
+# and the master key that opens them does not; mounts the /api/chat router.
 """FastAPI application factory and ASGI entrypoint.
 
 The image runs this module via `uvicorn src.web.main:app` (see Dockerfile).
@@ -29,6 +29,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from src.chat.api import router as chat_router
 from src.dashboard.router import router as dashboard_router
 from src.health.router import router as health_router
 from src.prices.api import router as prices_router
@@ -66,6 +67,7 @@ def create_app() -> FastAPI:
     app.include_router(reports_router, prefix="/api")
     app.include_router(epics_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
+    app.include_router(chat_router, prefix="/api")
 
     dist_dir = Path(os.getenv(FRONTEND_DIST_ENV, DEFAULT_FRONTEND_DIST))
     if dist_dir.is_dir():

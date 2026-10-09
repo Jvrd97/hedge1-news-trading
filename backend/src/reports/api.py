@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-02
+# [review:need-review] chat-memory
 # summary: /api/reports — list the stored reports, open one, collect one by
-# hand over an arbitrary window.
+# hand over an arbitrary window; latest_report for other modules (chat).
 """FastAPI router for the reports tab.
 
 Three endpoints. The list is a header row per report — the metrics blob stays
@@ -98,6 +98,12 @@ class CollectReportDTO(BaseModel):
         if value.tzinfo is None:
             raise ValueError("period bounds must carry a UTC offset")
         return value
+
+
+async def latest_report(session: AsyncSession) -> ReportDTO | None:
+    """The newest stored report, or None. Cross-module entry point (ADR-0003)."""
+    newest = await repo.list_reports(session, limit=1)
+    return ReportDTO.from_stored(newest[0]) if newest else None
 
 
 router = APIRouter(tags=["reports"], prefix="/reports")
