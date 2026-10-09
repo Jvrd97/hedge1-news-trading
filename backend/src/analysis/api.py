@@ -1,6 +1,6 @@
-# [review:need-review] apikeys-01
-# summary: provider keys arrive as resolved Settings and are unwrapped from
-# SecretStr here; the two LLM key checks are re-exported for the settings page
+# [review:need-review] news-themes
+# summary: re-exports the theme prompt types and adds `set_themes` to the
+# service protocol so the tick can hand the stage-1 prompts its themes
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -91,6 +91,7 @@ from src.analysis.schemas import (
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl
+from src.analysis.themes import ThemePrompt, build_theme_prompts
 from src.settings.credentials import resolved_settings
 from src.settings.repo import ConsiliumConfig
 from src.shared.clients.capital_com.repo import get_epic_by_name, get_tradeable_epics
@@ -125,6 +126,8 @@ def get_openai_models() -> OpenAIModels:
 
 
 class AnalysisService(Protocol):
+    def set_themes(self, themes: tuple[ThemePrompt, ...]) -> None: ...
+
     async def classify_and_persist(
         self,
         news: News,
@@ -452,11 +455,13 @@ __all__ = [
     "Synthesis",
     "SynthesisDetail",
     "SynthesisSummary",
+    "ThemePrompt",
     "TradeSignal",
     "Turn",
     "Verdict",
     "analysis_service_cm",
     "analysis_stats_for_run",
+    "build_theme_prompts",
     "complete_text",
     "entry_price_estimates_by_signal_ids",
     "fetch_consilium_by_synthesis",

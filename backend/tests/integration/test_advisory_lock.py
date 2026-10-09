@@ -1,3 +1,6 @@
+# [review:need-review] news-themes
+# summary: the lock test compares against one uncontended run's Currents calls
+# instead of a hard-coded two, since themes add their own queries.
 """Integration: the Postgres advisory lock serialises concurrent hourly chains.
 
 ADR-0021 caps `hedge1-scheduler` at replicas=1, but the advisory lock inside
@@ -68,15 +71,22 @@ async def test_concurrent_chains_serialised_by_advisory_lock(
         return_value=httpx.Response(200, json=_EMPTY_CURRENTS)
     )
 
+    # What one uncontended run asks Currents for: epic keywords plus the
+    # seeded theme terms. Measured rather than hard-coded so a theme edit does
+    # not break a test about locking.
+    await run_hourly_chain(engine=test_engine)
+    single_run_calls = route.call_count
+    assert single_run_calls > 0
+    route.reset()
+
     with caplog.at_level(logging.INFO, logger="src.orchestrator.services"):
         await asyncio.gather(
             run_hourly_chain(engine=test_engine),
             run_hourly_chain(engine=test_engine),
         )
 
-    # Only the lock winner reaches phase 1 — which fetches oil + gold news,
-    # two Currents API calls. The loser issues none.
-    assert route.call_count == 2
+    # Only the lock winner reaches phase 1; the loser issues no Currents call.
+    assert route.call_count == single_run_calls
 
     # The loser bails with a single skip log.
     skipped = [r for r in caplog.records if "advisory lock held" in r.getMessage()]

@@ -1,6 +1,6 @@
-# [review:need-review] codex-cli-filter
-# summary: relevance filter + stage-1 classifier backed by `codex exec`
-# (ChatGPT subscription) instead of the metered OpenAI chat API.
+# [review:need-review] news-themes
+# summary: relevance filter + stage-1 classifier backed by `codex exec`; both
+# calls accept the tick's thematic shocks like the OpenAI adapter does.
 """Codex CLI adapter for the filter and classifier stages.
 
 Same contract as the two methods of `OpenAIClient` it replaces —
@@ -45,6 +45,7 @@ from src.analysis.adapters.openai import (
 )
 from src.analysis.concurrency import openai_semaphore
 from src.analysis.schemas import Classification
+from src.analysis.themes import ThemePrompt
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -188,10 +189,11 @@ class CodexCLIClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> OpenAIFilterResult | None:
         """Relevance filter. None on any failure (fail-closed)."""
         messages = _prompt_messages(
-            _build_filter_system_prompt(assets, labels),
+            _build_filter_system_prompt(assets, labels, themes=themes),
             _FILTER_USER_TEMPLATE.format(
                 title=title,
                 snippet=snippet or "(no snippet)",
@@ -226,13 +228,14 @@ class CodexCLIClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> Classification | None:
         """Stage-1 classification. None on any failure (fail-closed)."""
         if not assets:
             logger.warning("classify_news called with empty assets tuple — skipping")
             return None
         messages = _prompt_messages(
-            _build_classifier_system_prompt(assets, labels),
+            _build_classifier_system_prompt(assets, labels, themes=themes),
             _CLASSIFIER_USER_TEMPLATE.format(title=title, snippet=snippet or "(no snippet)"),
         )
         schema = _build_classifier_json_schema(assets)["schema"]

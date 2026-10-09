@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: service constructor kwargs realigned so this run_id test runs again
+# [review:need-review] news-themes
+# summary: the fake filter client accepts the new `themes` kwarg
 """`_run_filter` stamps `tick_id` onto `llm_calls.run_id`.
 
 Per Slice 0 of the dashboard runs feature, the orchestrator threads the
@@ -35,6 +35,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...],
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: tuple[object, ...] = (),
     ) -> OpenAIFilterResult:
         return OpenAIFilterResult(
             relevant=True,

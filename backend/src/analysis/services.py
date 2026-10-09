@@ -1,5 +1,6 @@
-# [review:need-review] run11-11-source-and-date-in-pack
-# summary: the pack travels as PackItem and carries publisher domain + article date
+# [review:need-review] news-themes
+# summary: the filter and classifier calls carry the tick's thematic shocks,
+# set once per tick through `set_themes`
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -70,6 +71,7 @@ from src.analysis.schemas import (
     SignalDTO,
     SynthInputs,
 )
+from src.analysis.themes import ThemePrompt
 from src.news.models import News
 from src.prices.schemas import Candle
 from src.settings.repo import ConsiliumConfig, SeatConfig
@@ -172,6 +174,11 @@ def _consilium_body(item: ClassifiedNewsItem) -> str:
 
 
 class AnalysisServiceImpl:
+    # Thematic shocks for the stage-1 prompts, already intersected with the
+    # tradeable set. Set per tick via `set_themes`; empty means "no themes",
+    # which renders the prompts exactly as before themes existed.
+    _themes: tuple[ThemePrompt, ...] = ()
+
     def __init__(
         self,
         *,
@@ -228,6 +235,10 @@ class AnalysisServiceImpl:
         # only: a classification whose asset is never mentioned still gets
         # persisted (see `_check_asset_mention`).
         self._instrument_terms = instrument_terms
+
+    def set_themes(self, themes: tuple[ThemePrompt, ...]) -> None:
+        """Thematic shocks the filter and classifier prompts should know about."""
+        self._themes = themes
 
     # ── public coroutines ──────────────────────────────────────────────────
 
@@ -290,6 +301,7 @@ class AnalysisServiceImpl:
                     assets=self._classifier_assets,
                     labels=self._instrument_labels,
                     cost_tracker=cost_tracker,
+                    themes=self._themes,
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
                 self._alert("classifier_llm_failure", news_id=news_id, exc=exc)
@@ -813,6 +825,7 @@ class AnalysisServiceImpl:
             assets=self._classifier_assets,
             labels=self._instrument_labels,
             cost_tracker=cost_tracker,
+            themes=self._themes,
         )
         if result is None:
             await repo.record_llm_call(

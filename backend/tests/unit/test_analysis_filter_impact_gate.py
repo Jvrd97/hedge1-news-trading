@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: the relevance filter gates on impact, keeping confidence as telemetry
+# [review:need-review] news-themes
+# summary: the relevance filter gates on impact; the fake client accepts `themes`
 """Run #11 let a confident clickbait headline through: the filter gated on
 `confidence`, which measures how sure the model is of its own verdict, not how
 much the news could move a price. These tests pin the new contract — `impact`
@@ -47,6 +47,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...],
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: tuple[object, ...] = (),
     ) -> OpenAIFilterResult:
         return self._result
 

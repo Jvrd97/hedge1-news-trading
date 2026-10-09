@@ -1,6 +1,5 @@
-# [review:need-review] apikeys-01
-# summary: a startup check that refuses to boot when stored credentials exist
-# and the master key that opens them does not.
+# [review:need-review] news-themes
+# summary: mounts the news-themes router next to the other admin routers.
 """FastAPI application factory and ASGI entrypoint.
 
 The image runs this module via `uvicorn src.web.main:app` (see Dockerfile).
@@ -31,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src.dashboard.router import router as dashboard_router
 from src.health.router import router as health_router
+from src.news.api import router as news_themes_router
 from src.prices.api import router as prices_router
 from src.reports.api import router as reports_router
 from src.settings.api import router as settings_router
@@ -66,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(reports_router, prefix="/api")
     app.include_router(epics_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
+    app.include_router(news_themes_router, prefix="/api")
 
     dist_dir = Path(os.getenv(FRONTEND_DIST_ENV, DEFAULT_FRONTEND_DIST))
     if dist_dir.is_dir():
