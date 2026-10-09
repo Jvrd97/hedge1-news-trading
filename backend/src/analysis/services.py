@@ -802,7 +802,7 @@ class AnalysisServiceImpl:
         tick_id: int | None = None,
         cost_tracker: CostTracker | None = None,
     ) -> tuple[FilterOutcome, bool]:
-        """gpt-4o-mini relevance filter. Returns (filter_outcome, passed).
+        """Claude CLI relevance filter. Returns (filter_outcome, passed).
         Commits the llm_calls row on `session`. Fail-closed (returns
         (filter_outcome, False)) if the CLI fails or every account is limited.
 
@@ -849,7 +849,7 @@ class AnalysisServiceImpl:
         await repo.record_llm_call(
             session,
             news_id=news_id,
-            model="gpt-4o-mini",
+            model=self._filter_model,
             decision=decision,
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
@@ -867,7 +867,7 @@ class AnalysisServiceImpl:
         await session.commit()
         outcome = FilterOutcome(
             decision=decision,
-            model="gpt-4o-mini",
+            model=self._filter_model,
             confidence=result.confidence,
             impact=result.impact,
         )
