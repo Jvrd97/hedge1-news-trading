@@ -1,7 +1,6 @@
-# [review:need-review] auth-01
-# summary: pass CREDENTIALS_MASTER_KEY to every service that reads a stored
-# key, and BASIC_AUTH_USER / BASIC_AUTH_PASSWORD to hedge1-web so the
-# HTTP Basic gate can be switched on without touching the image.
+# [review:need-review] security-hardening
+# summary: production-safe base file — no docker.sock (see docker-compose.dev.yml),
+# Claude CLI as the only LLM transport, POSTGRES_PASSWORD required.
 # hedge1 — slice #1 foundation
 #
 # Two services for the foundation slice:
@@ -20,7 +19,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hedge1}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hedge1}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-hedge1}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hedge1}"]
@@ -47,23 +46,20 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
-      # HTTP Basic gate (auth-01). Both empty = gate off, which is the
-      # tailnet-only default; the healthcheck below polls the whitelisted
-      # /api/health and needs no credentials either way.
+      # HTTP Basic gate (auth-01). Both empty = gate off: tolerated for a
+      # tailnet-only demo deployment (the app logs a warning at startup), refused
+      # outright with CAPITAL_COM_MODE=live. The healthcheck below polls the
+      # whitelisted /api/health and needs no credentials either way.
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
       BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # Comma-separated `claude setup-token` tokens, one per account
+      # (claude-1,claude-2,claude-3). CLAUDE_CODE_OAUTH_TOKEN stays as the
+      # single-account fallback.
+      CLAUDE_OAUTH_TOKENS: ${CLAUDE_OAUTH_TOKENS:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
-      CODEX_CLI_BINARY: /usr/local/bin/codex
-      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
-      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_VETO_THRESHOLD: ${CONSILIUM_VETO_THRESHOLD:-0.9}
       REPORT_NARRATOR_MODEL: ${REPORT_NARRATOR_MODEL:-gpt-5.5}
       FILTER_RELEVANCE_THRESHOLD: ${FILTER_RELEVANCE_THRESHOLD:-0.4}
@@ -77,12 +73,9 @@ services:
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
       CURRENT_API_KEY: ${CURRENT_API_KEY:-}
-    # DEV ONLY: read-only docker socket so the dashboard can tail sibling
-    # container logs (GET /api/docker/*). Grants the container visibility into
-    # the host's docker daemon — do NOT ship this mount to a real deployment.
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
+    # No docker.sock here: this file is what `make deploy` runs in production.
+    # The dashboard's container-log viewer mounts it via docker-compose.dev.yml
+    # (`make up`) and answers 503 without it.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health', timeout=2).status == 200 else 1)"]
       interval: 5s
@@ -109,18 +102,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # Comma-separated `claude setup-token` tokens, one per account
+      # (claude-1,claude-2,claude-3). CLAUDE_CODE_OAUTH_TOKEN stays as the
+      # single-account fallback.
+      CLAUDE_OAUTH_TOKENS: ${CLAUDE_OAUTH_TOKENS:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
-      CODEX_CLI_BINARY: /usr/local/bin/codex
-      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
-      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_VETO_THRESHOLD: ${CONSILIUM_VETO_THRESHOLD:-0.9}
       REPORT_NARRATOR_MODEL: ${REPORT_NARRATOR_MODEL:-gpt-5.5}
       FILTER_RELEVANCE_THRESHOLD: ${FILTER_RELEVANCE_THRESHOLD:-0.4}
@@ -134,10 +123,6 @@ services:
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
       CURRENT_API_KEY: ${CURRENT_API_KEY:-}
-    # Codex CLI login for FILTER_PROVIDER=codex_cli: a copy of ~/.codex/auth.json
-    # in CODEX_AUTH_DIR. Read-write on purpose — the CLI refreshes its token.
-    volumes:
-      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
     entrypoint: []
     command: ["python", "-m", "src.cli.main", "--help"]
 
@@ -159,18 +144,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # Comma-separated `claude setup-token` tokens, one per account
+      # (claude-1,claude-2,claude-3). CLAUDE_CODE_OAUTH_TOKEN stays as the
+      # single-account fallback.
+      CLAUDE_OAUTH_TOKENS: ${CLAUDE_OAUTH_TOKENS:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      FILTER_PROVIDER: ${FILTER_PROVIDER:-openai}
-      CODEX_CLI_BINARY: /usr/local/bin/codex
-      CONSILIUM_PROVIDER: ${CONSILIUM_PROVIDER:-openrouter}
-      CONSILIUM_COORDINATOR_MODEL: ${CONSILIUM_COORDINATOR_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_ANALYST_MODEL: ${CONSILIUM_ANALYST_MODEL:-deepseek/deepseek-v4-pro}
-      CONSILIUM_CRITIC_MODEL: ${CONSILIUM_CRITIC_MODEL:-deepseek/deepseek-v4-pro}
       CONSILIUM_VETO_THRESHOLD: ${CONSILIUM_VETO_THRESHOLD:-0.9}
       REPORT_NARRATOR_MODEL: ${REPORT_NARRATOR_MODEL:-gpt-5.5}
       FILTER_RELEVANCE_THRESHOLD: ${FILTER_RELEVANCE_THRESHOLD:-0.4}
@@ -184,10 +165,6 @@ services:
       LIVE_TRADING_CONFIRMED: ${LIVE_TRADING_CONFIRMED:-false}
       ALLOW_HEDGING_MODE: ${ALLOW_HEDGING_MODE:-false}
       CURRENT_API_KEY: ${CURRENT_API_KEY:-}
-    # Codex CLI login for FILTER_PROVIDER=codex_cli: a copy of ~/.codex/auth.json
-    # in CODEX_AUTH_DIR. Read-write on purpose — the CLI refreshes its token.
-    volumes:
-      - ${CODEX_AUTH_DIR:-./.codex-auth}:/root/.codex
     entrypoint: []
     command: ["python", "-m", "src.scheduler.main"]
     # Liveness only — PID 1 is the scheduler loop, so `kill -0 1` succeeds
@@ -217,7 +194,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:-hedge1}@postgres:5432/${POSTGRES_DB:-hedge1}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hedge1}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hedge1}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
       CAPITAL_COM_API_KEY: ${CAPITAL_COM_API_KEY:-}

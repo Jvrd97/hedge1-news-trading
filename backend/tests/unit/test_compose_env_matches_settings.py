@@ -1,6 +1,6 @@
-# [review:need-review] run11-13
+# [review:need-review] security-hardening
 # summary: guard that every env key the compose file passes to a backend service
-# maps to a real Settings field.
+# maps to a real Settings field (CLAUDE_OAUTH_TOKENS whitelisted).
 """Unit: docker-compose environment keys must exist on `Settings`.
 
 `Settings` ignores unknown env vars, so a renamed field turns its compose entry
@@ -28,6 +28,9 @@ _NON_SETTINGS_KEYS = frozenset(
         "POSTGRES_DB",
         "BACKEND_URL",
         "CLAUDE_CODE_OAUTH_TOKEN",  # read by the Claude CLI binary, not by us
+        # Per-account Claude CLI tokens; the consumer lands with the multi-account
+        # transport, compose provisions the variable ahead of it.
+        "CLAUDE_OAUTH_TOKENS",
         "HOME",
         "RECONCILE_INTERVAL_SECONDS",  # consumed by the reconciler's shell loop
     }

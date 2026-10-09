@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: ASGI test clients send the CSRF marker header the web app now requires.
 """Integration: stage-1 classifier pipeline + GET /api/signals.
 
 Boundary: testcontainers Postgres + respx-mocked Ollama/OpenAI + ASGITransport FastAPI.
@@ -492,7 +494,11 @@ async def test_get_signals_endpoint_returns_list(database_url: str) -> None:
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/signals?limit=10")
 
     assert response.status_code == 200

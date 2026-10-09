@@ -110,7 +110,11 @@ def gated_app(monkeypatch: pytest.MonkeyPatch, master_key: str) -> FastAPI:
 
 
 def _client(app: FastAPI) -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    )
 
 
 @pytest.fixture

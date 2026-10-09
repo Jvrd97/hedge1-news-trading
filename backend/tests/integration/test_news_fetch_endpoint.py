@@ -61,7 +61,11 @@ async def test_fetch_news_endpoint_does_not_depend_on_gdelt_settings(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.post("/api/news/fetch")
 
     assert response.status_code == 200
@@ -88,7 +92,11 @@ async def test_fetch_news_endpoint_returns_503_without_current_api_key(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.post("/api/news/fetch")
 
     assert response.status_code == 503

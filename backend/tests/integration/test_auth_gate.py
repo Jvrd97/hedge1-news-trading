@@ -66,7 +66,11 @@ def gated_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
 
 def _client(app: FastAPI) -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    )
 
 
 async def test_open_app_serves_api_anonymously(open_app: FastAPI) -> None:

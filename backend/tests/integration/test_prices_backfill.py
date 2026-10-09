@@ -226,7 +226,11 @@ async def test_history_endpoint_returns_candle_dtos(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/prices/US500/history")
 
     assert response.status_code == 200
@@ -254,7 +258,11 @@ async def test_history_endpoint_empty_array_for_unknown_epic(database_url: str) 
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/prices/NOPE/history")
 
     assert response.status_code == 200
@@ -280,7 +288,11 @@ async def test_backfill_endpoint_persists_and_reports_per_epic_counts(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.post("/api/prices/backfill")
 
     assert response.status_code == 200
@@ -362,7 +374,11 @@ async def test_history_endpoint_serves_intraday_with_resolution_query(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get(
             "/api/prices/US500/history", params={"resolution": "HOUR", "limit": 2}
         )

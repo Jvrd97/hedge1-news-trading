@@ -8,6 +8,10 @@
 #   DEPLOY_SSH_KEY  private key whose public half sits in that user's
 #                   ~/.ssh/authorized_keys
 #   DEPLOY_PATH     repo checkout on the server, e.g. /opt/hedge1
+#   DEPLOY_KNOWN_HOSTS  (recommended) the server's host-key line(s), e.g. the
+#                   output of `ssh-keyscan -H <host>` captured once from a
+#                   trusted network and checked against the server console.
+#                   Without it the job falls back to trust-on-first-use.
 name: deploy
 
 on:
@@ -30,20 +34,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Load the deploy key
+        env:
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+          # Pinned host key when provided; a keyscan at deploy time would
+          # trust whoever answers on that address (TOFU on every run).
+          if [ -n "${DEPLOY_KNOWN_HOSTS}" ]; then
+            printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" >> ~/.ssh/known_hosts
+          else
+            echo "::warning::DEPLOY_KNOWN_HOSTS is not set — falling back to ssh-keyscan (trust on first use)."
+            ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
 
       - name: Pull, rebuild, migrate, smoke-test
         run: |
-          ssh -i ~/.ssh/id_deploy \
+          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes \
               "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
               "set -euo pipefail; cd '${{ secrets.DEPLOY_PATH }}' && make deploy"
 
       - name: Verify the Claude CLI seat transport
         run: |
-          ssh -i ~/.ssh/id_deploy \
+          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes \
               "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
               "cd '${{ secrets.DEPLOY_PATH }}' && make claude-check"

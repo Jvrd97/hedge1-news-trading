@@ -1,9 +1,12 @@
+// [review:need-review] security-hardening
+// summary: the API tester sends the CSRF marker header so its POSTs pass the backend guard.
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useRef, type FormEvent } from "react";
+import { CSRF_HEADERS } from "@/api/client";
 
 export function APITester() {
   const responseInputRef = useRef<HTMLTextAreaElement>(null);
@@ -17,7 +20,7 @@ export function APITester() {
       const endpoint = formData.get("endpoint") as string;
       const url = new URL(endpoint, location.href);
       const method = formData.get("method") as string;
-      const res = await fetch(url, { method });
+      const res = await fetch(url, { method, headers: CSRF_HEADERS });
 
       const data = await res.json();
       responseInputRef.current!.value = JSON.stringify(data, null, 2);

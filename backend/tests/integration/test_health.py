@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: ASGI test clients send the CSRF marker header the web app now requires.
 """End-to-end smoke: Alembic migration + GET /api/health.
 
 Boundary: HTTP via ASGITransport + real Postgres (testcontainers).
@@ -31,7 +33,11 @@ async def test_health_endpoint_returns_ok(database_url: str) -> None:
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/health")
 
     assert response.status_code == 200

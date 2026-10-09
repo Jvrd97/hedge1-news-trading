@@ -1,8 +1,16 @@
+# [review:need-review] security-hardening
+# summary: SL/TP side and distances are measured from the live fill price, and
+# a stop further than MAX_SL_DISTANCE_PCT from it is refused.
 """RiskServiceImpl — gate, size, and persist a TradeIntent from a signal.
 
 The arithmetic lives in pure top-level helpers (`_compute_size`,
-`_tp_sl_on_correct_side`, `_meets_min_distance`) so it is unit-testable without
-mocking the three collaborating services.
+`_tp_sl_on_correct_side`, `_meets_min_distance`, `_within_max_stop_distance`)
+so it is unit-testable without mocking the three collaborating services.
+
+Stop and target are checked against the price the order would actually fill at
+(ask for BUY, bid for SELL), not the LLM's `entry_price_estimate`: the estimate
+can be stale by the time risk runs, and a stop on the wrong side of the live
+price is an instant loss.
 """
 
 from __future__ import annotations
@@ -39,6 +47,11 @@ _DEFAULT_MAX_SPREAD_PCT = Decimal("0.02")
 # Per-epic overrides are set via the Epics admin UI (PATCH /api/epics/<epic>).
 _DEFAULT_LEVERAGE: Decimal = Decimal("20")
 
+# Widest stop-loss accepted, as a fraction of the live fill price. Sizing does
+# not shrink with stop distance, so a far stop is a proportionally larger loss
+# on the same position; 8% is already beyond any thesis an hourly news signal
+# can carry.
+MAX_SL_DISTANCE_PCT: Decimal = Decimal("0.08")
 
 
 @dataclass(frozen=True)
@@ -65,6 +78,20 @@ def _tp_sl_on_correct_side(
     if direction is Direction.SELL:
         return take_profit < entry and stop_loss > entry
     return False
+
+
+def _live_fill_price(direction: Direction, quote: Quote) -> Decimal:
+    """The price a market order fills at: ask for BUY, bid for SELL."""
+    return quote.ask if direction is Direction.BUY else quote.bid
+
+
+def _within_max_stop_distance(
+    reference: Decimal, stop_loss: Decimal, max_pct: Decimal
+) -> bool:
+    """True if the stop is at most `max_pct` of `reference` away from it."""
+    if reference <= 0:
+        return False
+    return abs(stop_loss - reference) / reference <= max_pct
 
 
 def _meets_min_distance(
@@ -126,6 +153,7 @@ class RiskServiceImpl:
         # Defaulted so the existing constructors (and their tests) keep
         # working; the orchestrator passes the configured value.
         max_spread_pct: Decimal = _DEFAULT_MAX_SPREAD_PCT,
+        max_sl_distance_pct: Decimal = MAX_SL_DISTANCE_PCT,
     ) -> None:
         self._session = session
         self._portfolio = portfolio
@@ -133,6 +161,7 @@ class RiskServiceImpl:
         self._capital = capital_client
         self._max_position_pct = max_position_pct
         self._max_spread_pct = max_spread_pct
+        self._max_sl_distance_pct = max_sl_distance_pct
 
     async def evaluate_and_persist(  # noqa: PLR0911 — linear guard-clause chain; collapsing hurts readability
         self, signal: SignalDTO
@@ -171,19 +200,32 @@ class RiskServiceImpl:
             return None
 
         inputs = await self._gather_inputs(epic)
+        fill = _live_fill_price(signal.direction, inputs.quote)
 
-        if not _tp_sl_on_correct_side(signal.direction, entry, take_profit, stop_loss):
+        if not _tp_sl_on_correct_side(signal.direction, fill, take_profit, stop_loss):
             logger.warning(
-                "risk_skip_tp_sl_wrong_side signal_id=%d direction=%s",
+                "risk_skip_tp_sl_wrong_side signal_id=%d direction=%s fill=%s estimate=%s",
                 signal.id,
                 signal.direction,
+                fill,
+                entry,
             )
             return None
 
         if not _meets_min_distance(
-            entry, take_profit, stop_loss, inputs.dealing_rules.min_stop_distance
+            fill, take_profit, stop_loss, inputs.dealing_rules.min_stop_distance
         ):
-            logger.warning("risk_skip_min_distance signal_id=%d", signal.id)
+            logger.warning("risk_skip_min_distance signal_id=%d fill=%s", signal.id, fill)
+            return None
+
+        if not _within_max_stop_distance(fill, stop_loss, self._max_sl_distance_pct):
+            logger.warning(
+                "risk_skip_far_stop signal_id=%d fill=%s stop_loss=%s max_pct=%s",
+                signal.id,
+                fill,
+                stop_loss,
+                self._max_sl_distance_pct,
+            )
             return None
 
         # The broker's min-distance rule does not price the spread: a target
@@ -199,11 +241,11 @@ class RiskServiceImpl:
                 self._max_spread_pct,
             )
             return None
-        if abs(take_profit - entry) <= (inputs.quote.ask - inputs.quote.bid):
+        if abs(take_profit - fill) <= (inputs.quote.ask - inputs.quote.bid):
             logger.warning(
                 "risk_skip_target_inside_spread signal_id=%d target=%s spread=%s",
                 signal.id,
-                abs(take_profit - entry),
+                abs(take_profit - fill),
                 inputs.quote.ask - inputs.quote.bid,
             )
             return None

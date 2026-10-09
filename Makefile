@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: `make up` layers docker-compose.dev.yml (docker.sock); deploy targets use the base file only.
 # hedge1 — developer convenience Makefile.
 # Targets that wrap docker compose use the same env file so the compose
 # substitutions and the running containers see identical values.
@@ -11,6 +13,9 @@ ENV_FILE ?= $(shell \
 	elif [ -f .env ]; then echo .env; \
 	else echo ops/.env; fi)
 COMPOSE  := docker compose --env-file $(ENV_FILE)
+# Workstation-only stack: adds the docker socket for the dashboard's log viewer.
+# Production targets (update-prod / deploy) must keep using $(COMPOSE) alone.
+COMPOSE_DEV := $(COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml
 
 # Host port hedge1-web is published on; must match WEB_PORT in $(ENV_FILE).
 WEB_PORT ?= $(shell sed -n 's/^WEB_PORT=//p' $(ENV_FILE) 2>/dev/null | tail -1)
@@ -30,8 +35,8 @@ WEB_BIND := $(if $(WEB_BIND),$(WEB_BIND),127.0.0.1)
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-up:  ## Start postgres + hedge1-web + frontend (detached). Migrations run automatically.
-	$(COMPOSE) up -d postgres hedge1-web frontend
+up:  ## Start postgres + hedge1-web + frontend locally (detached, with docker.sock for the log viewer).
+	$(COMPOSE_DEV) up -d postgres hedge1-web frontend
 
 dev:  ## Run src.web.main:app locally with --reload (needs postgres on localhost:5432 + $(ENV_FILE)).
 	@test -f $(ENV_FILE) || { echo "ENV_FILE=$(ENV_FILE) not found — pass ENV_FILE=path/to/.env"; exit 1; }

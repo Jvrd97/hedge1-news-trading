@@ -6,9 +6,13 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Capital.com's real-money REST host; the demo host carries a `demo-` prefix.
+_CAPITAL_COM_LIVE_HOST = "api-capital.backend-capital.com"
 
 
 class Settings(BaseSettings):
@@ -272,6 +276,42 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Live trading requires both CAPITAL_COM_MODE=live AND "
                 "LIVE_TRADING_CONFIRMED=true (ADR-0018)."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _bind_mode_to_broker_host(self) -> Settings:
+        """The mode must name the account the base URL actually reaches.
+
+        `capital_com_base_url` is what decides where orders land; the mode flag
+        is only a guard if the two cannot disagree. A live host under
+        `demo` mode would trade real money behind a demo label.
+        """
+        host = (urlsplit(self.capital_com_base_url.strip()).hostname or "").lower()
+        targets_live = host == _CAPITAL_COM_LIVE_HOST
+        if targets_live and self.capital_com_mode != "live":
+            raise ValueError(
+                f"CAPITAL_COM_BASE_URL points at the live host {_CAPITAL_COM_LIVE_HOST}; "
+                "that requires CAPITAL_COM_MODE=live (and LIVE_TRADING_CONFIRMED=true)."
+            )
+        if self.capital_com_mode == "live" and not targets_live:
+            raise ValueError(
+                "CAPITAL_COM_MODE=live requires CAPITAL_COM_BASE_URL to be "
+                f"https://{_CAPITAL_COM_LIVE_HOST}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _require_basic_auth_for_live(self) -> Settings:
+        """A live account is never served from an unauthenticated dashboard."""
+        password = self.basic_auth_password
+        auth_on = bool(self.basic_auth_user) and bool(
+            password is not None and password.get_secret_value()
+        )
+        if self.capital_com_mode == "live" and not auth_on:
+            raise ValueError(
+                "CAPITAL_COM_MODE=live requires the HTTP Basic gate: set both "
+                "BASIC_AUTH_USER and BASIC_AUTH_PASSWORD."
             )
         return self
 

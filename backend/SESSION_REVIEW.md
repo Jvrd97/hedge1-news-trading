@@ -844,3 +844,17 @@ Files touched: 17.
 - mod `../frontend/src/api/settings.ts`, `../frontend/src/pages/DashboardPage.tsx`
 
 Baseline: 48 failing tests before and after (stale `ollama_url`, advisory lock, qwen import); no new failures.
+
+## 2026-10-09 — security-hardening
+
+Files touched: 44.
+
+- new `src/shared/csrf.py`, `alembic/versions/7b3e9c2d4f18_epic_leverage_check.py`, `../docker-compose.dev.yml`
+- new `tests/unit/test_{csrf_guard,auth_startup_warning,settings_live_guards,epic_patch_leverage,docker_logs_unavailable,dashboard_broker_error_text,risk_live_quote_guards,news_parser_ssrf}.py`
+- mod `src/shared/{auth,config,docker_logs}.py`, `src/web/main.py`, `src/dashboard/router.py`
+- mod `src/shared/clients/capital_com/{api,models}.py`, `src/risk/services.py`, `src/news/parser.py`
+- mod `tests/unit/test_{settings_dual_flag,compose_env_matches_settings}.py`, 15 `tests/integration/*` (CSRF header on ASGI clients)
+- mod `Dockerfile`, `../docker-compose.yml`, `../Makefile`, `../deploy/bootstrap.sh`, `../.github/workflows/deploy.yml`
+- mod `../frontend/src/api/client.ts`, `../frontend/src/APITester.tsx`
+
+Baseline: 14 unit failures + qwen collection error before and after; no new failures.
