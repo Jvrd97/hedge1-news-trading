@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-05
-# summary: the chat call takes the model as an argument and prices it from a
-# per-model tariff table, so callers outside the consilium can name their own
+# [review:need-review] news-themes
+# summary: filter and classifier prompts (and their client calls) take an
+# optional tuple of thematic shocks mapped to tradeable baskets
 """OpenAI adapters: relevance fallback filter + stage-1 news classifier.
 
 This module no longer drives a quote-anchored signal generator — the synthesizer
@@ -27,6 +27,7 @@ from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
 from src.analysis.instruments import InstrumentLabels, describe_assets
 from src.analysis.schemas import Classification, PackItem, Synthesis
+from src.analysis.themes import ThemePrompt, classifier_theme_block, filter_theme_block
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
@@ -112,7 +113,10 @@ def _tariff(model: str) -> tuple[Decimal, Decimal]:
 _FILTER_TEXT_LIMIT = 6000
 
 def _build_filter_system_prompt(
-    assets: tuple[str, ...], labels: InstrumentLabels | None = None
+    assets: tuple[str, ...],
+    labels: InstrumentLabels | None = None,
+    *,
+    themes: tuple[ThemePrompt, ...] = (),
 ) -> str:
     """Generated per-call from the live tradeable-epics set
     (capital_com_epics.tradeable=true). The hardcoded variant was filtering
@@ -120,9 +124,15 @@ def _build_filter_system_prompt(
     tradeable instruments (AAPL/BTCUSD/SPY/etc.) as irrelevant.
 
     `labels` decorates each epic with the broker's instrument name so the model
-    stops guessing what a code means.
+    stops guessing what a code means. `themes` lists sector/macro shocks whose
+    news is relevant even when no listed name appears in it.
     """
     asset_list = describe_assets(assets, labels)
+    theme_exception = (
+        " — unless the story advances one of the thematic shocks below"
+        if themes
+        else ""
+    )
     return (
         "You are a trading relevance filter. The system trades these"
         f" instruments: {asset_list}. Decide whether the news could plausibly"
@@ -144,10 +154,11 @@ def _build_filter_system_prompt(
         "IRRELEVANT: sports, celebrity, entertainment, local crime, weather,"
         " lifestyle, local infrastructure unrelated to global supply; product"
         " or earnings news about companies NOT in the list and NOT plausibly"
-        " moving any listed instrument.\n"
+        f" moving any listed instrument{theme_exception}.\n"
         "Be permissive — when in doubt return relevant with moderate"
         " confidence. If the news is about a company that is a direct"
         " competitor, supplier, or customer of a listed name, lean relevant.\n"
+        + filter_theme_block(themes, labels)
         + _IMPACT_SCALE
     )
 
@@ -208,7 +219,10 @@ _FILTER_JSON_SCHEMA: dict[str, object] = {
 
 
 def _build_classifier_system_prompt(
-    assets: tuple[str, ...], labels: InstrumentLabels | None = None
+    assets: tuple[str, ...],
+    labels: InstrumentLabels | None = None,
+    *,
+    themes: tuple[ThemePrompt, ...] = (),
 ) -> str:
     """System prompt is generated per-call from the live tradeable-epics set
     (capital_com_epics.tradeable=true) so adding/removing instruments doesn't
@@ -217,6 +231,8 @@ def _build_classifier_system_prompt(
     Each epic is rendered with its broker instrument name when known: a bare
     `BTTUSD` reads like Bitcoin, `BTTUSD (BitTorrent, CRYPTOCURRENCIES)` does
     not. The answer is still the bare epic — the JSON-schema enum enforces it.
+    `themes` lets a story that names no instrument map onto a theme basket;
+    the contract stays one asset per news item.
     """
     asset_list = describe_assets(assets, labels)
     epic_list = ", ".join(assets)
@@ -232,7 +248,8 @@ def _build_classifier_system_prompt(
         "  confidence: 0.0-1.0.\n"
         "Match on the instrument, not on the resemblance of its code to a"
         " word in the headline.\n"
-        "Pick STRICTLY from the listed assets — never invent another."
+        + classifier_theme_block(themes, labels)
+        + "Pick STRICTLY from the listed assets — never invent another."
     )
 
 
@@ -650,6 +667,7 @@ class OpenAIClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> Classification | None:
         """Stage-1 classification. Returns None on any API error (fail-closed).
 
@@ -669,7 +687,7 @@ class OpenAIClient:
             "Content-Type": "application/json",
         }
         messages = _prompt_messages(
-            _build_classifier_system_prompt(assets, labels),
+            _build_classifier_system_prompt(assets, labels, themes=themes),
             _CLASSIFIER_USER_TEMPLATE.format(
                 title=title, snippet=snippet or "(no snippet)"
             ),
@@ -1012,6 +1030,7 @@ class OpenAIClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> OpenAIFilterResult | None:
         """gpt-4o-mini relevance filter (sole filter tier — Qwen removed).
         `assets` is the live tradeable-epics set; the system prompt is built
@@ -1027,7 +1046,7 @@ class OpenAIClient:
             "Content-Type": "application/json",
         }
         messages = _prompt_messages(
-            _build_filter_system_prompt(assets, labels),
+            _build_filter_system_prompt(assets, labels, themes=themes),
             _FILTER_USER_TEMPLATE.format(
                 title=title,
                 snippet=snippet or "(no snippet)",

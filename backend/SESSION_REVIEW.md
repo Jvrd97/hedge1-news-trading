@@ -890,3 +890,38 @@ Files touched: 44.
 - mod `../frontend/src/api/client.ts`, `../frontend/src/APITester.tsx`
 
 Baseline: 14 unit failures + qwen collection error before and after; no new failures.
+
+## 2026-10-09 — news-themes
+
+Темы новостей: секторный или макрошок со своими поисковыми запросами Currents и
+корзиной эпиков. Тема ловит новость, где торгуемый инструмент не назван, и даёт
+фильтру и классификатору корзину, урезанную до торгуемого набора. Сбор новостей
+стал шире: пагинация, повтор на 429, бюджет запросов на тик, необязательные
+категории v2. Лимит тика вынесен в настройку (600), расписание `hourly_chain`
+по умолчанию — раз в час.
+
+Файлов тронуто: 27.
+
+- new `alembic/versions/e1f2a3b4c5d6_news_themes.py` (down `5d2f8a1c9e47`), `alembic/versions/f2a3b4c5d6e7_hourly_chain_every_hour.py`
+- new `src/news/themes.py`, `src/analysis/themes.py`
+- new `tests/unit/test_news_fetch_themes.py`, `tests/unit/test_analysis_themes.py`, `tests/unit/test_news_themes_seed.py`, `tests/integration/test_news_themes_api.py`
+- new `../frontend/src/api/newsThemes.ts`, `../frontend/src/components/NewsThemesCard.tsx`
+- mod `src/news/{adapters/current_api,api,models,repo}.py`, `src/web/main.py`
+- mod `src/analysis/adapters/{openai,codex_cli}.py`, `src/analysis/{api,services}.py`
+- mod `src/orchestrator/services.py`, `src/shared/config.py`
+- mod `tests/unit/test_analysis_filter_{impact_gate,run_id}.py` (фейк принимает `themes`)
+- mod `tests/integration/test_{advisory_lock,news_pipeline,scheduler_reads_db,settings_schedules}.py`
+- mod `../frontend/src/pages/EpicsPage.tsx`
+
+### На что смотреть ревьюеру
+
+- `AnalysisServiceImpl` получает темы через `set_themes`, конструктор не тронут.
+  Любой новый транспорт фильтра или классификатора обязан принять `themes=`.
+- Бюджет запросов тратится раундами: сначала первая страница всех запросов,
+  потом вторые. Источники идут round-robin, чтобы темы не ждали за эпиком с
+  десятью ключевыми словами.
+- 429, переживший повторы, закрывает бюджет до конца тика: на Free tier это
+  исчерпанная дневная квота.
+
+Базовая линия: unit — те же 14 падений, `test_qwen_client` не собирается;
+integration — 29 падений против 34 на main, новых нет.

@@ -1,6 +1,8 @@
-# [review:need-review] claude-accounts
+# [review:need-review] claude-accounts news-themes
 # summary: every provider credential is a SecretStr; Claude CLI is the only LLM transport —
 # account ladder (CLAUDE_OAUTH_TOKENS / CLAUDE_CONFIG_DIRS) and per-stage CLI models.
+#          adds the news-fetch knobs (pages per term, per-tick request budget,
+# category queries) and the per-tick analysis cap.
 from __future__ import annotations
 
 from decimal import Decimal
@@ -253,6 +255,41 @@ class Settings(BaseSettings):
             " currents endpoints are rate-limited per key — keep this"
             " serialized by default to avoid burst 429s from comma-split"
             " keyword terms."
+        ),
+    )
+    news_max_pages_per_term: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Currents result pages read per search term. A further page is"
+            " requested only when the previous one came back full, so a quiet"
+            " term costs one request."
+        ),
+    )
+    news_requests_per_tick: int = Field(
+        default=40,
+        ge=1,
+        description=(
+            "Ceiling on Currents requests in one tick, retries included. The"
+            " Free tier allows 1000 a day; 40 x 24 hourly ticks stays under it."
+            " Epic keywords and theme terms share the budget round-robin, so"
+            " every source gets its first query before any gets a second page."
+        ),
+    )
+    news_category_queries: str = Field(
+        default="",
+        description=(
+            "Comma-separated Currents v2 categories fetched every tick in"
+            " addition to the keyword searches, e.g."
+            " 'economy_business_finance,science_technology'. Empty disables."
+        ),
+    )
+    news_window_hard_cap: int = Field(
+        default=600,
+        ge=1,
+        description=(
+            "Most unanalysed news items one tick sends through the filter."
+            " The newest are kept when the window holds more."
         ),
     )
     analysis_db_concurrency: int = Field(

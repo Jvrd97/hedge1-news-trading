@@ -148,6 +148,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...] = (),
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: object = (),
     ) -> OpenAIFilterResult:
         return OpenAIFilterResult(
             relevant=True,
@@ -165,6 +166,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...],
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: object = (),
     ) -> Classification | None:
         if self._classify_raises is not None:
             raise self._classify_raises("simulated")

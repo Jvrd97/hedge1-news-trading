@@ -1,6 +1,8 @@
-# [review:need-review] claude-accounts
+# [review:need-review] claude-accounts news-themes
 # summary: the tick resolves broker/news credentials through settings/credentials.py and
 # builds the analysis service on the Claude CLI (account ladder, filter model)
+#          the per-tick analysis cap comes from settings, and the enabled news
+# themes (baskets cut to the tradeable set) reach the stage-1 prompts
 """run_hourly_chain — Postgres advisory lock + news ingestion + analysis fan-out.
 
 Advisory lock is session-level (pg_try_advisory_lock) — held on a dedicated
@@ -27,13 +29,19 @@ from src.analysis.api import (
     Turn,
     Verdict,
     analysis_service_cm,
+    build_theme_prompts,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
     get_instrument_labels,
     get_instrument_terms,
 )
 from src.execution.api import execution_service_cm
-from src.news.api import News, fetch_and_store_capi, fetch_news_in_window
+from src.news.api import (
+    News,
+    fetch_and_store_capi,
+    fetch_news_in_window,
+    list_enabled_themes,
+)
 from src.orchestrator import progress, repo
 from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
@@ -58,11 +66,9 @@ logger = logging.getLogger(__name__)
 _ADVISORY_LOCK_KEY = 1001
 # Phase 3 pulls unprocessed signals in batches; Phase 2 is unbounded (below).
 _SIGNAL_BATCH_LIMIT = 50
-# Safety cap on a single tick's news window. The 6h cadence (consilium-01)
-# normally yields far fewer rows; if a backlog or fetch storm pushes past
-# this, we log `truncated_due_to_volume=true` and process only the newest
-# `_NEWS_WINDOW_HARD_CAP` items.
-_NEWS_WINDOW_HARD_CAP = 200
+# The safety cap on a single tick's news window is `news_window_hard_cap`
+# (settings): past it we log `truncated_due_to_volume=true` and process only
+# the newest items.
 # News lookback per tick: every run analyses news published in the trailing
 # 6h window `[run.started_at - 6h, run.started_at)`, matching the 6h cron
 # cadence. A fixed lookback (rather than `[prev_run, current_run)`) keeps the
@@ -76,7 +82,7 @@ _NEWS_WINDOW_HARD_CAP = 200
 _NEWS_WINDOW_LOOKBACK = timedelta(hours=9)
 
 # Ceiling on rows read from the window before the analyzed ones are subtracted.
-# The working cap (`_NEWS_WINDOW_HARD_CAP`) applies to what is left, so an
+# The working cap (`news_window_hard_cap`) applies to what is left, so an
 # already-processed backlog cannot consume the tick's slots; this only stops an
 # unbounded read.
 _NEWS_WINDOW_READ_CAP = 2000
@@ -152,7 +158,8 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     session, [n.id for n in news_list]
                 )
                 unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
-                dropped = max(0, len(unanalyzed) - _NEWS_WINDOW_HARD_CAP)
+                hard_cap = settings.news_window_hard_cap
+                dropped = max(0, len(unanalyzed) - hard_cap)
                 if dropped:
                     # Newest-first ordering is kept: spending the tick on the
                     # freshest news beats draining the oldest tail.
@@ -162,14 +169,14 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                             "tick_id": tick_id,
                             "window_start": window_start.isoformat(),
                             "window_end": window_end.isoformat(),
-                            "hard_cap": _NEWS_WINDOW_HARD_CAP,
+                            "hard_cap": hard_cap,
                             "in_window": len(news_list),
                             "unanalyzed": len(unanalyzed),
                             "dropped": dropped,
                             "truncated_due_to_volume": True,
                         },
                     )
-                    unanalyzed = unanalyzed[:_NEWS_WINDOW_HARD_CAP]
+                    unanalyzed = unanalyzed[:hard_cap]
                 # Snapshot the live tradeable-epics set once per tick. Used
                 # both by the classifier prompt and by the UI to render
                 # asset columns dynamically.
@@ -182,6 +189,12 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 # service log a classification whose epic is named nowhere
                 # in the article (run11-05).
                 instrument_terms = await get_instrument_terms(session)
+                # Sector/macro shocks that name no instrument: each basket is
+                # cut to the tradeable set so the classifier is never pointed
+                # at an epic its schema enum would reject.
+                theme_prompts = build_theme_prompts(
+                    await list_enabled_themes(session), classifier_assets
+                )
                 progress.set_classifier_assets(list(classifier_assets))
                 progress.set_phase("analyzing")
                 progress.set_total(len(unanalyzed))
@@ -207,6 +220,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     instrument_labels=instrument_labels,
                     instrument_terms=instrument_terms,
                 ) as analysis_svc:
+                    analysis_svc.set_themes(theme_prompts)
                     # ADR-0015 daily LLM cost cap: pre-load today's spent
                     # total, then thread the tracker through both waves so
                     # every paid OpenAI call performs check_and_reserve()

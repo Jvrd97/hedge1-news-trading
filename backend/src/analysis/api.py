@@ -1,6 +1,8 @@
-# [review:need-review] claude-accounts
+# [review:need-review] claude-accounts news-themes
 # summary: every LLM entry point (pipeline service, complete_text, keyword suggestion)
 # runs on the Claude CLI account ladder; account status is exported for health
+#          re-exports the theme prompt types and adds `set_themes` to the
+# service protocol so the tick can hand the stage-1 prompts its themes
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -89,6 +91,7 @@ from src.analysis.schemas import (
     TradeSignal,
 )
 from src.analysis.services import AnalysisServiceImpl, claude_model
+from src.analysis.themes import ThemePrompt, build_theme_prompts
 from src.settings.credentials import resolved_settings
 from src.settings.repo import ConsiliumConfig
 from src.shared.clients.capital_com.repo import get_epic_by_name, get_tradeable_epics
@@ -149,6 +152,8 @@ async def probe_claude_accounts(binary: str, model: str) -> list[tuple[str, Prob
 
 
 class AnalysisService(Protocol):
+    def set_themes(self, themes: tuple[ThemePrompt, ...]) -> None: ...
+
     async def classify_and_persist(
         self,
         news: News,
@@ -442,11 +447,13 @@ __all__ = [
     "Synthesis",
     "SynthesisDetail",
     "SynthesisSummary",
+    "ThemePrompt",
     "TradeSignal",
     "Turn",
     "Verdict",
     "analysis_service_cm",
     "analysis_stats_for_run",
+    "build_theme_prompts",
     "claude_account_status",
     "claude_cli_present",
     "complete_text",

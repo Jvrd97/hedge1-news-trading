@@ -1,4 +1,4 @@
-# [review:need-review] claude-accounts
+# [review:need-review] claude-accounts news-themes
 # summary: relevance filter + stage-1 classifier + keyword suggestion on `claude -p`
 #          (claude.ai subscription, account ladder) — replaces the OpenAI API and Codex CLI.
 """Claude CLI adapter for the high-volume stages: filter and classifier.
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from src.analysis.adapters.claude_accounts import ClaudeAccountPool
     from src.analysis.cost_tracker import CostTracker
     from src.analysis.instruments import InstrumentLabels
+    from src.analysis.themes import ThemePrompt
 
 logger = logging.getLogger(__name__)
 
@@ -112,10 +113,11 @@ class ClaudeCLIFilterClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> OpenAIFilterResult | None:
         """Relevance filter. None on any failure (fail-closed)."""
         messages = _prompt_messages(
-            _build_filter_system_prompt(assets, labels),
+            _build_filter_system_prompt(assets, labels, themes=themes),
             _FILTER_USER_TEMPLATE.format(
                 title=title,
                 snippet=snippet or "(no snippet)",
@@ -148,13 +150,14 @@ class ClaudeCLIFilterClient:
         assets: tuple[str, ...],
         labels: InstrumentLabels | None = None,
         cost_tracker: CostTracker | None = None,
+        themes: tuple[ThemePrompt, ...] = (),
     ) -> Classification | None:
         """Stage-1 classification. None on any failure (fail-closed)."""
         if not assets:
             logger.warning("classify_news called with empty assets tuple — skipping")
             return None
         messages = _prompt_messages(
-            _build_classifier_system_prompt(assets, labels),
+            _build_classifier_system_prompt(assets, labels, themes=themes),
             _CLASSIFIER_USER_TEMPLATE.format(title=title, snippet=snippet or "(no snippet)"),
         )
         started = time.perf_counter()
