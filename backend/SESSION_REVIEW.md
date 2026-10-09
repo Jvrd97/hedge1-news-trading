@@ -925,3 +925,23 @@ Baseline: 14 unit failures + qwen collection error before and after; no new fail
 
 Базовая линия: unit — те же 14 падений, `test_qwen_client` не собирается;
 integration — 29 падений против 34 на main, новых нет.
+
+## 2026-10-09 — claude-accounts (TAL-2628)
+
+Все LLM-вызовы переведены на Claude CLI с лестницей аккаунтов claude-1 → claude-2 → claude-3. OpenAI, OpenRouter и Codex удалены. Проверено вживую на трёх локальных аккаунтах: `claude-check` различает ok / limited / failed.
+
+Files touched: 30.
+
+- new `src/analysis/adapters/claude_accounts.py`, `src/analysis/adapters/claude_cli_filter.py`, `src/cli/commands/claude_check.py`
+- new `alembic/versions/7a1c3e5f9b20_claude_only_llm.py`
+- new `tests/unit/test_claude_accounts.py`, `tests/unit/test_claude_cli_filter.py`
+- mod `src/analysis/adapters/claude_cli.py`, `src/analysis/{api,services}.py`, `src/orchestrator/services.py`, `src/health/router.py`, `src/cli/main.py`
+- mod `src/settings/{credentials,verification,models}.py`, `src/shared/config.py`
+- mod `../frontend/src/App.tsx`, `../frontend/src/api/{llm,settings}.ts`, `../frontend/src/components/settings/CredentialsBlock.tsx`
+- mod `../Makefile` (claude-check), `../deploy/claude-cli.md`, `../docker-compose.yml` (модели по умолчанию)
+- del `src/analysis/adapters/{codex_cli,openrouter,verification}.py` и их тесты, `tests/unit/test_qwen_client.py`
+- mod устаревшие юнит-тесты сборки `AnalysisServiceImpl` (error_matrix, wave1, wave2, live_stream, filter_impact_gate, filter_run_id, asset_mention, themes, credentials_masking)
+
+Слияния веток в эту: chat-memory (90d2426), security-hardening (ea0609e), news-themes (42c6aaa). Цепочка миграций выпрямлена: 5d2f8a1c9e47 → 7a1c3e5f9b20 → c9d0e1f2a3b5 → 7b3e9c2d4f18 → e1f2a3b4c5d6 → f2a3b4c5d6e7.
+
+Baseline: юниты на main — 14 красных и ошибка сбора; после — 463 зелёных. Интеграционные чинятся отдельными коммитами.
