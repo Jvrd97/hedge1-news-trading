@@ -1,6 +1,6 @@
-# [review:need-review] news-themes
-# summary: integration — seeded themes, CRUD over /api/news/themes, and the
-# enabled-only read the tick uses.
+# [review:need-review] integ-tests-misc
+# summary: integration — seeded themes, CRUD over /api/news/themes (client
+# sends the CSRF marker), and the enabled-only read the tick uses.
 """Integration: the `news_themes` table and the endpoints over it."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.news.api import list_enabled_themes
 from src.shared.config import get_settings
+from src.shared.csrf import CSRF_HEADER, CSRF_HEADER_VALUE
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
 
@@ -26,7 +27,11 @@ async def client(database_url: str) -> AsyncIterator[AsyncClient]:
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
     app = create_app()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={CSRF_HEADER: CSRF_HEADER_VALUE},
+    ) as http:
         yield http
 
 

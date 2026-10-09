@@ -1,6 +1,6 @@
-# [review:need-review] chat-memory
-# summary: integration — /api/chat endpoints on Postgres with a stubbed model:
-# send/reply, 503 keeps the message, memory extraction, memory CRUD, clear.
+# [review:need-review] integ-tests-misc
+# summary: integration — /api/chat endpoints on Postgres with a stubbed model;
+# the client sends the CSRF marker the guard requires on mutating requests.
 """Integration: the `/api/chat` endpoints.
 
 Boundary: testcontainers Postgres behind an ASGITransport FastAPI client. The
@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from src.chat.schemas import MAX_USER_MESSAGE_CHARS
 from src.shared.config import get_settings
+from src.shared.csrf import CSRF_HEADER, CSRF_HEADER_VALUE
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
 
@@ -60,7 +61,11 @@ def _client() -> AsyncClient:
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
-    return AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test")
+    return AsyncClient(
+        transport=ASGITransport(app=create_app()),
+        base_url="http://test",
+        headers={CSRF_HEADER: CSRF_HEADER_VALUE},
+    )
 
 
 async def test_send_returns_reply_and_extracts_memory(chat_engine: AsyncEngine) -> None:

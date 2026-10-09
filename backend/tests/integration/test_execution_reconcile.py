@@ -1,3 +1,6 @@
+# [review:need-review] integ-tests-misc
+# summary: integration — reconcile_open_trades closes broker-closed trades; the
+# fake records the start of the chunked activity walk, not its last chunk.
 """Integration: reconcile_open_trades records broker-side closures.
 
 Boundary: testcontainers Postgres + duck-typed CapitalClient stub. The reconciler's
@@ -60,6 +63,8 @@ class FakeCapital:
     ) -> None:
         self._positions = open_positions
         self._activity = activity
+        # The reconciler walks activity in <24h chunks up to now, so it calls
+        # this many times; the lookback start is the first chunk's `from_dt`.
         self.activity_from_dt: datetime | None = None
 
     async def get_open_positions(self) -> list[OpenPosition]:
@@ -71,7 +76,8 @@ class FakeCapital:
         from_dt: datetime,
         to_dt: datetime | None = None,
     ) -> list[ActivityEntry]:
-        self.activity_from_dt = from_dt
+        if self.activity_from_dt is None:
+            self.activity_from_dt = from_dt
         return self._activity
 
 

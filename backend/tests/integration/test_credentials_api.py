@@ -1,7 +1,7 @@
-# [review:need-review] apikeys-01
-# summary: integration — the credentials resource refuses an ungated
-# deployment, treats a blank field as "leave it alone", and never lets a
-# value reach the response body or the log.
+# [review:need-review] integ-tests-misc
+# summary: integration — the credentials resource (broker pair + Currents key)
+# refuses an ungated deployment, treats a blank field as "leave it alone", and
+# never lets a value reach the response body or the log.
 """Integration: `/api/settings/credentials` against the real application.
 
 Boundary: `create_app()` behind an ASGITransport client and a real database,
@@ -44,7 +44,7 @@ CREDENTIALS_ROUTE = "/api/settings/credentials"
 # Distinctive enough that a substring search for it cannot match by accident,
 # and long enough that masking has a head to actually elide.
 BROKER_KEY = "capital-live-key-ZZZQQQ-9f31c7d5e2b8"
-OPENAI_KEY = "sk-proj-XXXWWW-4a1d9e6b3c07"
+NEWS_KEY = "currents-XXXWWW-4a1d9e6b3c07"
 
 
 def _clear_caches() -> None:
@@ -149,7 +149,7 @@ async def test_writing_credentials_is_refused_while_the_gate_is_off(
 ) -> None:
     async with _client(open_app) as client:
         response = await client.put(
-            CREDENTIALS_ROUTE, json={"values": {"openai_api_key": OPENAI_KEY}}
+            CREDENTIALS_ROUTE, json={"values": {"current_api_key": NEWS_KEY}}
         )
 
     assert response.status_code == 403
@@ -160,7 +160,7 @@ async def test_verifying_a_credential_is_refused_while_the_gate_is_off(
 ) -> None:
     """The verify button talks to a provider; it is gated with the rest."""
     async with _client(open_app) as client:
-        response = await client.post(f"{CREDENTIALS_ROUTE}/openai_api_key/verify")
+        response = await client.post(f"{CREDENTIALS_ROUTE}/current_api_key/verify")
 
     assert response.status_code == 403
 
@@ -180,7 +180,7 @@ async def test_a_blank_field_leaves_the_stored_value_standing(
 
     after = await gated_client.put(
         CREDENTIALS_ROUTE,
-        json={"values": {"capital_com_api_key": "", "openai_api_key": OPENAI_KEY}},
+        json={"values": {"capital_com_api_key": "", "current_api_key": NEWS_KEY}},
         auth=AUTH,
     )
 
@@ -193,16 +193,16 @@ async def test_a_blank_field_leaves_the_stored_value_standing(
 async def test_erasing_takes_an_explicit_field(gated_client: AsyncClient) -> None:
     await gated_client.put(
         CREDENTIALS_ROUTE,
-        json={"values": {"openai_api_key": OPENAI_KEY}},
+        json={"values": {"current_api_key": NEWS_KEY}},
         auth=AUTH,
     )
 
     after = await gated_client.put(
-        CREDENTIALS_ROUTE, json={"clear": ["openai_api_key"]}, auth=AUTH
+        CREDENTIALS_ROUTE, json={"clear": ["current_api_key"]}, auth=AUTH
     )
 
     assert after.status_code == 200
-    assert _named(after.json(), "openai_api_key")["source"] != "database"
+    assert _named(after.json(), "current_api_key")["source"] != "database"
 
 
 async def test_setting_and_clearing_one_name_is_refused(
@@ -212,8 +212,8 @@ async def test_setting_and_clearing_one_name_is_refused(
     response = await gated_client.put(
         CREDENTIALS_ROUTE,
         json={
-            "values": {"openai_api_key": OPENAI_KEY},
-            "clear": ["openai_api_key"],
+            "values": {"current_api_key": NEWS_KEY},
+            "clear": ["current_api_key"],
         },
         auth=AUTH,
     )
@@ -257,18 +257,29 @@ async def test_writing_a_credential_writes_nothing_to_the_log(
 async def test_verifying_a_credential_writes_nothing_to_the_log(
     gated_client: AsyncClient,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Including the failure path: a rejected key must not be logged either."""
+    """Including the failure path: a rejected key must not be logged either.
+
+    The provider is faked to refuse the key, so no request leaves the test.
+    """
+
+    async def _rejects(value: str) -> bool:
+        del value
+        return False
+
+    monkeypatch.setattr("src.settings.verification.verify_currents_key", _rejects)
     await gated_client.put(
         CREDENTIALS_ROUTE,
-        json={"values": {"openai_api_key": OPENAI_KEY}},
+        json={"values": {"current_api_key": NEWS_KEY}},
         auth=AUTH,
     )
 
     with caplog.at_level(logging.DEBUG):
         response = await gated_client.post(
-            f"{CREDENTIALS_ROUTE}/openai_api_key/verify", auth=AUTH
+            f"{CREDENTIALS_ROUTE}/current_api_key/verify", auth=AUTH
         )
 
-    assert OPENAI_KEY not in caplog.text
-    assert OPENAI_KEY not in response.text
+    assert response.status_code == 200
+    assert NEWS_KEY not in caplog.text
+    assert NEWS_KEY not in response.text
