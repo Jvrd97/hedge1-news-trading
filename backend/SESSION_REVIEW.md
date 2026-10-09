@@ -844,3 +844,104 @@ Files touched: 17.
 - mod `../frontend/src/api/settings.ts`, `../frontend/src/pages/DashboardPage.tsx`
 
 Baseline: 48 failing tests before and after (stale `ollama_url`, advisory lock, qwen import); no new failures.
+
+## 2026-10-09 — chat-memory
+
+Чат оператора с памятью: один тред, ответ модели через `analysis.api.complete_text`,
+модель из новой настройки `chat_model` (по умолчанию `sonnet`). В системный промпт идут
+факты из `chat_memory`, последние `HISTORY_MESSAGES` сообщений и снимок системы, собранный
+только через `api.py` других модулей. После ответа фоновая задача извлекает до трёх новых
+фактов (JSON) и хранит их без дублей по нормализованному ключу. Модель не ответила — 503,
+сообщение оператора сохранено.
+
+Тронуто файлов: 17 (11 new, 6 mod). `src/shared/config.py` изменён одним полем без
+review-маркера: файл параллельно правит другая задача, шапку не трогали намеренно.
+
+| Файл | | Что |
+|---|---|---|
+| `src/chat/__init__.py` | new | пакет чата |
+| `src/chat/models.py` | new | `chat_messages`, `chat_memory` (уникальный `content_key`, FK на сообщение с `SET NULL`) |
+| `src/chat/repo.py` | new | запись и чтение треда, факты через `ON CONFLICT DO NOTHING`, `SqlChatStore` |
+| `src/chat/services.py` | new | сборка промпта, `reply`, `remember`, разбор JSON фактов, нормализация |
+| `src/chat/snapshot.py` | new | снимок: счёт, сделки, последний отчёт, инструменты, сигналы, заголовки; каждая секция ограничена |
+| `src/chat/schemas.py` | new | Pydantic DTO |
+| `src/chat/api.py` | new | `/api/chat/messages`, `/api/chat/memory` |
+| `alembic/versions/c9d0e1f2a3b5_chat_tables.py` | new | миграция, down_revision `d4e5f6a7b8cb` |
+| `alembic/env.py` | mod | регистрация `src.chat.models` |
+| `src/web/main.py` | mod | подключение роутера чата |
+| `src/reports/api.py` | mod | `latest_report` — точка входа для других модулей |
+| `src/shared/config.py` | mod | поле `chat_model` |
+| `tests/unit/test_chat_services.py` | new | 18 тестов сервиса на фейковой модели |
+| `tests/integration/test_chat_api.py` | new | 6 тестов эндпоинтов на Postgres |
+| `frontend/src/api/chat.ts` | new | клиент и хуки react-query |
+| `frontend/src/pages/ChatPage.tsx` | new | страница чата и панель памяти |
+| `frontend/src/App.tsx` | mod | маршрут `chat` |
+
+## 2026-10-09 — security-hardening
+
+Files touched: 44.
+
+- new `src/shared/csrf.py`, `alembic/versions/7b3e9c2d4f18_epic_leverage_check.py`, `../docker-compose.dev.yml`
+- new `tests/unit/test_{csrf_guard,auth_startup_warning,settings_live_guards,epic_patch_leverage,docker_logs_unavailable,dashboard_broker_error_text,risk_live_quote_guards,news_parser_ssrf}.py`
+- mod `src/shared/{auth,config,docker_logs}.py`, `src/web/main.py`, `src/dashboard/router.py`
+- mod `src/shared/clients/capital_com/{api,models}.py`, `src/risk/services.py`, `src/news/parser.py`
+- mod `tests/unit/test_{settings_dual_flag,compose_env_matches_settings}.py`, 15 `tests/integration/*` (CSRF header on ASGI clients)
+- mod `Dockerfile`, `../docker-compose.yml`, `../Makefile`, `../deploy/bootstrap.sh`, `../.github/workflows/deploy.yml`
+- mod `../frontend/src/api/client.ts`, `../frontend/src/APITester.tsx`
+
+Baseline: 14 unit failures + qwen collection error before and after; no new failures.
+
+## 2026-10-09 — news-themes
+
+Темы новостей: секторный или макрошок со своими поисковыми запросами Currents и
+корзиной эпиков. Тема ловит новость, где торгуемый инструмент не назван, и даёт
+фильтру и классификатору корзину, урезанную до торгуемого набора. Сбор новостей
+стал шире: пагинация, повтор на 429, бюджет запросов на тик, необязательные
+категории v2. Лимит тика вынесен в настройку (600), расписание `hourly_chain`
+по умолчанию — раз в час.
+
+Файлов тронуто: 27.
+
+- new `alembic/versions/e1f2a3b4c5d6_news_themes.py` (down `5d2f8a1c9e47`), `alembic/versions/f2a3b4c5d6e7_hourly_chain_every_hour.py`
+- new `src/news/themes.py`, `src/analysis/themes.py`
+- new `tests/unit/test_news_fetch_themes.py`, `tests/unit/test_analysis_themes.py`, `tests/unit/test_news_themes_seed.py`, `tests/integration/test_news_themes_api.py`
+- new `../frontend/src/api/newsThemes.ts`, `../frontend/src/components/NewsThemesCard.tsx`
+- mod `src/news/{adapters/current_api,api,models,repo}.py`, `src/web/main.py`
+- mod `src/analysis/adapters/{openai,codex_cli}.py`, `src/analysis/{api,services}.py`
+- mod `src/orchestrator/services.py`, `src/shared/config.py`
+- mod `tests/unit/test_analysis_filter_{impact_gate,run_id}.py` (фейк принимает `themes`)
+- mod `tests/integration/test_{advisory_lock,news_pipeline,scheduler_reads_db,settings_schedules}.py`
+- mod `../frontend/src/pages/EpicsPage.tsx`
+
+### На что смотреть ревьюеру
+
+- `AnalysisServiceImpl` получает темы через `set_themes`, конструктор не тронут.
+  Любой новый транспорт фильтра или классификатора обязан принять `themes=`.
+- Бюджет запросов тратится раундами: сначала первая страница всех запросов,
+  потом вторые. Источники идут round-robin, чтобы темы не ждали за эпиком с
+  десятью ключевыми словами.
+- 429, переживший повторы, закрывает бюджет до конца тика: на Free tier это
+  исчерпанная дневная квота.
+
+Базовая линия: unit — те же 14 падений, `test_qwen_client` не собирается;
+integration — 29 падений против 34 на main, новых нет.
+
+## 2026-10-09 — claude-accounts (TAL-2628)
+
+Все LLM-вызовы переведены на Claude CLI с лестницей аккаунтов claude-1 → claude-2 → claude-3. OpenAI, OpenRouter и Codex удалены. Проверено вживую на трёх локальных аккаунтах: `claude-check` различает ok / limited / failed.
+
+Files touched: 30.
+
+- new `src/analysis/adapters/claude_accounts.py`, `src/analysis/adapters/claude_cli_filter.py`, `src/cli/commands/claude_check.py`
+- new `alembic/versions/7a1c3e5f9b20_claude_only_llm.py`
+- new `tests/unit/test_claude_accounts.py`, `tests/unit/test_claude_cli_filter.py`
+- mod `src/analysis/adapters/claude_cli.py`, `src/analysis/{api,services}.py`, `src/orchestrator/services.py`, `src/health/router.py`, `src/cli/main.py`
+- mod `src/settings/{credentials,verification,models}.py`, `src/shared/config.py`
+- mod `../frontend/src/App.tsx`, `../frontend/src/api/{llm,settings}.ts`, `../frontend/src/components/settings/CredentialsBlock.tsx`
+- mod `../Makefile` (claude-check), `../deploy/claude-cli.md`, `../docker-compose.yml` (модели по умолчанию)
+- del `src/analysis/adapters/{codex_cli,openrouter,verification}.py` и их тесты, `tests/unit/test_qwen_client.py`
+- mod устаревшие юнит-тесты сборки `AnalysisServiceImpl` (error_matrix, wave1, wave2, live_stream, filter_impact_gate, filter_run_id, asset_mention, themes, credentials_masking)
+
+Слияния веток в эту: chat-memory (90d2426), security-hardening (ea0609e), news-themes (42c6aaa). Цепочка миграций выпрямлена: 5d2f8a1c9e47 → 7a1c3e5f9b20 → c9d0e1f2a3b5 → 7b3e9c2d4f18 → e1f2a3b4c5d6 → f2a3b4c5d6e7.
+
+Baseline: юниты на main — 14 красных и ошибка сбора; после — 463 зелёных. Интеграционные чинятся отдельными коммитами.

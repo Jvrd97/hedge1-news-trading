@@ -1,5 +1,5 @@
-// [review:need-review] run11-01-epic-instrument-names
-// summary: epics list shows and searches the broker instrument name
+// [review:need-review] news-themes
+// summary: epics admin page; the news-themes card sits under the epics list
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -13,6 +13,7 @@ import {
   useUpdateEpicMutation,
   type Epic,
 } from "@/api/epics";
+import { NewsThemesCard } from "@/components/NewsThemesCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -53,6 +54,10 @@ export function EpicsPage() {
   const epics = data ?? [];
   const visible = useMemo(() => filterEpics(epics, filter, search), [epics, filter, search]);
   const tradeableCount = epics.filter((e) => e.tradeable).length;
+  const tradeableSet = useMemo(
+    () => new Set(epics.filter((e) => e.tradeable).map((e) => e.epic)),
+    [epics],
+  );
 
   return (
     <div className="px-6 py-4 space-y-4">
@@ -131,6 +136,8 @@ export function EpicsPage() {
           ) : null}
         </CardContent>
       </Card>
+
+      <NewsThemesCard tradeable={tradeableSet} />
 
       {editing ? (
         <EditEpicDialog

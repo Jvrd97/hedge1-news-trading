@@ -14,12 +14,10 @@ from decimal import Decimal
 import httpx
 import respx
 from src.analysis.adapters.openai import OpenAIClient
-from src.analysis.adapters.openrouter import OpenRouterClient
 from src.analysis.schemas import PackItem
 from src.shared.dto.quote import Quote
 
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
 def _quote() -> Quote:
@@ -128,40 +126,3 @@ async def test_synthesize_captures_prompt() -> None:
     assert result.prompt_text is not None
     assert [m["role"] for m in result.prompt_text] == ["system", "user"]
     assert "US500" in result.prompt_text[1]["content"]
-
-
-@respx.mock
-async def test_openrouter_synthesize_captures_prompt() -> None:
-    respx.post(OPENROUTER_URL).mock(
-        return_value=httpx.Response(
-            200,
-            json=_chat_response(
-                {
-                    "direction": "SELL",
-                    "confidence": 0.6,
-                    "entry_price_estimate": 5795,
-                    "take_profit_price": 5750,
-                    "stop_loss_price": 5830,
-                    "rationale": "y",
-                }
-            ),
-        )
-    )
-    async with httpx.AsyncClient() as http:
-        client = OpenRouterClient(http, "k", model="deepseek/deepseek-v4-pro")
-        result = await client.synthesize(
-            asset="US500",
-            news_items=[
-                PackItem(
-                    title="t", body="s", direction="SELL", confidence=Decimal("0.6")
-                )
-            ],
-            quote=_quote(),
-            bars=[],
-            rsi=None,
-            sma=None,
-        )
-
-    assert result is not None
-    assert result.prompt_text is not None
-    assert [m["role"] for m in result.prompt_text] == ["system", "user"]

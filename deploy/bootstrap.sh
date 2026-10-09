@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# [review:need-review] security-hardening
+# summary: firewall no longer opens 8000/3000 — the app is reached over the tailnet / reverse proxy.
 # Run ONCE on a fresh Hetzner server, as root.
 # Installs docker, creates deploy user, sets up SSH, opens firewall.
 #
@@ -80,8 +82,6 @@ ufw default allow outgoing
 ufw allow 22/tcp
 ufw allow 80/tcp
 ufw allow 443/tcp
-ufw allow 8000/tcp     # backend (remove once nginx is in front)
-ufw allow 3000/tcp     # frontend dev (remove for prod)
 ufw --force enable
 
 sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config

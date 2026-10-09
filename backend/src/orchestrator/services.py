@@ -1,6 +1,8 @@
-# [review:need-review] apikeys-01
-# summary: the tick resolves its provider credentials through
-# settings/credentials.py, so a key entered in the UI applies on the next run
+# [review:need-review] claude-accounts news-themes
+# summary: the tick resolves broker/news credentials through settings/credentials.py and
+# builds the analysis service on the Claude CLI (account ladder, filter model)
+#          the per-tick analysis cap comes from settings, and the enabled news
+# themes (baskets cut to the tradeable set) reach the stage-1 prompts
 """run_hourly_chain — Postgres advisory lock + news ingestion + analysis fan-out.
 
 Advisory lock is session-level (pg_try_advisory_lock) — held on a dedicated
@@ -14,7 +16,6 @@ import logging
 from datetime import timedelta
 from decimal import Decimal
 
-import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -28,13 +29,19 @@ from src.analysis.api import (
     Turn,
     Verdict,
     analysis_service_cm,
+    build_theme_prompts,
     filter_unanalyzed_news_ids,
     get_classifier_assets,
     get_instrument_labels,
     get_instrument_terms,
 )
 from src.execution.api import execution_service_cm
-from src.news.api import News, fetch_and_store_capi, fetch_news_in_window
+from src.news.api import (
+    News,
+    fetch_and_store_capi,
+    fetch_news_in_window,
+    list_enabled_themes,
+)
 from src.orchestrator import progress, repo
 from src.orchestrator.progress import SynthNewsRef
 from src.portfolio.api import portfolio_service_cm
@@ -51,7 +58,7 @@ from src.shared.clients.capital_com import (
     CapitalClient,
     CapitalTransportError,
 )
-from src.shared.config import Settings, get_settings, reveal
+from src.shared.config import Settings, get_settings
 from src.shared.db.session import get_engine
 
 logger = logging.getLogger(__name__)
@@ -59,11 +66,9 @@ logger = logging.getLogger(__name__)
 _ADVISORY_LOCK_KEY = 1001
 # Phase 3 pulls unprocessed signals in batches; Phase 2 is unbounded (below).
 _SIGNAL_BATCH_LIMIT = 50
-# Safety cap on a single tick's news window. The 6h cadence (consilium-01)
-# normally yields far fewer rows; if a backlog or fetch storm pushes past
-# this, we log `truncated_due_to_volume=true` and process only the newest
-# `_NEWS_WINDOW_HARD_CAP` items.
-_NEWS_WINDOW_HARD_CAP = 200
+# The safety cap on a single tick's news window is `news_window_hard_cap`
+# (settings): past it we log `truncated_due_to_volume=true` and process only
+# the newest items.
 # News lookback per tick: every run analyses news published in the trailing
 # 6h window `[run.started_at - 6h, run.started_at)`, matching the 6h cron
 # cadence. A fixed lookback (rather than `[prev_run, current_run)`) keeps the
@@ -77,7 +82,7 @@ _NEWS_WINDOW_HARD_CAP = 200
 _NEWS_WINDOW_LOOKBACK = timedelta(hours=9)
 
 # Ceiling on rows read from the window before the analyzed ones are subtracted.
-# The working cap (`_NEWS_WINDOW_HARD_CAP`) applies to what is left, so an
+# The working cap (`news_window_hard_cap`) applies to what is left, so an
 # already-processed backlog cannot consume the tick's slots; this only stops an
 # unbounded read.
 _NEWS_WINDOW_READ_CAP = 2000
@@ -116,10 +121,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
         progress.start()
         tick_id: int | None = None
         try:
-            async with (
-                AsyncSession(_engine, expire_on_commit=False) as session,
-                httpx.AsyncClient() as http,
-            ):
+            async with AsyncSession(_engine, expire_on_commit=False) as session:
                 tick_id = await repo.create_run(session)
                 current_run = await repo.get_run(session, tick_id)
                 assert current_run is not None  # just-committed row
@@ -156,7 +158,8 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                     session, [n.id for n in news_list]
                 )
                 unanalyzed = [n for n in news_list if n.id in unanalyzed_ids]
-                dropped = max(0, len(unanalyzed) - _NEWS_WINDOW_HARD_CAP)
+                hard_cap = settings.news_window_hard_cap
+                dropped = max(0, len(unanalyzed) - hard_cap)
                 if dropped:
                     # Newest-first ordering is kept: spending the tick on the
                     # freshest news beats draining the oldest tail.
@@ -166,14 +169,14 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                             "tick_id": tick_id,
                             "window_start": window_start.isoformat(),
                             "window_end": window_end.isoformat(),
-                            "hard_cap": _NEWS_WINDOW_HARD_CAP,
+                            "hard_cap": hard_cap,
                             "in_window": len(news_list),
                             "unanalyzed": len(unanalyzed),
                             "dropped": dropped,
                             "truncated_due_to_volume": True,
                         },
                     )
-                    unanalyzed = unanalyzed[:_NEWS_WINDOW_HARD_CAP]
+                    unanalyzed = unanalyzed[:hard_cap]
                 # Snapshot the live tradeable-epics set once per tick. Used
                 # both by the classifier prompt and by the UI to render
                 # asset columns dynamically.
@@ -186,6 +189,12 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 # service log a classification whose epic is named nowhere
                 # in the article (run11-05).
                 instrument_terms = await get_instrument_terms(session)
+                # Sector/macro shocks that name no instrument: each basket is
+                # cut to the tradeable set so the classifier is never pointed
+                # at an epic its schema enum would reject.
+                theme_prompts = build_theme_prompts(
+                    await list_enabled_themes(session), classifier_assets
+                )
                 progress.set_classifier_assets(list(classifier_assets))
                 progress.set_phase("analyzing")
                 progress.set_total(len(unanalyzed))
@@ -198,26 +207,20 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                 )
                 # Seat models/effort come from the DB so the settings UI takes
                 # effect on the next tick; env still supplies the seed values.
-                consilium = await settings_repo.load(
-                    session, defaults=consilium_defaults(settings)
-                )
+                consilium = await settings_repo.load(session, defaults=consilium_defaults(settings))
                 async with analysis_service_cm(
                     analysis_sessionmaker,
-                    http,
                     filter_threshold=settings.filter_relevance_threshold,
                     daily_budget_usd=Decimal(str(settings.daily_llm_budget_usd)),
-                    openai_api_key=reveal(settings.openai_api_key),
-                    openrouter_api_key=reveal(settings.openrouter_api_key),
-                    consilium_provider=settings.consilium_provider,
                     claude_cli_binary=settings.claude_cli_binary,
-                    filter_provider=settings.filter_provider,
-                    codex_cli_binary=settings.codex_cli_binary,
+                    filter_model=settings.claude_filter_model,
                     consilium=consilium,
                     veto_threshold=settings.consilium_veto_threshold,
                     classifier_assets=classifier_assets,
                     instrument_labels=instrument_labels,
                     instrument_terms=instrument_terms,
                 ) as analysis_svc:
+                    analysis_svc.set_themes(theme_prompts)
                     # ADR-0015 daily LLM cost cap: pre-load today's spent
                     # total, then thread the tracker through both waves so
                     # every paid OpenAI call performs check_and_reserve()
@@ -247,9 +250,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
                                 classifications_by_asset,
                                 cost_tracker,
                             )
-                            await _run_phase3(
-                                session, capital_client, analysis_svc, settings
-                            )
+                            await _run_phase3(session, capital_client, analysis_svc, settings)
 
                 await repo.mark_completed(session, tick_id)
             progress.finish()
@@ -294,9 +295,7 @@ async def run_hourly_chain(engine: AsyncEngine | None = None) -> None:  # noqa: 
             )
 
 
-async def _refresh_hourly_bars(
-    session: AsyncSession, capital_client: CapitalClient
-) -> None:
+async def _refresh_hourly_bars(session: AsyncSession, capital_client: CapitalClient) -> None:
     """Top up recent hourly bars so synth's RSI/SMA can compute on fresh data.
 
     There is no standalone hourly-backfill cron in v1, so the chain refreshes
@@ -390,9 +389,7 @@ def _build_weighted_vote(items: list[ClassifiedNewsItem]) -> str:
     )
     buy_n = sum(1 for i in items if i.direction == "BUY")
     sell_n = sum(1 for i in items if i.direction == "SELL")
-    return (
-        f"BUY {buy_w:.2f} ({buy_n}) vs SELL {sell_w:.2f} ({sell_n})"
-    )
+    return f"BUY {buy_w:.2f} ({buy_n}) vs SELL {sell_w:.2f} ({sell_n})"
 
 
 async def _run_phase2_synth(
@@ -424,7 +421,7 @@ async def _run_phase2_synth(
         epic = asset
         try:
             quote = await capital_client.get_quote(epic)
-        except (CapitalAuthError, CapitalTransportError):
+        except CapitalAuthError, CapitalTransportError:
             logger.exception(
                 "phase2_synth_quote_failed",
                 extra={
@@ -479,9 +476,7 @@ async def _run_phase2_synth(
             asset,
             agent=verdict.agent,
             direction=verdict.direction,
-            confidence=(
-                float(verdict.confidence) if verdict.confidence is not None else None
-            ),
+            confidence=(float(verdict.confidence) if verdict.confidence is not None else None),
             has_veto=verdict.has_veto,
         )
 
@@ -490,9 +485,7 @@ async def _run_phase2_synth(
     # and nothing tied them together.
     outcomes: dict[str, str] = {}
 
-    def _on_complete(
-        asset: str, outcome: Outcome, inputs: SynthInputs | None
-    ) -> None:
+    def _on_complete(asset: str, outcome: Outcome, inputs: SynthInputs | None) -> None:
         progress.wave2_finish(asset)
         outcomes[asset] = (
             outcome.error
@@ -544,9 +537,7 @@ async def _run_phase2_synth(
                 else None
             ),
             stop_loss_price=(
-                float(synthesis.stop_loss_price)
-                if synthesis.stop_loss_price is not None
-                else None
+                float(synthesis.stop_loss_price) if synthesis.stop_loss_price is not None else None
             ),
             news_pack=news_pack,
             weighted_vote=_build_weighted_vote(items),
@@ -592,9 +583,7 @@ async def _run_phase3(
     """
     # Read per tick, like the consilium seats: an edit on the dashboard sizes
     # the next trade without a restart. Env only seeds the row.
-    risk_config = await settings_repo.load_risk(
-        session, defaults=risk_defaults(settings)
-    )
+    risk_config = await settings_repo.load_risk(session, defaults=risk_defaults(settings))
     async with (
         portfolio_service_cm(session, capital_client) as portfolio_svc,
         execution_service_cm(session, capital_client) as execution_svc,
@@ -608,17 +597,13 @@ async def _run_phase3(
         ) as risk_svc,
     ):
         await portfolio_svc.sync_from_broker()
-        signals = await analysis_svc.list_unprocessed_signals(
-            session, limit=_SIGNAL_BATCH_LIMIT
-        )
+        signals = await analysis_svc.list_unprocessed_signals(session, limit=_SIGNAL_BATCH_LIMIT)
         for signal in signals:
             try:
                 # Check active-trade BEFORE risk: after a successful execute the
                 # asset will have an active trade either way, so we can't infer
                 # the skip reason from a post-call check.
-                had_active = await execution_svc.has_active_trade_for_asset(
-                    signal.asset
-                )
+                had_active = await execution_svc.has_active_trade_for_asset(signal.asset)
                 intent = await risk_svc.evaluate_and_persist(signal)
                 await analysis_svc.mark_signal_processed(session, signal.id)
                 if intent is not None:

@@ -1,86 +1,78 @@
-"""Integration: ADR-0015 cost-cap kill switch fires mid-wave.
+# [review:need-review] integ-tests-llm
+# summary: ADR-0015 kill switch on the Claude CLI pipeline — spend is pre-seeded in
+#          llm_calls (CLI calls cost 0), both waves stop before any CLI call.
+"""Integration: ADR-0015 cost-cap kill switch.
 
-Boundary: testcontainers Postgres + respx-mocked OpenAI + in-memory Quote.
-Drives the synthesizer fan-out (`AnalysisServiceImpl.run_synth_wave`) with
-a `CostTracker` pre-loaded *just under* the budget so the first paid call
-records cost, the second hits `check_and_reserve` over-budget, and
-`LLMBudgetExceededError` raises out of the gather. The integration pins:
+Boundary: testcontainers Postgres + a scripted Claude CLI runner (see
+`_claude_fakes`) + an in-memory Quote.
 
-  - cost-cap exceed mid-wave behaves as specified (raise propagates,
-    already-committed rows remain in DB).
-  - the per-tick idempotent re-run path stays clean — re-running over the
-    already-classified news produces no duplicate `news_classifications`
-    rows even with the tracker wired through (regression coverage on the
-    slice-1 IntegrityError -> fetch-existing path now that the budget hook
-    runs alongside it).
+Every LLM call runs on a claude.ai subscription and records zero cost, so a
+tick can no longer push itself over the cap mid-wave. What remains is the
+daily cap seeded from `llm_calls`: when today's recorded spend already meets
+the budget, the tracker built by `CostTracker.from_db` stops both waves with
+`LLMBudgetExceededError` before a single CLI call is made. The tests pin:
+
+  - the kill switch fires on pre-seeded spend for wave 1 (filter+classify) and
+    wave 2 (consilium), with no CLI call and no new rows;
+  - under the cap the consilium runs and adds nothing to the spend;
+  - the per-tick idempotent re-run path stays clean with the tracker wired in.
 """
 
 from __future__ import annotations
 
-import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 
-import httpx
 import pytest
 import pytest_asyncio
-import respx
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import LLMBudgetExceededError
-from src.analysis.models import AssetSynthesis
+from src.analysis.models import AssetSynthesis, LLMCall, NewsClassification
+from src.analysis.repo import today_cost_usd
 from src.analysis.schemas import ClassifiedNewsItem, SynthInputs
 from src.analysis.services import AnalysisServiceImpl
+from src.news.models import News
 from src.shared.dto.quote import Quote
 
-OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+from tests.integration._claude_fakes import FakeClaudeCLI, make_service, vote, wire_cli
+
+BUDGET = Decimal("1.00")
 
 
-def _synth_payload(direction: str = "BUY") -> dict[str, object]:
-    return {
-        "choices": [
-            {
-                "message": {
-                    "content": json.dumps(
-                        {
-                            "direction": direction,
-                            "confidence": 0.7,
-                            "entry_price_estimate": 5440.0,
-                            "take_profit_price": 5500.0,
-                            "stop_loss_price": 5400.0,
-                            "rationale": "ok",
-                        }
-                    )
-                }
-            }
-        ],
-        # Huge token counts so a single call lands above the per-call budget.
-        "usage": {"prompt_tokens": 200_000, "completion_tokens": 50_000},
-    }
+def _fake() -> FakeClaudeCLI:
+    return FakeClaudeCLI(
+        filter_verdict={"relevant": True, "confidence": 0.9, "impact": 0.9},
+        classifier_verdict={"asset": "US500", "direction": "BUY", "confidence": 0.8},
+        votes={
+            "coordinator": vote("BUY", 0.7, entry=5440.0, tp=5500.0, sl=5400.0),
+            "analyst": vote("BUY", 0.7),
+            "optimist": vote("BUY", 0.7),
+            "critic": vote("NONE", 0.2),
+        },
+    )
 
 
 @pytest_asyncio.fixture
-async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-arg]
+async def test_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
+async def truncate_tables(test_engine: AsyncEngine) -> AsyncIterator[None]:
     statements = (
         "DELETE FROM trades",
         "DELETE FROM trade_intents",
+        "DELETE FROM consilium_verdicts",
+        "DELETE FROM consilium_turns",
+        "DELETE FROM llm_calls",
         "DELETE FROM asset_synthesis",
         "DELETE FROM signals",
         "DELETE FROM news_classifications",
-        "DELETE FROM llm_calls",
         "DELETE FROM news",
         "DELETE FROM orchestrator_runs",
     )
@@ -93,7 +85,7 @@ async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[typ
             await conn.execute(text(stmt))
 
 
-async def _seed_tick(engine: AsyncEngine) -> int:  # type: ignore[type-arg]
+async def _seed_tick(engine: AsyncEngine) -> int:
     async with engine.begin() as conn:
         result = await conn.execute(
             text(
@@ -104,7 +96,7 @@ async def _seed_tick(engine: AsyncEngine) -> int:  # type: ignore[type-arg]
         return int(result.scalar_one())
 
 
-async def _seed_news(engine: AsyncEngine, hint: str) -> int:  # type: ignore[type-arg]
+async def _seed_news(engine: AsyncEngine, hint: str) -> int:
     async with engine.begin() as conn:
         result = await conn.execute(
             text(
@@ -122,6 +114,31 @@ async def _seed_news(engine: AsyncEngine, hint: str) -> int:  # type: ignore[typ
             },
         )
         return int(result.scalar_one())
+
+
+async def _seed_spend(engine: AsyncEngine, news_id: int, cost: Decimal) -> None:
+    """Spend already recorded today (e.g. metered calls before the switch)."""
+    async with AsyncSession(engine) as session:
+        session.add(
+            LLMCall(
+                news_id=news_id,
+                model="gpt-4o-mini",
+                decision="classifier",
+                cost_usd=cost,
+                created_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+
+async def _tracker(engine: AsyncEngine) -> CostTracker:
+    async with AsyncSession(engine) as session:
+        return await CostTracker.from_db(session, budget_usd=BUDGET)
+
+
+async def _count(engine: AsyncEngine, model: type[LLMCall | AssetSynthesis]) -> int:
+    async with AsyncSession(engine) as session:
+        return int((await session.execute(select(func.count()).select_from(model))).scalar_one())
 
 
 def _quote() -> Quote:
@@ -145,83 +162,108 @@ def _items(news_id: int) -> list[ClassifiedNewsItem]:
     ]
 
 
-def _make_svc(engine: AsyncEngine) -> AnalysisServiceImpl:  # type: ignore[type-arg]
-    return AnalysisServiceImpl(
-        sessionmaker=async_sessionmaker(
-            bind=engine, expire_on_commit=False, autoflush=False
-        ),
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="qwen2.5:3b-instruct",
-        qwen_threshold=0.6,
-        daily_budget_usd=Decimal("10"),
-        openai_api_key="test-key",
-        classifier_assets=("US500", "GOLD"),
-    )
+async def _prepare(_asset: str) -> SynthInputs:
+    return SynthInputs(quote=_quote(), bars=[], rsi=None, sma=None)
 
 
-@respx.mock
-async def test_cost_cap_kill_switch_raises_mid_wave(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+def _svc(
+    engine: AsyncEngine, fake: FakeClaudeCLI, monkeypatch: pytest.MonkeyPatch
+) -> AnalysisServiceImpl:
+    svc = make_service(engine, classifier_assets=("US500", "GOLD"), daily_budget_usd=BUDGET)
+    wire_cli(svc, fake, monkeypatch)
+    return svc
+
+
+async def test_kill_switch_stops_synth_wave_on_seeded_spend(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tracker pre-loaded just under budget. First synth call lands a paid
-    row; second sees `spent >= budget` and raises `LLMBudgetExceededError`.
-    The committed row from the first call remains in DB."""
+    """Today's spend already at the cap -> the consilium wave raises before
+    any seat is called; no synthesis rows are written."""
     tick_id = await _seed_tick(test_engine)
     nid_us500 = await _seed_news(test_engine, hint="us500")
     nid_gold = await _seed_news(test_engine, hint="gold")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_synth_payload())
-    )
+    await _seed_spend(test_engine, nid_us500, BUDGET)
+    fake = _fake()
+    svc = _svc(test_engine, fake, monkeypatch)
 
-    svc = _make_svc(test_engine)
-    # Budget = 1 cent; per-call cost from _synth_payload usage:
-    #   200_000 * 5e-6 + 50_000 * 1.5e-5 = 1.00 + 0.75 = 1.75 USD
-    # After the first paid call records 1.75 USD, the second call's
-    # check_and_reserve sees spent=1.75 >= budget=0.01 and raises.
-    tracker = CostTracker(
-        budget_usd=Decimal("0.01"), spent_today=Decimal("0")
-    )
-
-    async def prepare(asset: str) -> SynthInputs:
-        return SynthInputs(quote=_quote(), bars=[], rsi=None, sma=None)
-
-    # `run_synth_wave` is the gather; we deliberately seed both assets so
-    # at least one coroutine will run after the budget is exhausted.
     with pytest.raises(LLMBudgetExceededError):
         await svc.run_synth_wave(
             tick_id=tick_id,
-            classifications_by_asset={
-                "US500": _items(nid_us500),
-                "GOLD": _items(nid_gold),
-            },
-            prepare_inputs=prepare,
-            cost_tracker=tracker,
+            classifications_by_asset={"US500": _items(nid_us500), "GOLD": _items(nid_gold)},
+            prepare_inputs=_prepare,
+            cost_tracker=await _tracker(test_engine),
         )
 
+    assert fake.calls == []
+    assert await _count(test_engine, AssetSynthesis) == 0
+
+
+async def test_kill_switch_stops_filter_wave_on_seeded_spend(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Today's spend over the cap -> wave 1 raises before the filter runs;
+    only the seeded llm_calls row exists and nothing is classified."""
+    tick_id = await _seed_tick(test_engine)
+    news_id = await _seed_news(test_engine, hint="wave1")
+    await _seed_spend(test_engine, news_id, BUDGET + Decimal("0.5"))
+    fake = _fake()
+    svc = _svc(test_engine, fake, monkeypatch)
+
     async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-    # The first call's row committed before the kill switch fired.
-    assert len(synths) == 1
+        news = await session.get(News, news_id)
+        assert news is not None
+        with pytest.raises(LLMBudgetExceededError):
+            await svc.run_filter_and_classify_wave(
+                [news], tick_id, cost_tracker=await _tracker(test_engine)
+            )
+
+    assert fake.calls == []
+    assert await _count(test_engine, LLMCall) == 1
+    async with AsyncSession(test_engine) as session:
+        classified = (
+            await session.execute(select(func.count()).select_from(NewsClassification))
+        ).scalar_one()
+    assert classified == 0
 
 
-@respx.mock
+async def test_under_cap_consilium_runs_and_adds_no_spend(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below the cap the wave runs; subscription calls record zero cost, so
+    neither the tracker nor today's total moves."""
+    tick_id = await _seed_tick(test_engine)
+    nid = await _seed_news(test_engine, hint="under")
+    seeded = Decimal("0.40")
+    await _seed_spend(test_engine, nid, seeded)
+    tracker = await _tracker(test_engine)
+    svc = _svc(test_engine, _fake(), monkeypatch)
+
+    outcomes = await svc.run_synth_wave(
+        tick_id=tick_id,
+        classifications_by_asset={"US500": _items(nid)},
+        prepare_inputs=_prepare,
+        cost_tracker=tracker,
+    )
+
+    synthesis = outcomes["US500"].synthesis
+    assert synthesis is not None
+    assert synthesis.direction == "BUY"
+    assert await _count(test_engine, AssetSynthesis) == 1
+    assert await tracker.spent_usd() == seeded
+    async with AsyncSession(test_engine) as session:
+        assert await today_cost_usd(session) == seeded
+
+
 async def test_idempotent_rerun_no_duplicate_synthesis_rows(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second synthesize call on the same (tick, asset) under a permissive
     tracker still hits UNIQUE(tick_id, asset) and is treated as success —
     no duplicate rows, no spurious raise from the budget path."""
     tick_id = await _seed_tick(test_engine)
     nid = await _seed_news(test_engine, hint="rerun")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_synth_payload())
-    )
-
-    svc = _make_svc(test_engine)
-    tracker = CostTracker(
-        budget_usd=Decimal("100"), spent_today=Decimal("0")
-    )
+    svc = _svc(test_engine, _fake(), monkeypatch)
+    tracker = CostTracker(budget_usd=Decimal("100"), spent_today=Decimal("0"))
 
     for _ in range(2):
         outcome = await svc.synthesize_for_asset(
@@ -236,6 +278,4 @@ async def test_idempotent_rerun_no_duplicate_synthesis_rows(
         )
         assert outcome.synthesis is not None
 
-    async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-    assert len(synths) == 1
+    assert await _count(test_engine, AssetSynthesis) == 1

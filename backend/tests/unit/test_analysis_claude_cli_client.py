@@ -1,6 +1,6 @@
-# [review:need-review] consilium-claude-cli
+# [review:need-review] claude-accounts
 # summary: unit tests for the Claude CLI consilium seat adapter (argv, session
-# reuse, transcript delta, structured output parsing, failure paths).
+# reuse, transcript delta, structured output, failure paths, account failover).
 """Unit: ClaudeCLIClient — the consilium seat backed by `claude -p`.
 
 The adapter shells out instead of talking HTTP, so these tests inject a fake
@@ -22,10 +22,13 @@ lock down:
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
+from src.analysis.adapters.claude_accounts import ClaudeAccountPool
 from src.analysis.adapters.claude_cli import ClaudeCLIClient
 from src.analysis.cost_tracker import CostTracker
 
@@ -38,9 +41,13 @@ class _FakeRunner:
     def __init__(self, results: list[tuple[int, str, str]]) -> None:
         self._results = list(results)
         self.calls: list[tuple[list[str], str]] = []
+        self.envs: list[dict[str, str]] = []
 
-    async def __call__(self, argv: list[str], stdin: str) -> tuple[int, str, str]:
+    async def __call__(
+        self, argv: list[str], stdin: str, env: Mapping[str, str]
+    ) -> tuple[int, str, str]:
         self.calls.append((list(argv), stdin))
+        self.envs.append(dict(env))
         return self._results.pop(0)
 
     def argv(self, idx: int) -> list[str]:
@@ -93,8 +100,14 @@ def _messages(
     ]
 
 
+def _pool(tokens: str = "") -> ClaudeAccountPool:
+    return ClaudeAccountPool.from_sources(
+        tokens=tokens, config_dirs=None, main_dir=Path("/nonexistent/.claude")
+    )
+
+
 def _client(runner: _FakeRunner) -> ClaudeCLIClient:
-    return ClaudeCLIClient(model="claude-opus-4-8", runner=runner)
+    return ClaudeCLIClient(model="claude-opus-4-8", runner=runner, pool=_pool())
 
 
 # ── argv shape ─────────────────────────────────────────────────────────────
@@ -125,7 +138,7 @@ async def test_chat_builds_token_minimising_argv() -> None:
 
 async def test_effort_is_passed_through_when_configured() -> None:
     runner = _FakeRunner([(0, _envelope(), "")])
-    client = ClaudeCLIClient(model="claude-opus-4-8", effort="high", runner=runner)
+    client = ClaudeCLIClient(model="claude-opus-4-8", effort="high", runner=runner, pool=_pool())
 
     assert await client.chat(_messages("(none)")) is not None
     argv = runner.argv(0)
@@ -162,9 +175,7 @@ async def test_consensus_probe_uses_its_own_session_and_keeps_the_delta() -> Non
     assert runner.argv(2)[runner.argv(2).index("--resume") + 1] == chat_session
     # The tail carries only the new turn plus the instruction; a fallback would
     # resend the whole rendered context.
-    assert len(runner.stdin(2)) < len(runner.stdin(0)) / 2, (
-        "the delta collapsed into a full resend"
-    )
+    assert len(runner.stdin(2)) < len(runner.stdin(0)) / 2, "the delta collapsed into a full resend"
 
 
 async def test_first_call_opens_a_session_and_second_resumes_it() -> None:
@@ -176,9 +187,7 @@ async def test_first_call_opens_a_session_and_second_resumes_it() -> None:
     first, second = runner.argv(0), runner.argv(1)
     assert "--session-id" in first and "--resume" not in first
     assert "--resume" in second and "--session-id" not in second
-    assert (
-        second[second.index("--resume") + 1] == first[first.index("--session-id") + 1]
-    )
+    assert second[second.index("--resume") + 1] == first[first.index("--session-id") + 1]
 
 
 async def test_resumed_call_sends_only_the_transcript_delta() -> None:
@@ -309,9 +318,7 @@ async def test_coordinator_vote_requests_the_price_schema() -> None:
 
 
 async def test_check_consensus_reads_the_early_stop_flag() -> None:
-    runner = _FakeRunner(
-        [(0, _envelope(result="{}", structured={"early_stop": True}), "")]
-    )
+    runner = _FakeRunner([(0, _envelope(result="{}", structured={"early_stop": True}), "")])
     assert await _client(runner).check_consensus(_messages("x")) is True
 
 
@@ -351,3 +358,88 @@ async def test_check_consensus_fails_closed_to_keep_talking() -> None:
 async def test_final_vote_without_structured_output_returns_none() -> None:
     runner = _FakeRunner([(0, _envelope(result="I decline to answer"), "")])
     assert await _client(runner).final_vote(_messages("x"), with_prices=False) is None
+
+
+# ── account ladder ─────────────────────────────────────────────────────────
+
+
+_LIMIT_STDOUT = json.dumps(
+    {"type": "result", "is_error": True, "result": "Claude AI usage limit reached|1760000000"}
+)
+
+
+async def test_limit_on_first_account_retries_the_call_on_the_next() -> None:
+    runner = _FakeRunner([(1, _LIMIT_STDOUT, ""), (0, _envelope(), "")])
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=_pool("tok-1,tok-2"))
+    reply = await client.chat(_messages("(none)"))
+    assert reply is not None
+    assert [env["CLAUDE_CODE_OAUTH_TOKEN"] for env in runner.envs] == ["tok-1", "tok-2"]
+
+
+async def test_account_switch_opens_a_fresh_session_with_the_full_prompt() -> None:
+    pool = _pool("tok-1,tok-2")
+    runner = _FakeRunner(
+        [(0, _envelope(), ""), (1, "", "API Error: 429 Too Many Requests"), (0, _envelope(), "")]
+    )
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=pool)
+    await client.chat(_messages("(none)"))
+    await client.chat(_messages("(none)\nANALYST: gold looks heavy"))
+    assert "--resume" in runner.argv(1)
+    third = runner.argv(2)
+    assert "--session-id" in third and "--resume" not in third
+    assert runner.stdin(2).startswith("Asset: GOLD")
+
+
+async def test_every_account_limited_fails_closed() -> None:
+    runner = _FakeRunner([(1, _LIMIT_STDOUT, ""), (1, _LIMIT_STDOUT, "")])
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=_pool("tok-1,tok-2"))
+    assert await client.chat(_messages("(none)")) is None
+    assert len(runner.calls) == 2
+
+
+async def test_plain_failure_does_not_burn_the_next_account() -> None:
+    runner = _FakeRunner([(1, "", "Error: model 'nope' not found")])
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=_pool("tok-1,tok-2"))
+    assert await client.chat(_messages("(none)")) is None
+    assert len(runner.calls) == 1
+
+
+async def test_logged_out_account_hands_the_call_to_the_next() -> None:
+    runner = _FakeRunner([(1, "", "Invalid API key · Please run /login"), (0, _envelope(), "")])
+    pool = _pool("tok-1,tok-2")
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=pool)
+    assert await client.chat(_messages("(none)")) is not None
+    assert [env["CLAUDE_CODE_OAUTH_TOKEN"] for env in runner.envs] == ["tok-1", "tok-2"]
+
+
+async def test_child_env_carries_no_broker_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAPITAL_COM_PASSWORD", "hunter2")
+    monkeypatch.setenv("CREDENTIALS_MASTER_KEY", "k")
+    runner = _FakeRunner([(0, _envelope(), "")])
+    await _client(runner).chat(_messages("(none)"))
+    assert "CAPITAL_COM_PASSWORD" not in runner.envs[0]
+    assert "CREDENTIALS_MASTER_KEY" not in runner.envs[0]
+    assert "PATH" in runner.envs[0]
+
+
+async def test_chat_history_gets_role_labels() -> None:
+    runner = _FakeRunner([(0, _envelope(), "")])
+    await _client(runner).chat(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "buy gold?"},
+            {"role": "assistant", "content": "no, spread too wide"},
+            {"role": "user", "content": "and now?"},
+        ]
+    )
+    assert runner.stdin(0) == (
+        "Operator: buy gold?\n\nAssistant: no, spread too wide\n\nOperator: and now?"
+    )
+
+
+async def test_one_shot_client_never_resumes() -> None:
+    runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
+    client = ClaudeCLIClient(model="haiku", runner=runner, pool=_pool(), persist_sessions=False)
+    await client.chat(_messages("(none)"))
+    await client.chat(_messages("(none)"))
+    assert "--resume" not in runner.argv(1)

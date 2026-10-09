@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-01
-# summary: integration — the scheduler loop fires from a real job_schedules row,
-# picks up an edit without a restart, honours enabled=false and the local zone.
+# [review:need-review] news-themes
+# summary: integration — the scheduler loop fires from a real job_schedules row;
+# the seeded hourly_chain cadence is now hourly.
 """Integration: the scheduler against a real `job_schedules` table.
 
 Boundary per the ticket: the database is real, croniter and zoneinfo are real,
@@ -36,7 +36,8 @@ from src.shared.config import get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 
 JOB = "hourly_chain"
-SEEDED_CRON = "0 */6 * * *"
+# Seeded by d8e9f0a1b2c3 as every six hours, moved to hourly by f2a3b4c5d6e7.
+SEEDED_CRON = "0 * * * *"
 
 
 @pytest_asyncio.fixture

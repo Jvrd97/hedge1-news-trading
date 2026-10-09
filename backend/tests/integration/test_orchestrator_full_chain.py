@@ -1,17 +1,23 @@
+# [review:need-review] integ-tests-misc
+# summary: integration — run_hourly_chain end-to-end with a scripted `claude -p`
+# transport (filter + classifier answer, the consilium votes NONE).
 """Integration: run_hourly_chain end-to-end — Phase 1 + 2 + stage-2 synth + Phase 3.
 
 Stage-1 classifier writes one news_classifications row per relevant item; the
 orchestrator groups them by asset and runs the stage-2 synthesizer once per
-asset (ADR-0024). With the OpenAI mock returning a classifier-shaped payload
-(no prices) for both stages, the synthesizer collapses to direction=NONE and
-no signal is written — so Phase 3 still produces no trades, the run still
-stamps `completed`, and asset_synthesis rows land with NULL direction.
+asset (ADR-0024). Every LLM stage runs on the Claude CLI; the transport
+(`claude_cli._spawn`) is scripted here: the relevance filter and the
+classifier answer by their JSON schema, every consilium seat talks, agrees to
+stop early and votes NONE. The synthesizer therefore lands on direction=NONE
+and no signal is written —
+so Phase 3 still produces no trades, the run still stamps `completed`, and
+asset_synthesis rows land with NULL direction.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from pathlib import Path
 
@@ -21,6 +27,7 @@ import pytest_asyncio
 import respx
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from src.analysis.adapters import claude_cli
 from src.analysis.models import AssetSynthesis, LLMCall, NewsClassification, Signal
 from src.execution.models import Trade, TradeIntent
 from src.news.adapters.current_api import NewsParser
@@ -33,7 +40,6 @@ from src.shared.db.session import get_engine, get_sessionmaker
 
 CASSETTES = Path(__file__).parents[1] / ".cassettes"
 CURRENTS_CASSETTE = json.loads((CASSETTES / "currents_api_response.json").read_text())
-QWEN_RELEVANT = json.loads((CASSETTES / "ollama_qwen_relevant.json").read_text())
 SESSION_BODY = json.loads((CASSETTES / "capital_com_session.json").read_text())
 PREFS_OFF = json.loads(
     (CASSETTES / "capital_com_account_prefs_hedging_off.json").read_text()
@@ -41,8 +47,6 @@ PREFS_OFF = json.loads(
 ARTICLE_COUNT = len(CURRENTS_CASSETTE["news"])
 
 CURRENTS_SEARCH_URL = "https://api.currentsapi.services/v1/search"
-OLLAMA_URL = "http://localhost:11434/api/generate"
-OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 BASE_URL = "https://demo-api-capital.backend-capital.com"
 LOGIN_HEADERS = {"CST": "test-cst", "X-SECURITY-TOKEN": "test-token"}
 
@@ -64,20 +68,71 @@ ACCOUNTS = {
 }
 
 
-def _classifier_payload(asset: str = "US500", direction: str = "BUY") -> dict[str, object]:
-    return {
-        "choices": [
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": json.dumps(
-                        {"asset": asset, "direction": direction, "confidence": 0.8}
-                    ),
-                }
-            }
-        ],
-        "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+CLASSIFIED_ASSET = "US500"
+CLASSIFIED_DIRECTION = "BUY"
+CLASSIFIED_CONFIDENCE = 0.8
+FILTER_SCORE = 0.9
+SEAT_REMARK = "No edge in this pack; stay flat."
+VOTE_CONFIDENCE = 0.5
+_JSON_SCHEMA_FLAG = "--json-schema"
+_CLI_FAILED_RC = 1
+
+
+def _cli_envelope(structured: dict[str, object] | None, result: str = "") -> str:
+    """What `claude -p --output-format json` prints for one call."""
+    envelope: dict[str, object] = {
+        "type": "result",
+        "is_error": False,
+        "result": result,
+        "usage": {"input_tokens": 40, "output_tokens": 8},
     }
+    if structured is not None:
+        envelope["structured_output"] = structured
+    return json.dumps(envelope)
+
+
+def _scripted_answer(properties: dict[str, object]) -> dict[str, object] | None:
+    """The structured reply each stage expects, picked by its schema's fields."""
+    if "relevant" in properties:
+        return {"relevant": True, "confidence": FILTER_SCORE, "impact": FILTER_SCORE}
+    if "asset" in properties:
+        return {
+            "asset": CLASSIFIED_ASSET,
+            "direction": CLASSIFIED_DIRECTION,
+            "confidence": CLASSIFIED_CONFIDENCE,
+        }
+    if "early_stop" in properties:
+        return {"early_stop": True}
+    if "direction" in properties:
+        vote: dict[str, object] = {
+            "direction": "NONE",
+            "confidence": VOTE_CONFIDENCE,
+            "rationale": SEAT_REMARK,
+        }
+        for price_field in ("entry_price_estimate", "take_profit_price", "stop_loss_price"):
+            if price_field in properties:
+                vote[price_field] = 0.0
+        return vote
+    return None
+
+
+async def _scripted_claude(
+    argv: list[str], stdin: str, env: Mapping[str, str]
+) -> tuple[int, str, str]:
+    """Answer every stage by its schema; a free-form seat turn gets a remark."""
+    del stdin, env
+    if _JSON_SCHEMA_FLAG not in argv:
+        return 0, _cli_envelope(None, result=SEAT_REMARK), ""
+    schema = json.loads(argv[argv.index(_JSON_SCHEMA_FLAG) + 1])
+    answer = _scripted_answer(schema.get("properties", {}))
+    if answer is None:
+        return _CLI_FAILED_RC, "", "schema not scripted in this test"
+    return 0, _cli_envelope(answer), ""
+
+
+@pytest.fixture(autouse=True)
+def scripted_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_cli, "_spawn", _scripted_claude)
 
 
 @pytest_asyncio.fixture
@@ -91,8 +146,6 @@ async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-ar
 def configured_env(database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setenv("CURRENT_API_KEY", "test-currents-key")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
@@ -159,10 +212,6 @@ def _mock_all_externals() -> None:
     respx.get(CURRENTS_SEARCH_URL).mock(
         return_value=httpx.Response(200, json=CURRENTS_CASSETTE)
     )
-    respx.post(OLLAMA_URL).mock(return_value=httpx.Response(200, json=QWEN_RELEVANT))
-    respx.post(OPENAI_URL).mock(
-        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
-    )
     respx.post(f"{BASE_URL}/api/v1/session").mock(
         return_value=httpx.Response(200, json=SESSION_BODY, headers=LOGIN_HEADERS)
     )
@@ -176,6 +225,11 @@ def _mock_all_externals() -> None:
     # cassette routes every news to US500, so only that market is queried.
     respx.get(f"{BASE_URL}/api/v1/markets/US500").mock(
         return_value=httpx.Response(200, json=MARKET_US500)
+    )
+    # Hourly bar top-up before the synth; an empty history leaves the
+    # indicators unset, which the synth tolerates.
+    respx.get(url__startswith=f"{BASE_URL}/api/v1/prices/").mock(
+        return_value=httpx.Response(200, json={"prices": []})
     )
 
 
@@ -250,8 +304,8 @@ async def test_progress_feed_covers_every_unanalyzed_news_item(
     # FeedItem core fields the UI relies on; drill-down fields are
     # additionally present but covered in test_progress_feed.
     assert {"news_id", "title", "snippet", "result", "asset"} <= set(item)
-    assert item["asset"] == "US500"
-    assert item["result"].startswith("BUY ")
+    assert item["asset"] == CLASSIFIED_ASSET
+    assert item["result"].startswith(f"{CLASSIFIED_DIRECTION} ")
 
 
 @respx.mock

@@ -1,5 +1,6 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: epics refresh backfills name/asset_class onto rows loaded before the columns existed
+# [review:need-review] integ-tests-misc
+# summary: epics refresh backfills name/asset_class onto rows loaded before the
+# columns existed; runs on pytest-asyncio's loop like its engine fixture.
 """Integration: `refresh_all_epics` upserts broker instrument names.
 
 The 2791 epics already in the table were loaded with `on_conflict_do_nothing`,
@@ -12,21 +13,31 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from src.shared.clients.capital_com.epics import refresh_all_epics
 from src.shared.clients.capital_com.schemas import EpicRow
-
-pytestmark = pytest.mark.anyio
+from src.shared.config import get_settings
+from src.shared.db.session import get_engine, get_sessionmaker
 
 
 @pytest_asyncio.fixture
 async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-arg]
+    # `refresh_all_epics` opens its own session through the process-cached
+    # sessionmaker; drop whatever an earlier test cached so it targets this
+    # container from this event loop.
+    _clear_db_caches()
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
+    _clear_db_caches()
+
+
+def _clear_db_caches() -> None:
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
 
 
 @pytest_asyncio.fixture(autouse=True)

@@ -1,7 +1,7 @@
-# [review:need-review] auth-01
+# [review:need-review] security-hardening
 # summary: the app-level HTTP Basic gate — constant-time credential check, a
-# whitelist for liveness probes, and require_auth_enabled for routes that
-# refuse to serve a deployment with the gate switched off.
+# whitelist for liveness probes, require_auth_enabled, and a loud startup
+# warning while the gate is off.
 """HTTP Basic Auth in front of every route.
 
 `verify_basic_auth` hangs on the application itself (`web/main.py`), so it runs
@@ -24,11 +24,14 @@ encrypted) on every request, so the deployment must terminate TLS in front.
 from __future__ import annotations
 
 import base64
+import logging
 import secrets
 
 from fastapi import Depends, HTTPException, Request, status
 
 from src.shared.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 # Paths that answer with the gate engaged. External monitors — the compose
 # healthcheck, uptime probes — poll these without credentials, and a 401 there
@@ -134,3 +137,40 @@ async def require_auth_enabled(settings: Settings = Depends(get_settings)) -> No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=_AUTH_DISABLED_DETAIL,
         )
+
+
+class LiveWithoutAuthError(RuntimeError):
+    """A live trading account would be served from an unauthenticated dashboard."""
+
+
+def require_auth_for_live(settings: Settings) -> None:
+    """Refuse to serve a live account without the HTTP Basic gate.
+
+    Checked at web startup only. Living in `Settings` it also ran in the
+    scheduler, reconciler and CLI containers, which never receive the
+    BASIC_AUTH_* pair and would crash-loop in live mode.
+    """
+    if settings.capital_com_mode == "live" and _configured_credentials(settings) is None:
+        raise LiveWithoutAuthError(
+            "CAPITAL_COM_MODE=live requires the HTTP Basic gate: set both "
+            "BASIC_AUTH_USER and BASIC_AUTH_PASSWORD."
+        )
+
+
+def warn_if_auth_disabled(settings: Settings) -> bool:
+    """Log a loud warning when the gate is off; return whether it is.
+
+    Called once at web startup. An empty pair is still accepted for a demo
+    deployment behind the tailnet (live mode refuses it, `require_auth_for_live`), but it
+    must never be the quiet default nobody noticed: every mutating route —
+    risk settings, the pipeline trigger, broker sync — is then open to anyone
+    who reaches the port.
+    """
+    if _configured_credentials(settings) is not None:
+        return False
+    logger.warning(
+        "HTTP Basic auth is OFF: every /api route, including the mutating ones, "
+        "is open to anyone who reaches this address. Set BASIC_AUTH_USER and "
+        "BASIC_AUTH_PASSWORD unless access is restricted at the network layer."
+    )
+    return True

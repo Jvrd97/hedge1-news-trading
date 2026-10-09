@@ -17,7 +17,6 @@ import logging
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from src.analysis.instruments import asset_is_mentioned, build_mention_terms
@@ -77,16 +76,10 @@ def _make_svc(terms: dict[str, tuple[str, ...]] | None) -> AnalysisServiceImpl:
     sessionmaker: async_sessionmaker[AsyncSession] = async_sessionmaker()
     return AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
         filter_threshold=0.5,
         daily_budget_usd=Decimal("10"),
-        openai_api_key=None,
-        openrouter_api_key="k",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
-        consilium=ConsiliumConfig(
-            coordinator=seat, analyst=seat, critic=seat, optimist=seat
-        ),
+        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat, optimist=seat),
         veto_threshold=0.5,
         classifier_assets=("BTTUSD",),
         instrument_terms=terms,
@@ -102,9 +95,7 @@ def test_service_logs_when_the_chosen_asset_is_absent_from_the_text(
 ) -> None:
     svc = _make_svc({"BTTUSD": ("bttusd", "bittorrent")})
     with caplog.at_level(logging.WARNING, logger="src.analysis.services"):
-        svc._check_asset_mention(
-            news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k"
-        )
+        svc._check_asset_mention(news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k")
     records = _records(caplog)
     assert len(records) == 1
     assert records[0].news_id == 42
@@ -116,9 +107,7 @@ def test_service_stays_quiet_when_the_asset_is_named(
 ) -> None:
     svc = _make_svc({"BTTUSD": ("bttusd", "bittorrent")})
     with caplog.at_level(logging.WARNING, logger="src.analysis.services"):
-        svc._check_asset_mention(
-            news_id=42, asset="BTTUSD", text="BitTorrent token rallies"
-        )
+        svc._check_asset_mention(news_id=42, asset="BTTUSD", text="BitTorrent token rallies")
     assert _records(caplog) == []
 
 
@@ -128,9 +117,7 @@ def test_service_stays_quiet_for_an_epic_with_no_terms(
     """An epic loaded before the name columns existed must not produce noise."""
     svc = _make_svc({})
     with caplog.at_level(logging.WARNING, logger="src.analysis.services"):
-        svc._check_asset_mention(
-            news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k"
-        )
+        svc._check_asset_mention(news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k")
     assert _records(caplog) == []
 
 
@@ -139,7 +126,5 @@ def test_service_without_a_term_dictionary_does_nothing(
 ) -> None:
     svc = _make_svc(None)
     with caplog.at_level(logging.WARNING, logger="src.analysis.services"):
-        svc._check_asset_mention(
-            news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k"
-        )
+        svc._check_asset_mention(news_id=42, asset="BTTUSD", text="Bitcoin surges past $70k")
     assert _records(caplog) == []

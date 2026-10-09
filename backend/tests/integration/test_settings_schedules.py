@@ -1,6 +1,6 @@
-# [review:need-review] selfreview-02
-# summary: integration tests for the job_schedules rows — the seed assertion now
-# expects daily_report enabled, since slice 02 gave it a handler.
+# [review:need-review] news-themes
+# summary: integration tests for the job_schedules rows — hourly_chain is now
+# seeded hourly (f2a3b4c5d6e7).
 """Integration: the `job_schedules` rows and the endpoints over them.
 
 What these lock down:
@@ -65,7 +65,8 @@ async def test_hourly_chain_keeps_the_cadence_that_was_hardcoded(
     schedules = {s.job_name: s for s in await repo.list_schedules(db_session)}
 
     hourly = schedules["hourly_chain"]
-    assert hourly.cron_expr == "0 */6 * * *"
+    # Every six hours as seeded, then hourly since f2a3b4c5d6e7.
+    assert hourly.cron_expr == "0 * * * *"
     assert hourly.timezone == "UTC"
     assert hourly.enabled is True
 
@@ -148,7 +149,11 @@ async def client(database_url: str) -> AsyncIterator[AsyncClient]:
     get_sessionmaker.cache_clear()
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as http:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as http:
         yield http
 
 

@@ -1,4 +1,4 @@
-# [review:need-review] apikeys-01
+# [review:need-review] claude-accounts
 # summary: the one place that decides "stored value if any, otherwise the env
 # value", masks a credential for display, and writes the encrypted row.
 """Where a provider credential comes from — decided once, for everybody.
@@ -14,7 +14,7 @@ call actually used.
 So consumers do not implement the rule. They ask for `resolved_settings()` (or
 depend on `get_resolved_settings`) and receive an ordinary `Settings` whose
 credential fields already hold the winning values. Everything downstream —
-`CapitalClient.create(settings)`, `settings.openai_api_key` — keeps working
+`CapitalClient.create(settings)`, `settings.current_api_key` — keeps working
 unchanged, and there is exactly one function to read to know where a key came
 from.
 
@@ -58,8 +58,6 @@ logger = logging.getLogger(__name__)
 CredentialName = Literal[
     "capital_com_api_key",
     "capital_com_password",
-    "openai_api_key",
-    "openrouter_api_key",
     "current_api_key",
 ]
 
@@ -109,7 +107,7 @@ def mask(value: str) -> str:
 
 
 def env_values(settings: Settings) -> dict[CredentialName, str]:
-    """The five credentials as the environment supplies them, unset as `""`.
+    """The three credentials as the environment supplies them, unset as `""`.
 
     Written out rather than reached through `getattr`, so renaming a field
     fails at type-check time instead of silently resolving to "unset".
@@ -117,15 +115,11 @@ def env_values(settings: Settings) -> dict[CredentialName, str]:
     return {
         "capital_com_api_key": reveal(settings.capital_com_api_key) or "",
         "capital_com_password": reveal(settings.capital_com_password) or "",
-        "openai_api_key": reveal(settings.openai_api_key) or "",
-        "openrouter_api_key": reveal(settings.openrouter_api_key) or "",
         "current_api_key": reveal(settings.current_api_key) or "",
     }
 
 
-def merge(
-    stored: Mapping[CredentialName, str], settings: Settings
-) -> dict[CredentialName, str]:
+def merge(stored: Mapping[CredentialName, str], settings: Settings) -> dict[CredentialName, str]:
     """The rule itself: stored value if non-empty, otherwise the env value.
 
     Pure, so the branch that every service depends on is testable without a
@@ -154,15 +148,11 @@ def _stored_ciphertexts(row: ApiCredentials) -> dict[CredentialName, str]:
     return {
         "capital_com_api_key": row.capital_com_api_key,
         "capital_com_password": row.capital_com_password,
-        "openai_api_key": row.openai_api_key,
-        "openrouter_api_key": row.openrouter_api_key,
         "current_api_key": row.current_api_key,
     }
 
 
-async def read_stored(
-    session: AsyncSession, *, settings: Settings
-) -> dict[CredentialName, str]:
+async def read_stored(session: AsyncSession, *, settings: Settings) -> dict[CredentialName, str]:
     """Decrypted credentials held in the database; `{}` when there are none.
 
     The master key is only touched when there is ciphertext to open, so a
@@ -191,9 +181,7 @@ async def resolved_settings(session: AsyncSession | None = None) -> Settings:
     if session is not None:
         return apply(settings, merge(await read_stored(session, settings=settings), settings))
     async with get_sessionmaker()() as own_session:
-        return apply(
-            settings, merge(await read_stored(own_session, settings=settings), settings)
-        )
+        return apply(settings, merge(await read_stored(own_session, settings=settings), settings))
 
 
 async def get_resolved_settings(session: AsyncSession = Depends(get_session)) -> Settings:
@@ -295,7 +283,7 @@ async def check_readable() -> None:
     """
     try:
         await resolved_settings()
-    except (MasterKeyMissingError, MasterKeyInvalidError, DecryptionError):
+    except MasterKeyMissingError, MasterKeyInvalidError, DecryptionError:
         raise
     except Exception as exc:
         logger.warning("credentials_startup_check_skipped error=%s", type(exc).__name__)

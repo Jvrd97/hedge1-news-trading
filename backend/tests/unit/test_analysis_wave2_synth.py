@@ -20,19 +20,20 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from src.analysis.schemas import (
     ClassifiedNewsItem,
     Outcome,
     PackItem,
-    Synthesis,
     SynthInputs,
 )
 from src.analysis.services import AnalysisServiceImpl
 from src.prices.schemas import Candle
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared.dto.quote import Quote
+
+_SEAT = SeatConfig("sonnet")
 
 pytestmark = pytest.mark.asyncio
 
@@ -40,13 +41,12 @@ pytestmark = pytest.mark.asyncio
 def _make_svc(sessionmaker: Any) -> AnalysisServiceImpl:
     return AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="fake-qwen",
-        qwen_threshold=0.5,
+        filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
         classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(coordinator=_SEAT, analyst=_SEAT, critic=_SEAT, optimist=_SEAT),
+        veto_threshold=0.9,
     )
 
 
@@ -80,29 +80,22 @@ async def test_synth_prompt_news_items_sorted_by_published_at_news_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two shuffled inputs produce byte-identical `news_items` handed to the
-    OpenAI synthesizer adapter (proving the sort happens inside
+    consilium moderator (proving the sort happens inside
     `synthesize_for_asset`)."""
     sm = async_sessionmaker()
     svc = _make_svc(sm)
 
     captured: list[list[PackItem]] = []
 
-    class _CapturingOpenAI:
-        async def synthesize(
-            self,
-            *,
-            asset: str,
-            news_items: list[PackItem],
-            quote: Quote,
-            bars: list[Candle],
-            rsi: Decimal | None,
-            sma: Decimal | None,
-            cost_tracker: object | None = None,
-        ) -> Synthesis | None:
-            captured.append(list(news_items))
-            return None  # fail-closed path skips DB persist
+    class _CapturingModerator:
+        def __init__(self, **_: object) -> None:
+            pass
 
-    svc._openai = _CapturingOpenAI()  # type: ignore[assignment]
+        async def run(self, *, news_items: list[PackItem], **_: object) -> None:
+            captured.append(list(news_items))
+            # None is the fail-closed path: no DB persist.
+
+    monkeypatch.setattr("src.analysis.services.Moderator", _CapturingModerator)
 
     t1 = datetime(2026, 5, 16, 9, 0, tzinfo=UTC)
     t2 = datetime(2026, 5, 16, 10, 0, tzinfo=UTC)
@@ -132,7 +125,7 @@ async def test_synth_prompt_news_items_sorted_by_published_at_news_id(
 
     assert captured[0] == captured[1]
     # Expected canonical order: a (earliest), then c (id 15 < 20 at same ts), then b.
-    assert [t[0] for t in captured[0]] == ["title 10", "title 15", "title 20"]
+    assert [t.title for t in captured[0]] == ["title 10", "title 15", "title 20"]
 
 
 # ── wave2 gather parallelism + in-flight observation ──────────────────────
@@ -198,9 +191,7 @@ async def test_run_synth_wave_in_flight_observer_visibility(
         in_flight.add(asset)
         started.append(asset)
 
-    def _on_complete(
-        asset: str, outcome: Outcome, inputs: SynthInputs | None
-    ) -> None:
+    def _on_complete(asset: str, outcome: Outcome, inputs: SynthInputs | None) -> None:
         in_flight.discard(asset)
         completed.append(asset)
 

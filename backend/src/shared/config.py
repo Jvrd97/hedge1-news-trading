@@ -1,14 +1,20 @@
-# [review:need-review] apikeys-01
-# summary: every provider credential is a SecretStr now, plus
-# CREDENTIALS_MASTER_KEY — the key that opens the stored credentials row.
+# [review:need-review] claude-accounts news-themes
+# summary: every provider credential is a SecretStr; Claude CLI is the only LLM transport —
+# account ladder (CLAUDE_OAUTH_TOKENS / CLAUDE_CONFIG_DIRS) and per-stage CLI models.
+#          adds the news-fetch knobs (pages per term, per-tick request budget,
+# category queries) and the per-tick analysis cap.
 from __future__ import annotations
 
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Capital.com's real-money REST host; the demo host carries a `demo-` prefix.
+_CAPITAL_COM_LIVE_HOST = "api-capital.backend-capital.com"
 
 
 class Settings(BaseSettings):
@@ -101,93 +107,88 @@ class Settings(BaseSettings):
     live_trading_confirmed: bool = Field(
         default=False,
         description=(
-            "Require this to be true before any real orders are placed, "
-            "as an extra safety measure."
-        ),
-    )
-    openai_api_key: SecretStr | None = Field(
-        default=None,
-        description=(
-            "OpenAI API key for the analysis step. If None, LLM analysis is "
-            "skipped. Env default; the stored row wins."
-        ),
-    )
-    openrouter_api_key: SecretStr | None = Field(
-        default=None,
-        description=(
-            "OpenRouter API key. Required for the consilium DeepSeek analyst "
-            "(consilium-03+); absence raises at analysis_service_cm entry. "
-            "Env default; the stored row wins."
+            "Require this to be true before any real orders are placed, as an extra safety measure."
         ),
     )
     consilium_coordinator_model: str = Field(
-        default="deepseek/deepseek-v4-pro",
+        default="opus",
         description=(
-            "OpenRouter model slug for the consilium coordinator seat. v1 runs "
-            "all three seats on DeepSeek (roles differentiate them); overridable "
-            "per seat."
+            "Claude CLI model (`--model`: an alias such as opus/sonnet/haiku "
+            "or a full id) for the consilium coordinator seat. Only the seed: "
+            "the stored consilium_settings row wins once saved."
         ),
     )
     consilium_analyst_model: str = Field(
-        default="deepseek/deepseek-v4-pro",
-        description="OpenRouter model slug for the consilium analyst seat.",
+        default="sonnet",
+        description="Claude CLI model for the consilium analyst seat.",
     )
     consilium_critic_model: str = Field(
-        default="deepseek/deepseek-v4-pro",
+        default="opus",
         description=(
-            "OpenRouter model slug for the consilium critic seat. The critic "
-            "holds the veto in the aggregation rule (consilium-04)."
+            "Claude CLI model for the consilium critic seat. The critic holds "
+            "the veto in the aggregation rule (consilium-04)."
         ),
     )
     consilium_optimist_model: str = Field(
-        default="deepseek/deepseek-v4-pro",
+        default="sonnet",
         description=(
-            "OpenRouter model slug for the consilium optimist seat. The seat "
-            "argues the case for taking a trade, so that abstaining is a "
-            "conclusion the table reaches rather than the only voice at it."
-        ),
-    )
-    consilium_provider: str = Field(
-        default="openrouter",
-        description=(
-            "Which transport backs the three consilium seats: 'openrouter' "
-            "(HTTP, per-token billing) or 'claude_cli' (spawns `claude -p`, "
-            "billed against the claude.ai subscription). The seat models are "
-            "configured separately — with 'claude_cli' set them to CLI model "
-            "names such as 'claude-opus-4-8'."
+            "Claude CLI model for the consilium optimist seat. The seat argues "
+            "the case for taking a trade, so that abstaining is a conclusion "
+            "the table reaches rather than the only voice at it."
         ),
     )
     claude_cli_binary: str = Field(
         default="claude",
         description=(
-            "Path to the Claude Code binary used when "
-            "consilium_provider='claude_cli'. Must be authenticated on the "
-            "host (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN)."
+            "Path to the Claude Code binary. Every LLM call in the system — "
+            "filter, classifier, consilium, reports, chat — spawns it."
         ),
     )
-    filter_provider: str = Field(
-        default="openai",
+    claude_oauth_tokens: SecretStr | None = Field(
+        default=None,
         description=(
-            "Transport for the relevance filter and the stage-1 classifier: "
-            "'openai' (chat API, per-token, needs OPENAI_API_KEY) or "
-            "'codex_cli' (spawns `codex exec`, billed against the ChatGPT "
-            "subscription, no API key). The synthesizer is unaffected."
+            "Comma-separated long-lived tokens, one per claude.ai account, in "
+            "ladder order (claude-1, claude-2, claude-3). Each comes from "
+            "`claude setup-token` run while that account is logged in. A usage "
+            "limit on one account moves calls to the next. Empty: the CLI "
+            "uses CLAUDE_CODE_OAUTH_TOKEN or the host login as one account."
         ),
     )
-    codex_cli_binary: str = Field(
-        default="codex",
+    claude_config_dirs: str | None = Field(
+        default=None,
         description=(
-            "Path to the Codex CLI used when filter_provider='codex_cli'. "
-            "Must be logged in on the host (`codex login`)."
+            "Comma-separated Claude Code config dirs used as further accounts "
+            "after the tokens — for running on a workstation where the "
+            "accounts are logged in (~/.claude, ~/.claude-night, ~/.claude-3)."
+        ),
+    )
+    claude_limit_cooldown_seconds: int = Field(
+        default=3600,
+        description=(
+            "How long an account that hit its usage limit is skipped when the "
+            "CLI error names no reset time."
+        ),
+    )
+    claude_filter_model: str = Field(
+        default="haiku",
+        description=(
+            "Claude CLI model for the relevance filter and the stage-1 "
+            "classifier — the high-volume stages, so the cheapest tier."
         ),
     )
     report_narrator_model: str = Field(
-        default="gpt-5.5",
+        default="sonnet",
         description=(
-            "OpenAI model that writes the narrative over a self-report's "
+            "Claude CLI model that writes the narrative over a self-report's "
             "metrics. Only the default: the stored settings row wins once the "
-            "operator has saved one, so the model changes without a redeploy. "
-            "One call per report, outside the tick's daily budget (ADR-0015)."
+            "operator has saved one. One call per report (ADR-0015)."
+        ),
+    )
+    chat_model: str = Field(
+        default="sonnet",
+        description=(
+            "Model behind the operator chat: one reply per message, plus a "
+            "short memory-extraction call after it. Outside the tick's budget."
         ),
     )
     consilium_veto_threshold: float = Field(
@@ -211,9 +212,9 @@ class Settings(BaseSettings):
     analysis_openai_concurrency: int = Field(
         default=5,
         description=(
-            "Max in-flight OpenAI calls (filter + classifier + synthesizer) "
-            "during the parallel analysis wave. Kept low to avoid OpenAI "
-            "rate-limit (429) cascades — every 429 collapses to fail-closed."
+            "Max in-flight filter + classifier CLI calls during the parallel "
+            "analysis wave. Each is a `claude -p` process; the cap bounds "
+            "memory and keeps one account from tripping its rate limit."
         ),
     )
     # Engine pool sizing. SQLAlchemy defaults are 5 + 10 overflow which the
@@ -256,6 +257,41 @@ class Settings(BaseSettings):
             " keyword terms."
         ),
     )
+    news_max_pages_per_term: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Currents result pages read per search term. A further page is"
+            " requested only when the previous one came back full, so a quiet"
+            " term costs one request."
+        ),
+    )
+    news_requests_per_tick: int = Field(
+        default=40,
+        ge=1,
+        description=(
+            "Ceiling on Currents requests in one tick, retries included. The"
+            " Free tier allows 1000 a day; 40 x 24 hourly ticks stays under it."
+            " Epic keywords and theme terms share the budget round-robin, so"
+            " every source gets its first query before any gets a second page."
+        ),
+    )
+    news_category_queries: str = Field(
+        default="",
+        description=(
+            "Comma-separated Currents v2 categories fetched every tick in"
+            " addition to the keyword searches, e.g."
+            " 'economy_business_finance,science_technology'. Empty disables."
+        ),
+    )
+    news_window_hard_cap: int = Field(
+        default=600,
+        ge=1,
+        description=(
+            "Most unanalysed news items one tick sends through the filter."
+            " The newest are kept when the window holds more."
+        ),
+    )
     analysis_db_concurrency: int = Field(
         default=15,
         description=(
@@ -272,6 +308,28 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Live trading requires both CAPITAL_COM_MODE=live AND "
                 "LIVE_TRADING_CONFIRMED=true (ADR-0018)."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _bind_mode_to_broker_host(self) -> Settings:
+        """The mode must name the account the base URL actually reaches.
+
+        `capital_com_base_url` is what decides where orders land; the mode flag
+        is only a guard if the two cannot disagree. A live host under
+        `demo` mode would trade real money behind a demo label.
+        """
+        host = (urlsplit(self.capital_com_base_url.strip()).hostname or "").lower()
+        targets_live = host == _CAPITAL_COM_LIVE_HOST
+        if targets_live and self.capital_com_mode != "live":
+            raise ValueError(
+                f"CAPITAL_COM_BASE_URL points at the live host {_CAPITAL_COM_LIVE_HOST}; "
+                "that requires CAPITAL_COM_MODE=live (and LIVE_TRADING_CONFIRMED=true)."
+            )
+        if self.capital_com_mode == "live" and not targets_live:
+            raise ValueError(
+                "CAPITAL_COM_MODE=live requires CAPITAL_COM_BASE_URL to be "
+                f"https://{_CAPITAL_COM_LIVE_HOST}."
             )
         return self
 

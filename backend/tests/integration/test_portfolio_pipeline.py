@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: ASGI test clients send the CSRF marker header the web app now requires.
 """Integration: portfolio.sync_from_broker + snapshot_account + GET /api/account.
 
 Boundary: testcontainers Postgres + respx-mocked Capital.com + ASGITransport FastAPI.
@@ -163,7 +165,11 @@ async def test_get_account_endpoint_returns_latest_snapshot(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/account")
 
     assert response.status_code == 200
@@ -183,7 +189,11 @@ async def test_get_account_endpoint_404_when_no_snapshot(database_url: str) -> N
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/account")
 
     assert response.status_code == 404
@@ -207,7 +217,11 @@ async def test_post_account_sync_endpoint_persists_and_returns_snapshot(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.post("/api/account/sync")
 
     assert response.status_code == 200
@@ -242,7 +256,11 @@ async def test_post_account_sync_endpoint_409_on_hedging_mode(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.post("/api/account/sync")
 
     assert response.status_code == 409

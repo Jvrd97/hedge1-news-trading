@@ -1,3 +1,5 @@
+# [review:need-review] integ-tests-misc
+# summary: integration — place_order/get_confirms over respx; take-profit goes out as profitLevel.
 """Integration: CapitalClient.place_order + get_confirms.
 
 Boundary: respx-mocked Capital.com REST. No DB.
@@ -80,7 +82,10 @@ async def test_place_order_returns_deal_reference() -> None:
     assert sent["epic"] == "US500"
     assert sent["direction"] == "BUY"
     assert sent["stopLevel"] == 5400.0
-    assert sent["limitLevel"] == 5500.0
+    # Take-profit on an open position travels as `profitLevel`; `limitLevel`
+    # is the working-order entry price and must not be sent here.
+    assert sent["profitLevel"] == 5500.0
+    assert "limitLevel" not in sent
 
 
 @respx.mock

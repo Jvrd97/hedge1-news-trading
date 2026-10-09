@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: the relevance filter gates on impact, keeping confidence as telemetry
+# [review:need-review] news-themes
+# summary: the relevance filter gates on impact; the fake client accepts `themes`
 """Run #11 let a confident clickbait headline through: the filter gated on
 `confidence`, which measures how sure the model is of its own verdict, not how
 much the news could move a price. These tests pin the new contract — `impact`
@@ -47,6 +47,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...],
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: tuple[object, ...] = (),
     ) -> OpenAIFilterResult:
         return self._result
 
@@ -74,20 +75,14 @@ def _make_svc(result: OpenAIFilterResult) -> AnalysisServiceImpl:
     seat = SeatConfig(model="m", effort="low")
     svc = AnalysisServiceImpl(
         sessionmaker=MagicMock(),  # unused — _run_filter takes a session arg
-        http=httpx.AsyncClient(),
         filter_threshold=TEST_THRESHOLD,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
-        openrouter_api_key="k",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
-        consilium=ConsiliumConfig(
-            coordinator=seat, analyst=seat, critic=seat, optimist=seat
-        ),
+        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat, optimist=seat),
         veto_threshold=0.5,
         classifier_assets=("US500",),
     )
-    svc._openai = _FakeOpenAI(result)  # type: ignore[assignment]
+    svc._filter = _FakeOpenAI(result)  # type: ignore[assignment]
     return svc
 
 
@@ -124,7 +119,11 @@ async def test_low_confidence_high_impact_passes() -> None:
     session, _ = _make_session_capturing_adds()
 
     outcome, passed = await svc._run_filter(
-        session, news_id=2, title="Fed cuts rates 50bp", snippet="", text="",
+        session,
+        news_id=2,
+        title="Fed cuts rates 50bp",
+        snippet="",
+        text="",
     )
 
     assert passed is True
@@ -155,7 +154,11 @@ async def test_missing_impact_falls_back_to_the_relevant_flag() -> None:
     session, added = _make_session_capturing_adds()
 
     _, passed = await svc._run_filter(
-        session, news_id=4, title="t", snippet="s", text="x",
+        session,
+        news_id=4,
+        title="t",
+        snippet="s",
+        text="x",
     )
 
     assert passed is True
@@ -191,9 +194,7 @@ async def test_adapter_survives_a_verdict_without_impact() -> None:
                     {
                         "message": {
                             "role": "assistant",
-                            "content": json.dumps(
-                                {"relevant": True, "confidence": 0.7}
-                            ),
+                            "content": json.dumps({"relevant": True, "confidence": 0.7}),
                         }
                     }
                 ],
@@ -204,7 +205,10 @@ async def test_adapter_survives_a_verdict_without_impact() -> None:
     async with httpx.AsyncClient() as http:
         client = OpenAIClient(http, "k")
         result = await client.classify_relevance(
-            "t", "s", "x", assets=("US500",),
+            "t",
+            "s",
+            "x",
+            assets=("US500",),
         )
 
     assert result is not None

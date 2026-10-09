@@ -1,3 +1,6 @@
+# [review:need-review] security-hardening news-themes
+# summary: ASGI test clients send the CSRF marker header; the single-429 retry test
+# expects one backoff, not the whole budget.
 """Integration: news ingestion pipeline + GET /api/news.
 
 Boundary: testcontainers Postgres + respx-mocked Currents API + ASGITransport
@@ -146,11 +149,11 @@ async def test_currents_fetch_single_retries_once_on_429(
         items = await client._fetch_single(http, "Bitcoin", "BTCUSD")
 
     assert len(items) == CASSETTE_ARTICLE_COUNT
-    # Derived from the constant, not hard-coded: the retry budget was set to 0
-    # deliberately (73d4680 — retries burn the same 1000/day Free-tier quota),
-    # and these assertions silently contradicted it for months.
+    # Derived from the constants, not hard-coded: one 429 costs one retry and
+    # one backoff, whatever the retry budget is (the per-tick RequestBudget
+    # is what bounds the quota those retries spend).
     assert route.call_count == min(2, _RATE_LIMIT_RETRIES + 1)
-    assert delays == list(_RATE_LIMIT_BACKOFF_S[:_RATE_LIMIT_RETRIES])
+    assert delays == list(_RATE_LIMIT_BACKOFF_S[: min(1, _RATE_LIMIT_RETRIES)])
 
 
 @respx.mock
@@ -233,7 +236,11 @@ async def test_save_to_db_concurrent_calls_idempotent(test_engine: AsyncEngine) 
 async def test_get_news_endpoint_returns_dto_list(database_url: str) -> None:
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/news?limit=10")
 
     assert response.status_code == 200
@@ -249,7 +256,11 @@ async def test_get_news_endpoint_returns_inserted_rows(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/news?limit=50")
 
     assert response.status_code == 200

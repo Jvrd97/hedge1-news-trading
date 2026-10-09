@@ -1,5 +1,5 @@
-# [review:need-review] run11-09-filter-impact-score
-# summary: service constructor kwargs realigned so this run_id test runs again
+# [review:need-review] news-themes
+# summary: the fake filter client accepts the new `themes` kwarg
 """`_run_filter` stamps `tick_id` onto `llm_calls.run_id`.
 
 Per Slice 0 of the dashboard runs feature, the orchestrator threads the
@@ -15,7 +15,6 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
 import pytest
 from src.analysis.adapters.openai import OpenAIFilterResult
 from src.analysis.models import LLMCall
@@ -35,6 +34,7 @@ class _FakeOpenAI:
         assets: tuple[str, ...],
         labels: object | None = None,
         cost_tracker: object | None = None,
+        themes: tuple[object, ...] = (),
     ) -> OpenAIFilterResult:
         return OpenAIFilterResult(
             relevant=True,
@@ -57,20 +57,14 @@ def _make_svc() -> AnalysisServiceImpl:
     seat = SeatConfig(model="m", effort="low")
     svc = AnalysisServiceImpl(
         sessionmaker=MagicMock(),  # unused — _run_filter takes a session arg
-        http=httpx.AsyncClient(),
         filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
-        openrouter_api_key="k",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
-        consilium=ConsiliumConfig(
-            coordinator=seat, analyst=seat, critic=seat, optimist=seat
-        ),
+        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat, optimist=seat),
         veto_threshold=0.5,
         classifier_assets=("US500",),
     )
-    svc._openai = _FakeOpenAI()  # type: ignore[assignment]
+    svc._filter = _FakeOpenAI()  # type: ignore[assignment]
     return svc
 
 

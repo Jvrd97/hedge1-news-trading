@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: ASGI test clients send the CSRF marker header the web app now requires.
 """Integration: GET /api/dashboard/chart/{candles,markers,decision}.
 
 Boundary: testcontainers Postgres + respx-mocked Capital.com + ASGITransport.
@@ -86,7 +88,11 @@ async def client(
     get_sessionmaker.cache_clear()
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as c:
         yield c
 
 

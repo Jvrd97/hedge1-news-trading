@@ -1,3 +1,5 @@
+# [review:need-review] integ-tests-llm
+# summary: analysis service built through the Claude-only cm (CLI presence stubbed).
 """Integration: a SELL signal is executed as a short — TP below entry, SL above.
 
 Boundary: testcontainers Postgres + respx-mocked Capital.com. Drives the real
@@ -11,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
+import pytest
 import pytest_asyncio
 import respx
 from pydantic import SecretStr
@@ -25,18 +28,15 @@ from src.analysis.api import analysis_service_cm
 from src.execution.enums import TradeStatus
 from src.execution.models import Trade
 from src.orchestrator.services import _run_phase3
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared.clients.capital_com import CapitalClient
 from src.shared.config import Settings
 
 CASSETTES = Path(__file__).parents[1] / ".cassettes"
 SESSION_BODY = json.loads((CASSETTES / "capital_com_session.json").read_text())
-PREFS_OFF = json.loads(
-    (CASSETTES / "capital_com_account_prefs_hedging_off.json").read_text()
-)
+PREFS_OFF = json.loads((CASSETTES / "capital_com_account_prefs_hedging_off.json").read_text())
 POSITIONS_BUY = json.loads((CASSETTES / "capital_com_positions_buy.json").read_text())
-CONFIRMS_ACCEPTED = json.loads(
-    (CASSETTES / "capital_com_confirms_accepted.json").read_text()
-)
+CONFIRMS_ACCEPTED = json.loads((CASSETTES / "capital_com_confirms_accepted.json").read_text())
 BASE_URL = "https://demo-api-capital.backend-capital.com"
 LOGIN_HEADERS = {"CST": "test-cst", "X-SECURITY-TOKEN": "test-token"}
 
@@ -86,9 +86,7 @@ def _mock_capital() -> None:
     respx.get(f"{BASE_URL}/api/v1/markets/US500").mock(
         return_value=httpx.Response(200, json=MARKET_US500)
     )
-    respx.get(f"{BASE_URL}/api/v1/accounts").mock(
-        return_value=httpx.Response(200, json=ACCOUNTS)
-    )
+    respx.get(f"{BASE_URL}/api/v1/accounts").mock(return_value=httpx.Response(200, json=ACCOUNTS))
     respx.post(f"{BASE_URL}/api/v1/positions").mock(
         return_value=httpx.Response(200, json=POSITIONS_BUY)
     )
@@ -164,24 +162,25 @@ async def _seed_sell_signal(engine: AsyncEngine) -> int:  # type: ignore[type-ar
 @respx.mock
 async def test_sell_signal_opens_a_short_trade(
     test_engine: AsyncEngine,  # type: ignore[type-arg]
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _mock_capital()
     await _seed_sell_signal(test_engine)
     settings = _settings()
+    # The cm refuses to start without the CLI on PATH; Phase 3 never calls it.
+    monkeypatch.setattr("src.analysis.api.shutil.which", lambda _binary: "/usr/bin/claude")
+    seat = SeatConfig("sonnet")
 
     async with (
         CapitalClient.create(settings) as capital,
         AsyncSession(test_engine, expire_on_commit=False) as session,
         analysis_service_cm(
-            async_sessionmaker(
-                bind=test_engine, expire_on_commit=False, autoflush=False
-            ),
-            httpx.AsyncClient(),
-            ollama_url="http://localhost:11434",
-            qwen_model="qwen2.5:3b-instruct",
-            qwen_threshold=0.6,
+            async_sessionmaker(bind=test_engine, expire_on_commit=False, autoflush=False),
+            filter_threshold=0.6,
             daily_budget_usd=Decimal("10.0"),
-            openai_api_key="test-key",
+            claude_cli_binary="claude",
+            consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat, optimist=seat),
+            veto_threshold=0.8,
             classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
         ) as analysis_svc,
     ):
