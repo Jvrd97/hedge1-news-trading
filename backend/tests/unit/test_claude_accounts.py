@@ -8,7 +8,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from src.analysis.adapters.claude_accounts import (
+    TRANSIENT_COOLDOWN_SECONDS,
     ClaudeAccountPool,
+    classify_failure,
     is_limit_error,
     parse_reset_epoch,
 )
@@ -132,3 +134,30 @@ def test_parse_reset_wall_clock_in_the_named_zone() -> None:
 def test_parse_reset_epoch() -> None:
     assert parse_reset_epoch("usage limit reached|1760000000") == 1760000000.0
     assert parse_reset_epoch("usage limit reached") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("You've hit your weekly limit · resets 4am (Europe/Berlin)", "quota"),
+        ("Claude AI usage limit reached|1760000000", "quota"),
+        ("API Error: 529 overloaded_error", "transient"),
+        ("API Error: 429 Too Many Requests", "transient"),
+        ("Invalid API key · Please run /login", "auth"),
+        ("OAuth token has expired", "auth"),
+        ("Error: model 'nope' not found", None),
+    ],
+)
+def test_failures_are_classified(text: str, kind: str | None) -> None:
+    assert classify_failure(text) == kind
+
+
+def test_transient_refusal_parks_for_a_minute_not_an_hour() -> None:
+    clock = _Clock()
+    pool = ClaudeAccountPool.from_sources(
+        tokens="a", config_dirs=None, main_dir=Path("/x"), clock=clock, cooldown_seconds=3600
+    )
+    pool.mark_limited(pool.accounts[0], "API Error: 529 overloaded_error", "transient")
+    assert pool.pick() is None
+    clock.now += TRANSIENT_COOLDOWN_SECONDS + 1
+    assert pool.pick() is not None

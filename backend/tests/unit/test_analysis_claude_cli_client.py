@@ -397,11 +397,19 @@ async def test_every_account_limited_fails_closed() -> None:
     assert len(runner.calls) == 2
 
 
-async def test_non_limit_failure_does_not_burn_the_next_account() -> None:
-    runner = _FakeRunner([(1, "", "Invalid API key · Please run /login")])
+async def test_plain_failure_does_not_burn_the_next_account() -> None:
+    runner = _FakeRunner([(1, "", "Error: model 'nope' not found")])
     client = ClaudeCLIClient(model="sonnet", runner=runner, pool=_pool("tok-1,tok-2"))
     assert await client.chat(_messages("(none)")) is None
     assert len(runner.calls) == 1
+
+
+async def test_logged_out_account_hands_the_call_to_the_next() -> None:
+    runner = _FakeRunner([(1, "", "Invalid API key · Please run /login"), (0, _envelope(), "")])
+    pool = _pool("tok-1,tok-2")
+    client = ClaudeCLIClient(model="sonnet", runner=runner, pool=pool)
+    assert await client.chat(_messages("(none)")) is not None
+    assert [env["CLAUDE_CODE_OAUTH_TOKEN"] for env in runner.envs] == ["tok-1", "tok-2"]
 
 
 async def test_child_env_carries_no_broker_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,3 +420,26 @@ async def test_child_env_carries_no_broker_secrets(monkeypatch: pytest.MonkeyPat
     assert "CAPITAL_COM_PASSWORD" not in runner.envs[0]
     assert "CREDENTIALS_MASTER_KEY" not in runner.envs[0]
     assert "PATH" in runner.envs[0]
+
+
+async def test_chat_history_gets_role_labels() -> None:
+    runner = _FakeRunner([(0, _envelope(), "")])
+    await _client(runner).chat(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "buy gold?"},
+            {"role": "assistant", "content": "no, spread too wide"},
+            {"role": "user", "content": "and now?"},
+        ]
+    )
+    assert runner.stdin(0) == (
+        "Operator: buy gold?\n\nAssistant: no, spread too wide\n\nOperator: and now?"
+    )
+
+
+async def test_one_shot_client_never_resumes() -> None:
+    runner = _FakeRunner([(0, _envelope(), ""), (0, _envelope(), "")])
+    client = ClaudeCLIClient(model="haiku", runner=runner, pool=_pool(), persist_sessions=False)
+    await client.chat(_messages("(none)"))
+    await client.chat(_messages("(none)"))
+    assert "--resume" not in runner.argv(1)

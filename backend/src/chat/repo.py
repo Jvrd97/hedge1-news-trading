@@ -116,11 +116,18 @@ class SqlChatStore:
     async def add_message(self, role: str, content: str) -> StoredMessage:
         return await insert_message(self._session, role=role, content=content)
 
+    # Reads end their transaction: the service calls the model right after
+    # them, and a session left "idle in transaction" for minutes of CLI time
+    # pins a pool connection and blocks vacuum.
     async def recent_messages(self, limit: int) -> list[StoredMessage]:
-        return await list_recent_messages(self._session, limit)
+        rows = await list_recent_messages(self._session, limit)
+        await self._session.commit()
+        return rows
 
     async def list_facts(self) -> list[StoredFact]:
-        return await list_facts(self._session)
+        facts = await list_facts(self._session)
+        await self._session.commit()
+        return facts
 
     async def add_fact(
         self, content: str, *, content_key: str, source_message_id: int | None

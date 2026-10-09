@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from src.shared.auth import LiveWithoutAuthError, require_auth_for_live
 from src.shared.config import Settings
 
 LIVE_URL = "https://api-capital.backend-capital.com"
@@ -36,23 +37,31 @@ def test_live_mode_with_live_url_confirmation_and_auth_succeeds() -> None:
 
 
 def test_live_mode_without_basic_auth_refuses_to_start() -> None:
-    with pytest.raises(ValueError, match="BASIC_AUTH_USER"):
-        _settings(
-            capital_com_mode="live",
-            live_trading_confirmed=True,
-            capital_com_base_url=LIVE_URL,
-        )
+    s = _settings(
+        capital_com_mode="live", live_trading_confirmed=True, capital_com_base_url=LIVE_URL
+    )
+    with pytest.raises(LiveWithoutAuthError, match="BASIC_AUTH_USER"):
+        require_auth_for_live(s)
 
 
 def test_live_mode_with_half_filled_auth_refuses_to_start() -> None:
-    with pytest.raises(ValueError, match="BASIC_AUTH_USER"):
-        _settings(
-            capital_com_mode="live",
-            live_trading_confirmed=True,
-            capital_com_base_url=LIVE_URL,
-            basic_auth_user="owner",
-            basic_auth_password="",
-        )
+    s = _settings(
+        capital_com_mode="live",
+        live_trading_confirmed=True,
+        capital_com_base_url=LIVE_URL,
+        basic_auth_user="owner",
+        basic_auth_password="",
+    )
+    with pytest.raises(LiveWithoutAuthError, match="BASIC_AUTH_USER"):
+        require_auth_for_live(s)
+
+
+def test_live_settings_without_auth_still_load_for_worker_containers() -> None:
+    """Scheduler and reconciler never get BASIC_AUTH_*; they must still boot in live."""
+    s = _settings(
+        capital_com_mode="live", live_trading_confirmed=True, capital_com_base_url=LIVE_URL
+    )
+    assert s.capital_com_mode == "live"
 
 
 def test_live_url_in_demo_mode_refuses_to_start() -> None:

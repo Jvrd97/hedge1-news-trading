@@ -252,7 +252,8 @@ def _between(raw: str, opening: str, closing: str) -> str:
 def _extraction_messages(
     known: Sequence[StoredFact], user_content: str, assistant_content: str
 ) -> list[dict[str, str]]:
-    known_text = "\n".join(f"- {fact.content}" for fact in known) or NO_MEMORY
+    kept = list(known)[-MAX_FACTS_IN_PROMPT:]
+    known_text = "\n".join(f"- {fact.content}" for fact in kept) or NO_MEMORY
     exchange = (
         f"Known facts:\n{known_text}\n\n"
         f"Operator:\n{user_content[:MAX_EXTRACTION_INPUT_CHARS]}\n\n"

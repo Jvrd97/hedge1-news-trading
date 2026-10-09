@@ -139,11 +139,29 @@ async def require_auth_enabled(settings: Settings = Depends(get_settings)) -> No
         )
 
 
+class LiveWithoutAuthError(RuntimeError):
+    """A live trading account would be served from an unauthenticated dashboard."""
+
+
+def require_auth_for_live(settings: Settings) -> None:
+    """Refuse to serve a live account without the HTTP Basic gate.
+
+    Checked at web startup only. Living in `Settings` it also ran in the
+    scheduler, reconciler and CLI containers, which never receive the
+    BASIC_AUTH_* pair and would crash-loop in live mode.
+    """
+    if settings.capital_com_mode == "live" and _configured_credentials(settings) is None:
+        raise LiveWithoutAuthError(
+            "CAPITAL_COM_MODE=live requires the HTTP Basic gate: set both "
+            "BASIC_AUTH_USER and BASIC_AUTH_PASSWORD."
+        )
+
+
 def warn_if_auth_disabled(settings: Settings) -> bool:
     """Log a loud warning when the gate is off; return whether it is.
 
     Called once at web startup. An empty pair is still accepted for a demo
-    deployment behind the tailnet (live mode refuses it in `Settings`), but it
+    deployment behind the tailnet (live mode refuses it, `require_auth_for_live`), but it
     must never be the quiet default nobody noticed: every mutating route —
     risk settings, the pipeline trigger, broker sync — is then open to anyone
     who reaches the port.

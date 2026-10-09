@@ -259,6 +259,8 @@ async def test_fetch_all_queries_theme_terms_and_categories(
     monkeypatch.setattr(current_api, "get_sessionmaker", lambda: _session)
     monkeypatch.setattr(current_api, "get_tradeable_epics", _tradeable)
     monkeypatch.setattr(current_api, "list_themes", _themes)
+    # Hour 0: the planned order starts with the first source, as listed.
+    monkeypatch.setattr(current_api.time, "time", lambda: 0.0)
 
     settings = get_settings().model_copy(
         update={"news_category_queries": "economy_business_finance"}
@@ -276,3 +278,12 @@ async def test_fetch_all_queries_theme_terms_and_categories(
     category_request = fake.requests[-1]
     assert category_request.url.path == "/v2/search"
     assert len(items) == 2
+
+
+def test_rotation_lets_every_source_lead_in_turn() -> None:
+    sources = [
+        QuerySource(label=name, queries=(SearchQuery(label=name, keywords=name),))
+        for name in ("a", "b", "c")
+    ]
+    assert [q.keywords for q in plan_queries(sources, start=1)] == ["b", "c", "a"]
+    assert [q.keywords for q in plan_queries(sources, start=5)] == ["c", "a", "b"]

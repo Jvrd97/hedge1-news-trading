@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.shared.config import get_settings, reveal
@@ -45,13 +45,34 @@ CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
 DEFAULT_COOLDOWN_SECONDS = 3600
 _ACCOUNT_PREFIX = "claude-"
 
-# Same wording net as the night-run watcher. A bare 429 only counts next to a
-# status word: otherwise a timestamp like 18:03:09.429 would park an account.
-_LIMIT_RE = re.compile(
-    r"usage limit|rate[ _-]?limit(ed| exceeded| reached|_error)?"
-    r"|(status|http|code|error)[^0-9a-z]{0,3}429"
-    r"|429 too many|too many requests|quota exceeded|insufficient_quota|limit reached"
-    r"|session limit|hit your ([a-z]+ )?limit|overloaded_error",
+# Why an account refused a call. Each kind parks it for a different time:
+#   quota     — the subscription's usage/weekly/session limit; until the reset
+#               the CLI names, else the long cooldown;
+#   transient — server overload or a short request-rate 429; a minute, so one
+#               burst of `overloaded_error` does not take all three accounts
+#               out for an hour;
+#   auth      — the token expired or the account is logged out; the long
+#               cooldown, and the call moves on to the next account.
+FailureKind = Literal["quota", "transient", "auth"]
+
+TRANSIENT_COOLDOWN_SECONDS = 60
+
+_QUOTA_RE = re.compile(
+    r"usage limit|quota exceeded|insufficient_quota|limit reached|session limit"
+    r"|hit your ([a-z]+ )?limit",
+    re.IGNORECASE,
+)
+# A bare 429 only counts next to a status word: otherwise a timestamp like
+# 18:03:09.429 would park an account.
+_TRANSIENT_RE = re.compile(
+    r"rate[ _-]?limit(ed| exceeded| reached|_error)?"
+    r"|(status|http|code|error)[^0-9a-z]{0,3}(429|529)"
+    r"|429 too many|too many requests|overloaded",
+    re.IGNORECASE,
+)
+_AUTH_RE = re.compile(
+    r"not logged in|please run /login|invalid api key|authentication_error"
+    r"|oauth token (has )?expired|(status|http|code|error)[^0-9a-z]{0,3}401",
     re.IGNORECASE,
 )
 # The CLI's own --max-budget-usd stop is a per-call cap, not an account limit.
@@ -64,10 +85,25 @@ _RESET_CLOCK_RE = re.compile(
 _HOURS_PER_HALF_DAY = 12
 
 
+def classify_failure(text: str) -> FailureKind | None:
+    """Which account-level refusal CLI error output reports, if any.
+
+    Quota wins over transient: "rate limit reached · resets 4am" is a quota.
+    """
+    lines = [line for line in text.splitlines() if not _NOT_LIMIT_RE.search(line)]
+    joined = "\n".join(lines)
+    if _QUOTA_RE.search(joined) or _RESET_CLOCK_RE.search(joined):
+        return "quota"
+    if _TRANSIENT_RE.search(joined):
+        return "transient"
+    if _AUTH_RE.search(joined):
+        return "auth"
+    return None
+
+
 def is_limit_error(text: str) -> bool:
     """True when CLI output reports a usage, rate or quota limit."""
-    lines = [line for line in text.splitlines() if not _NOT_LIMIT_RE.search(line)]
-    return any(_LIMIT_RE.search(line) for line in lines)
+    return classify_failure(text) in ("quota", "transient")
 
 
 def parse_reset_epoch(text: str, now: float | None = None) -> float | None:
@@ -191,17 +227,20 @@ class ClaudeAccountPool:
                     return account
         return None
 
-    def mark_limited(self, account: ClaudeAccount, text: str) -> None:
+    def mark_limited(self, account: ClaudeAccount, text: str, kind: FailureKind = "quota") -> None:
+        """Park `account`: until the named reset, else for the cooldown of `kind`."""
         now = self._clock()
-        reset = parse_reset_epoch(text, now)
+        reset = parse_reset_epoch(text, now) if kind == "quota" else None
+        cooldown = TRANSIENT_COOLDOWN_SECONDS if kind == "transient" else self._cooldown
         # A reset already behind us (clock skew, a stale message) would not park
         # the account at all; the cooldown is the floor.
-        until = reset if reset is not None and reset > now else now + self._cooldown
+        until = reset if reset is not None and reset > now else now + cooldown
         with self._lock:
             self._until[account.name] = until
         logger.warning(
-            "claude account %s hit its limit — parked until %s",
+            "claude account %s refused (%s) — parked until %s",
             account.name,
+            kind,
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until)),
         )
 

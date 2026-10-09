@@ -333,20 +333,6 @@ class Settings(BaseSettings):
             )
         return self
 
-    @model_validator(mode="after")
-    def _require_basic_auth_for_live(self) -> Settings:
-        """A live account is never served from an unauthenticated dashboard."""
-        password = self.basic_auth_password
-        auth_on = bool(self.basic_auth_user) and bool(
-            password is not None and password.get_secret_value()
-        )
-        if self.capital_com_mode == "live" and not auth_on:
-            raise ValueError(
-                "CAPITAL_COM_MODE=live requires the HTTP Basic gate: set both "
-                "BASIC_AUTH_USER and BASIC_AUTH_PASSWORD."
-            )
-        return self
-
 
 def reveal(secret: SecretStr | None) -> str | None:
     """The value inside a `SecretStr`, or `None`.

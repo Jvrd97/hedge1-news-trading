@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -102,7 +103,9 @@ class RequestBudget:
                 logger.warning(
                     "currents_api request budget hit: used=%d limit=%d closed=%s"
                     " — skipping the remaining queries this tick",
-                    self.used, self.limit, self._closed,
+                    self.used,
+                    self.limit,
+                    self._closed,
                 )
             self.denied += 1
             return False
@@ -138,10 +141,12 @@ def keyword_source(label: str, keywords: str) -> QuerySource:
     return QuerySource(
         label=label,
         queries=tuple(
-            SearchQuery(label=label, keywords=term)
-            for term in split_search_terms(keywords)
+            SearchQuery(label=label, keywords=term) for term in split_search_terms(keywords)
         ),
     )
+
+
+_SECONDS_PER_HOUR = 3600
 
 
 def category_source(category: str) -> QuerySource:
@@ -149,14 +154,21 @@ def category_source(category: str) -> QuerySource:
     return QuerySource(label=label, queries=(SearchQuery(label=label, category=category),))
 
 
-def plan_queries(sources: Sequence[QuerySource]) -> list[SearchQuery]:
+def plan_queries(sources: Sequence[QuerySource], start: int = 0) -> list[SearchQuery]:
     """Interleave sources round-robin and drop repeated searches.
 
     The request budget is spent in this order, so round-robin is what keeps a
     theme from starving behind an epic with ten keyword terms: every source
     gets its first query before any source gets its second. A term two
     sources share is searched once — the articles land in one table anyway.
+
+    `start` rotates which source goes first. With more sources than the
+    budget holds, a fixed order would cut the same tail every tick; the caller
+    passes the hour so each source leads in turn.
     """
+    if sources:
+        shift = start % len(sources)
+        sources = [*sources[shift:], *sources[:shift]]
     planned: list[SearchQuery] = []
     seen: set[tuple[str | None, str | None]] = set()
     depth = max((len(s.queries) for s in sources), default=0)
@@ -249,13 +261,20 @@ class CurrentApiClient:
             delay = _RATE_LIMIT_BACKOFF_S[min(attempt, len(_RATE_LIMIT_BACKOFF_S) - 1)]
             logger.warning(
                 "currents_api 429 rate-limit for %s q=%r page=%d — retry %d/%d after %.1fs",
-                label, keyword or category, page, attempt + 1, _RATE_LIMIT_RETRIES, delay,
+                label,
+                keyword or category,
+                page,
+                attempt + 1,
+                _RATE_LIMIT_RETRIES,
+                delay,
             )
             await asyncio.sleep(delay)
         assert last_response is not None
         logger.warning(
             "currents_api 429 persists for %s q=%r body=%r — closing the tick's budget",
-            label, keyword or category, last_response.text[:200],
+            label,
+            keyword or category,
+            last_response.text[:200],
         )
         if budget is not None:
             budget.close()
@@ -271,7 +290,10 @@ class CurrentApiClient:
             # quota exhausted, bad param); raise_for_status drops it.
             logger.error(
                 "currents_api HTTP %d for %s q=%r body=%r",
-                response.status_code, label, query, response.text[:500],
+                response.status_code,
+                label,
+                query,
+                response.text[:500],
             )
         response.raise_for_status()
         payload = response.json()
@@ -280,13 +302,18 @@ class CurrentApiClient:
         if payload.get("status") not in (None, "ok"):
             logger.warning(
                 "currents_api %s q=%r: HTTP 200 with status=%r msg=%r",
-                label, query, payload.get("status"),
+                label,
+                query,
+                payload.get("status"),
                 str(payload.get("msg") or payload.get("message"))[:200],
             )
         news_items: list[dict[str, Any]] = payload.get("news", [])
         logger.info(
             "currents_api fetched %d articles for %s q=%r page=%d",
-            len(news_items), label, query, page,
+            len(news_items),
+            label,
+            query,
+            page,
         )
         return news_items
 
@@ -338,12 +365,17 @@ class CurrentApiClient:
         if failed:
             logger.warning(
                 "currents_api %d requests failed (%s) — keeping the rest",
-                len(failed), ", ".join(failed),
+                len(failed),
+                ", ".join(failed),
             )
         logger.info(
             "currents_api total %d articles from %d queries; requests used=%d"
             " of budget=%d, denied=%d",
-            len(merged), len(queries), budget.used, budget.limit, budget.denied,
+            len(merged),
+            len(queries),
+            budget.used,
+            budget.limit,
+            budget.denied,
         )
         return merged
 
@@ -371,13 +403,11 @@ class CurrentApiClient:
                 continue
             sources.append(keyword_source(epic_row.epic, epic_row.keyword))
         for theme in themes:
-            sources.append(
-                keyword_source(f"{_THEME_LABEL_PREFIX}{theme.name}", theme.search_terms)
-            )
+            sources.append(keyword_source(f"{_THEME_LABEL_PREFIX}{theme.name}", theme.search_terms))
         for category in split_search_terms(self.settings.news_category_queries):
             sources.append(category_source(category))
 
-        queries = plan_queries(sources)
+        queries = plan_queries(sources, start=int(time.time() // _SECONDS_PER_HOUR))
         if not queries:
             logger.warning("currents_api fetch_all: nothing to search for")
             return []
@@ -431,9 +461,7 @@ class CurrentApiClient:
             await session.execute(pg_insert(News).on_conflict_do_nothing(), rows)
             await session.commit()
 
-    def _prepare_rows(
-        self, news_items: list[dict[str, Any]]
-    ) -> dict[str, dict[str, Any]]:
+    def _prepare_rows(self, news_items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         prepared: dict[str, dict[str, Any]] = {}
         for item in news_items:
             title = item.get("title") or ""
@@ -474,9 +502,7 @@ class CurrentApiClient:
         now = datetime.now(UTC)
         # Scrape every body in parallel; semaphore inside parser.fetch caps
         # peak in-flight at news_scrape_concurrency.
-        bodies = await asyncio.gather(
-            *(parser.fetch(http, p["url"]) for p in to_insert)
-        )
+        bodies = await asyncio.gather(*(parser.fetch(http, p["url"]) for p in to_insert))
         return [
             {
                 "uuid_from_elements": p["uuid_from_elements"],

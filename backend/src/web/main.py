@@ -42,7 +42,7 @@ from src.prices.api import router as prices_router
 from src.reports.api import router as reports_router
 from src.settings.api import router as settings_router
 from src.settings.credentials import check_readable
-from src.shared.auth import verify_basic_auth, warn_if_auth_disabled
+from src.shared.auth import require_auth_for_live, verify_basic_auth, warn_if_auth_disabled
 from src.shared.clients.capital_com.api import router as epics_router
 from src.shared.config import get_settings
 from src.shared.csrf import CsrfGuardMiddleware
@@ -55,7 +55,8 @@ DEFAULT_FRONTEND_DIST = "/app/frontend_dist"
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Refuse to serve on credentials this process cannot read."""
+    """Refuse to serve on credentials this process cannot read, or live unauthenticated."""
+    require_auth_for_live(get_settings())
     warn_if_auth_disabled(get_settings())
     await check_readable()
     yield

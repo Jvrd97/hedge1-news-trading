@@ -40,11 +40,19 @@ CLAUDE_OAUTH_TOKENS=<токен claude-1>,<токен claude-2>,<токен clau
 
 И удалить, если остались: `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `FILTER_PROVIDER`, `CONSILIUM_PROVIDER`, `CODEX_*`, `CONSILIUM_*_MODEL` со слагами `deepseek/...`.
 
+Ещё три строки, без которых эта версия не поднимется:
+
+- `POSTGRES_PASSWORD` теперь обязателен. Впишите тот пароль, с которым том базы создавался. Если его в `.env` не было, это `hedge1`. Новое значение без `ALTER USER hedge1 PASSWORD '...'` внутри Postgres сломает подключение всех сервисов: пароль из env применяется только при создании тома.
+- `BASIC_AUTH_USER` и `BASIC_AUTH_PASSWORD` обязательны для live: web не стартует в `CAPITAL_COM_MODE=live` без них.
+- Live включается только тройкой `CAPITAL_COM_MODE=live`, `LIVE_TRADING_CONFIRMED=true`, `CAPITAL_COM_BASE_URL=https://api-capital.backend-capital.com`. Любая неполная комбинация не стартует.
+
 ```bash
 chmod 600 .env
 make deploy
 make claude-check
 ```
+
+Во время `make deploy` старый scheduler ещё работает, пока миграция удаляет колонки ключей OpenAI/OpenRouter. Если тик попадёт в это окно, он упадёт один раз, следующий пройдёт на новом образе.
 
 `make claude-check` делает по одному крошечному реальному вызову на каждом аккаунте:
 

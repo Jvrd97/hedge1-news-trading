@@ -48,9 +48,7 @@ def log_cached_prompt_tokens(model: str, usage: dict[str, Any]) -> None:
     raw = details.get("cached_tokens")
     cached = int(raw) if isinstance(raw, (int, float)) else 0
     if cached > 0:
-        logger.info(
-            "consilium prompt cache hit model=%s cached_tokens=%d", model, cached
-        )
+        logger.info("consilium prompt cache hit model=%s cached_tokens=%d", model, cached)
 
 
 def _opt_float(raw: object) -> float | None:
@@ -108,9 +106,11 @@ def _tariff(model: str) -> tuple[Decimal, Decimal]:
     """Per-token prompt and completion price for `model`."""
     return _TARIFFS.get(model, _DEFAULT_TARIFF)
 
+
 # Trim the article body before the filter call — relevance needs the gist, not
 # the whole page, and this keeps token cost bounded.
 _FILTER_TEXT_LIMIT = 6000
+
 
 def _build_filter_system_prompt(
     assets: tuple[str, ...],
@@ -129,9 +129,7 @@ def _build_filter_system_prompt(
     """
     asset_list = describe_assets(assets, labels)
     theme_exception = (
-        " — unless the story advances one of the thematic shocks below"
-        if themes
-        else ""
+        " — unless the story advances one of the thematic shocks below" if themes else ""
     )
     return (
         "You are a trading relevance filter. The system trades these"
@@ -188,7 +186,6 @@ _IMPACT_SCALE = (
     "A confident verdict on a story that moves nothing is impact 0.0, not"
     " impact 0.85."
 )
-
 
 
 _FILTER_USER_TEMPLATE = "Title: {title}\n\nSnippet: {snippet}\n\nText: {text}"
@@ -442,12 +439,8 @@ def _format_weighted_vote(items: list[PackItem]) -> str:
     raw item count per side. The ratio line surfaces the dominance signal
     explicitly — the system prompt teaches the model how to read it.
     """
-    buy_weight = sum(
-        (i.confidence for i in items if i.direction == "BUY"), start=Decimal("0")
-    )
-    sell_weight = sum(
-        (i.confidence for i in items if i.direction == "SELL"), start=Decimal("0")
-    )
+    buy_weight = sum((i.confidence for i in items if i.direction == "BUY"), start=Decimal("0"))
+    sell_weight = sum((i.confidence for i in items if i.direction == "SELL"), start=Decimal("0"))
     buy_count = sum(1 for i in items if i.direction == "BUY")
     sell_count = sum(1 for i in items if i.direction == "SELL")
     total = buy_weight + sell_weight
@@ -466,8 +459,7 @@ def _format_ohlc(bars: list[Candle]) -> str:
     if not bars:
         return "(no bars)"
     return "\n".join(
-        f"{bar.ts.isoformat()} O={bar.open} H={bar.high} L={bar.low} C={bar.close}"
-        for bar in bars
+        f"{bar.ts.isoformat()} O={bar.open} H={bar.high} L={bar.low} C={bar.close}" for bar in bars
     )
 
 
@@ -539,10 +531,7 @@ async def _openai_call(
     completion_tokens = int(usage.get("completion_tokens", 0))
     log_cached_prompt_tokens(model, usage)
     prompt_rate, completion_rate = _tariff(model)
-    cost_usd = (
-        Decimal(prompt_tokens) * prompt_rate
-        + Decimal(completion_tokens) * completion_rate
-    )
+    cost_usd = Decimal(prompt_tokens) * prompt_rate + Decimal(completion_tokens) * completion_rate
     if cost_tracker is not None:
         await cost_tracker.record(cost_usd)
     return data, prompt_tokens, completion_tokens, cost_usd
@@ -580,9 +569,7 @@ def _vote_from_parsed(
     with missing prices collapses to NONE so the aggregator never sees a
     half-formed directional vote."""
     raw_direction = parsed.get("direction")
-    direction: str | None = (
-        raw_direction if raw_direction in ("BUY", "SELL") else None
-    )
+    direction: str | None = raw_direction if raw_direction in ("BUY", "SELL") else None
 
     def _opt_decimal(value: object) -> Decimal | None:
         return Decimal(str(value)) if isinstance(value, (int, float)) else None
@@ -609,9 +596,7 @@ def _vote_from_parsed(
     )
 
 
-def _prompt_messages(
-    system_prompt: str, user_content: str
-) -> list[dict[str, str]]:
+def _prompt_messages(system_prompt: str, user_content: str) -> list[dict[str, str]]:
     """Build the verbatim `[{role, content}, ...]` array that the LLM saw.
 
     Persisted into `prompt_text` for full auditability — every new
@@ -647,7 +632,9 @@ async def _post_with_429_retry(
         delay = _RATE_LIMIT_BACKOFF_S[min(attempt, len(_RATE_LIMIT_BACKOFF_S) - 1)]
         logger.warning(
             "openai 429 rate-limit — retry %d/%d after %.1fs",
-            attempt + 1, _RATE_LIMIT_RETRIES, delay,
+            attempt + 1,
+            _RATE_LIMIT_RETRIES,
+            delay,
         )
         await asyncio.sleep(delay)
     assert last_resp is not None
@@ -688,9 +675,7 @@ class OpenAIClient:
         }
         messages = _prompt_messages(
             _build_classifier_system_prompt(assets, labels, themes=themes),
-            _CLASSIFIER_USER_TEMPLATE.format(
-                title=title, snippet=snippet or "(no snippet)"
-            ),
+            _CLASSIFIER_USER_TEMPLATE.format(title=title, snippet=snippet or "(no snippet)"),
         )
         payload: dict[str, object] = {
             "model": _CLASSIFIER_MODEL,
@@ -710,7 +695,11 @@ class OpenAIClient:
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
                 resp = await _post_with_429_retry(
-                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
+                    self._http,
+                    _CHAT_URL,
+                    headers=headers,
+                    json=payload,
+                    timeout=30.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -742,13 +731,9 @@ class OpenAIClient:
             confidence: Decimal | None = None
         else:
             asset = raw_asset
-            direction = (
-                raw_direction if raw_direction in ("BUY", "SELL") else None
-            )
+            direction = raw_direction if raw_direction in ("BUY", "SELL") else None
             confidence = (
-                Decimal(str(raw_confidence))
-                if isinstance(raw_confidence, (int, float))
-                else None
+                Decimal(str(raw_confidence)) if isinstance(raw_confidence, (int, float)) else None
             )
             if direction is None or confidence is None:
                 # Unusable verdict — collapse to NONE rather than persist garbage.
@@ -820,7 +805,11 @@ class OpenAIClient:
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
                 resp = await _post_with_429_retry(
-                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=60.0,
+                    self._http,
+                    _CHAT_URL,
+                    headers=headers,
+                    json=payload,
+                    timeout=60.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -978,7 +967,7 @@ class OpenAIClient:
         data, _pt, _ct, _cost = result
         try:
             parsed = json.loads(data["choices"][0]["message"]["content"])
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except json.JSONDecodeError, KeyError, TypeError:
             return False
         return bool(parsed.get("early_stop", False))
 
@@ -994,9 +983,7 @@ class OpenAIClient:
         Returns None on API error."""
         if self._api_key is None:
             raise RuntimeError("OpenAI API key is not configured")
-        schema = (
-            _VOTE_WITH_PRICES_JSON_SCHEMA if with_prices else _VOTE_JSON_SCHEMA
-        )
+        schema = _VOTE_WITH_PRICES_JSON_SCHEMA if with_prices else _VOTE_JSON_SCHEMA
         result = await _openai_call(
             self._http,
             self._api_key,
@@ -1010,7 +997,7 @@ class OpenAIClient:
         data, prompt_tokens, completion_tokens, cost_usd = result
         try:
             parsed = json.loads(data["choices"][0]["message"]["content"])
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except json.JSONDecodeError, KeyError, TypeError:
             return None
         return _vote_from_parsed(
             parsed,
@@ -1066,7 +1053,11 @@ class OpenAIClient:
                 if cost_tracker is not None:
                     await cost_tracker.check_and_reserve()
                 resp = await _post_with_429_retry(
-                    self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
+                    self._http,
+                    _CHAT_URL,
+                    headers=headers,
+                    json=payload,
+                    timeout=30.0,
                 )
             resp.raise_for_status()
             data = resp.json()
@@ -1087,7 +1078,8 @@ class OpenAIClient:
             if impact is None:
                 logger.warning(
                     "openai filter answered without impact — gating on"
-                    " `relevant` alone for news=%r", title,
+                    " `relevant` alone for news=%r",
+                    title,
                 )
             return OpenAIFilterResult(
                 relevant=bool(parsed["relevant"]),
@@ -1104,9 +1096,7 @@ class OpenAIClient:
             logger.warning("openai filter fallback failed — fail-closed: %s", exc)
             return None
 
-    async def suggest_keywords_for_epic(
-        self, epic: str, *, label: str | None = None
-    ) -> str:
+    async def suggest_keywords_for_epic(self, epic: str, *, label: str | None = None) -> str:
         """Ask gpt-5.5 for a comma-separated keyword string suitable for
         feeding to Currents API's `keywords` query param. Returns the raw
         string. Raises on API failure — this is an interactive admin call,
@@ -1155,7 +1145,11 @@ class OpenAIClient:
         }
         async with openai_semaphore():
             resp = await _post_with_429_retry(
-                self._http, _CHAT_URL, headers=headers, json=payload, timeout=30.0,
+                self._http,
+                _CHAT_URL,
+                headers=headers,
+                json=payload,
+                timeout=30.0,
             )
         resp.raise_for_status()
         data = resp.json()

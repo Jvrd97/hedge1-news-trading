@@ -56,8 +56,9 @@ from typing import TYPE_CHECKING, Any
 from src.analysis.adapters.claude_accounts import (
     ClaudeAccount,
     ClaudeAccountPool,
+    FailureKind,
+    classify_failure,
     get_account_pool,
-    is_limit_error,
 )
 from src.analysis.adapters.openai import (
     _CONSENSUS_JSON_SCHEMA,
@@ -119,6 +120,12 @@ _CHILD_ENV_ALLOWLIST: tuple[str, ...] = (
     "HTTPS_PROXY",
     "HTTP_PROXY",
     "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "DISABLE_AUTOUPDATER",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
 )
@@ -362,6 +369,17 @@ class ClaudeCLIClient:
         )
         return None
 
+    def _remember(self, argv: list[str], user_prompt: str, *, probe: bool, resuming: bool) -> None:
+        """Advance the seat's (or the probe's) session after a call that landed."""
+        if probe:
+            if not resuming:
+                self._probe_session_id = argv[argv.index("--session-id") + 1]
+            self._probe_last_prompt = user_prompt
+        else:
+            if not resuming:
+                self._session_id = argv[argv.index("--session-id") + 1]
+            self._last_prompt = user_prompt
+
     def _drop_sessions(self) -> None:
         self._session_id = None
         self._last_prompt = None
@@ -408,8 +426,9 @@ class ClaudeCLIClient:
                 return False, None
         failed = returncode != 0 or not isinstance(envelope, dict) or bool(envelope.get("is_error"))
         if failed:
-            if _hit_limit(envelope, stdout, stderr):
-                self._pool.mark_limited(account, f"{stderr}\n{stdout}")
+            kind = _failure_kind(envelope, stdout, stderr)
+            if kind is not None:
+                self._pool.mark_limited(account, f"{stderr}\n{stdout}", kind)
                 return True, None
             # The CLI reports some failures (unknown model, not logged in) on
             # stdout, so an empty stderr alone leaves nothing to diagnose.
@@ -426,43 +445,68 @@ class ClaudeCLIClient:
 
         # Only a call that actually landed advances the session: a failed first
         # call must not mute this seat for the rest of the consilium.
-        if probe:
-            if not resuming:
-                self._probe_session_id = argv[argv.index("--session-id") + 1]
-            self._probe_last_prompt = user_prompt
-        else:
-            if not resuming:
-                self._session_id = argv[argv.index("--session-id") + 1]
-            self._last_prompt = user_prompt
+        # A one-shot client keeps nothing: its session was never written to
+        # disk, and a second call resuming it would fail.
+        if self._persist:
+            self._remember(argv, user_prompt, probe=probe, resuming=resuming)
         _log_cache_reuse(self._model, envelope.get("usage") or {})
         return False, envelope
 
 
-_LIMIT_HTTP_STATUS = 429
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 529})
+_AUTH_HTTP_STATUS = 401
 
 
-def _hit_limit(envelope: object, stdout: str, stderr: str) -> bool:
-    """A usage/rate limit, as opposed to any other failure.
+def _failure_kind(envelope: object, stdout: str, stderr: str) -> FailureKind | None:
+    """An account-level refusal (quota, transient, auth) as opposed to a call
+    that failed for its own reasons (bad model name, unparseable output).
 
     Only error channels are read: on a failed call stdout is the CLI's error
     envelope, not model prose that might mention "rate limit" on its own.
     """
+    texts = [stderr]
+    status: object = None
     if isinstance(envelope, dict):
-        if envelope.get("api_error_status") == _LIMIT_HTTP_STATUS:
-            return True
+        status = envelope.get("api_error_status")
         result = envelope.get("result")
-        if isinstance(result, str) and is_limit_error(result):
-            return True
-    return is_limit_error(stderr) or (not isinstance(envelope, dict) and is_limit_error(stdout))
+        if isinstance(result, str):
+            texts.append(result)
+    else:
+        texts.append(stdout)
+    kind = classify_failure("\n".join(texts))
+    if kind is not None:
+        return kind
+    if status in _TRANSIENT_HTTP_STATUSES:
+        return "transient"
+    if status == _AUTH_HTTP_STATUS:
+        return "auth"
+    return None
+
+
+_ROLE_LABELS = {"user": "Operator", "assistant": "Assistant"}
 
 
 def _split_messages(messages: list[dict[str, str]]) -> tuple[str, str]:
-    """Fold the chat-completions array the moderator builds into the CLI's
-    shape: the system role becomes `--system-prompt`, everything else is
-    concatenated into the piped prompt."""
+    """Fold the chat-completions array into the CLI's shape: the system role
+    becomes `--system-prompt`, everything else is concatenated into the piped
+    prompt.
+
+    A conversation with assistant turns (the operator chat) gets a role label
+    per message; without it the model would read its own earlier replies as
+    the operator's words. Single-role prompts (the pipeline) stay unlabelled.
+    """
     system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
-    user_parts = [m.get("content", "") for m in messages if m.get("role") != "system"]
-    return "\n".join(p for p in system_parts if p), "\n".join(p for p in user_parts if p)
+    rest = [m for m in messages if m.get("role") != "system" and m.get("content")]
+    labelled = any(m.get("role") == "assistant" for m in rest)
+    user_parts = [
+        f"{_ROLE_LABELS.get(m.get('role', ''), m.get('role', ''))}: {m['content']}"
+        if labelled
+        else m["content"]
+        for m in rest
+    ]
+    return "\n".join(p for p in system_parts if p), "\n\n".join(
+        user_parts
+    ) if labelled else "\n".join(user_parts)
 
 
 def _delta(previous: str | None, current: str) -> str:
