@@ -1,3 +1,5 @@
+# [review:need-review] integ-tests-llm
+# summary: service built with the Claude-only constructor; persistence assertions unchanged.
 """Integration: consilium-02 double-write transaction integrity.
 
 Proves that `_persist_synthesis` writes the synthesis + every turn + every
@@ -16,12 +18,7 @@ from typing import Any
 
 import pytest_asyncio
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from src.analysis.api import fetch_consilium_by_synthesis
 from src.analysis.consilium import ConsiliumResult, Turn, Verdict
 from src.analysis.models import (
@@ -32,6 +29,8 @@ from src.analysis.models import (
 )
 from src.analysis.schemas import Synthesis
 from src.analysis.services import AnalysisServiceImpl
+
+from tests.integration._claude_fakes import make_service
 
 
 @pytest_asyncio.fixture
@@ -143,21 +142,8 @@ def _build_consilium(*, direction: str = "BUY") -> ConsiliumResult:
 
 
 def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
-    sessionmaker = async_sessionmaker(
-        bind=engine, expire_on_commit=False, autoflush=False
-    )
-    # The service constructs an OpenAIClient internally but this test bypasses
-    # the synthesizer call by invoking `_persist_synthesis` directly.
-    return AnalysisServiceImpl(
-        sessionmaker=sessionmaker,
-        filter_threshold=0.6,
-        daily_budget_usd=Decimal("10"),
-        analyst_model="deepseek/deepseek-v4-pro",
-        critic_model="google/gemini-pro-latest",
-        veto_threshold=0.8,
-        classifier_assets=("US500",),
-        claude_cli_binary="claude",
-    )
+    # No seat is ever called: these tests invoke `_persist_synthesis` directly.
+    return make_service(engine, classifier_assets=("US500",))
 
 
 async def test_double_write_persists_synthesis_turn_verdict_and_llm_call(
@@ -179,20 +165,14 @@ async def test_double_write_persists_synthesis_turn_verdict_and_llm_call(
     assert outcome.synthesis is not None
 
     async with AsyncSession(test_engine) as session:
-        synth_rows = (
-            await session.execute(select(AssetSynthesis))
-        ).scalars().all()
-        turn_rows = (
-            await session.execute(select(ConsiliumTurn))
-        ).scalars().all()
-        verdict_rows = (
-            await session.execute(select(ConsiliumVerdict))
-        ).scalars().all()
+        synth_rows = (await session.execute(select(AssetSynthesis))).scalars().all()
+        turn_rows = (await session.execute(select(ConsiliumTurn))).scalars().all()
+        verdict_rows = (await session.execute(select(ConsiliumVerdict))).scalars().all()
         llm_calls = (
-            await session.execute(
-                select(LLMCall).where(LLMCall.decision == "consilium_turn")
-            )
-        ).scalars().all()
+            (await session.execute(select(LLMCall).where(LLMCall.decision == "consilium_turn")))
+            .scalars()
+            .all()
+        )
 
     assert len(synth_rows) == 1
     assert synth_rows[0].degraded is True
@@ -231,15 +211,9 @@ async def test_none_direction_still_writes_turn_and_verdict_without_signal(
 
     async with AsyncSession(test_engine) as session:
         synth = (await session.execute(select(AssetSynthesis))).scalar_one()
-        turns = (
-            await session.execute(select(ConsiliumTurn))
-        ).scalars().all()
-        verdicts = (
-            await session.execute(select(ConsiliumVerdict))
-        ).scalars().all()
-        signal_count = (
-            await session.execute(text("SELECT count(*) FROM signals"))
-        ).scalar_one()
+        turns = (await session.execute(select(ConsiliumTurn))).scalars().all()
+        verdicts = (await session.execute(select(ConsiliumVerdict))).scalars().all()
+        signal_count = (await session.execute(text("SELECT count(*) FROM signals"))).scalar_one()
 
     assert synth.direction is None
     assert synth.signal_id is None

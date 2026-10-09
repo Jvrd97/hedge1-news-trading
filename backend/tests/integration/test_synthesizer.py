@@ -1,65 +1,49 @@
-"""Integration: stage-2 synthesizer fan-out (ADR-0024).
+# [review:need-review] integ-tests-llm
+# summary: stage-2 consilium synthesis over a scripted `claude -p` runner (was a
+#          respx-mocked single gpt-5.5 synthesizer call).
+"""Integration: stage-2 per-asset synthesis (ADR-0024, consilium).
 
-Boundary: testcontainers Postgres + respx-mocked OpenAI + an in-memory Quote.
-The synthesizer reads classified news from an in-memory dict (orchestrator
-hand-off), so we don't go through Phase 2 here — these tests pin the
-synthesizer service contract in isolation.
+Boundary: testcontainers Postgres + a scripted Claude CLI runner behind every
+consilium seat (see `_claude_fakes`) + an in-memory Quote. The synthesis reads
+classified news from an in-memory list (orchestrator hand-off), so stage 1 is
+not exercised here — these tests pin the synthesis service contract.
 """
 
 from __future__ import annotations
 
-import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 
-import httpx
+import pytest
 import pytest_asyncio
-import respx
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
-from src.analysis.models import AssetSynthesis, Signal
-from src.analysis.schemas import ClassifiedNewsItem
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from src.analysis.models import AssetSynthesis, LLMCall, Signal
+from src.analysis.schemas import ClassifiedNewsItem, Outcome
 from src.analysis.services import AnalysisServiceImpl
 from src.prices.schemas import Candle
 from src.shared.dto.quote import Quote
 
-OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+from tests.integration._claude_fakes import (
+    SEAT_MODEL,
+    FakeClaudeCLI,
+    Verdict,
+    make_service,
+    vote,
+    wire_cli,
+)
+
+BUY_WITH_PRICES = vote("BUY", 0.72, entry=5440.0, tp=5500.0, sl=5400.0)
 
 
-def _synth_payload(
-    *,
-    direction: str = "BUY",
-    confidence: float = 0.72,
-    entry: float = 5440.0,
-    tp: float = 5500.0,
-    sl: float = 5400.0,
-    rationale: str = "Fed pause + strong earnings.",
-) -> dict[str, object]:
-    """gpt-5.5 chat-completion body carrying a stage-2 synthesis."""
+def _majority_buy() -> dict[str, Verdict | None]:
+    """Coordinator, analyst and optimist BUY; critic abstains below the veto bar."""
     return {
-        "choices": [
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": json.dumps(
-                        {
-                            "direction": direction,
-                            "confidence": confidence,
-                            "entry_price_estimate": entry,
-                            "take_profit_price": tp,
-                            "stop_loss_price": sl,
-                            "rationale": rationale,
-                        }
-                    ),
-                }
-            }
-        ],
-        "usage": {"prompt_tokens": 800, "completion_tokens": 120},
+        "coordinator": BUY_WITH_PRICES,
+        "analyst": vote("BUY", 0.7),
+        "optimist": vote("BUY", 0.75),
+        "critic": vote("NONE", 0.3),
     }
 
 
@@ -67,21 +51,23 @@ def _synth_payload(
 
 
 @pytest_asyncio.fixture
-async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-arg]
+async def test_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
+async def truncate_tables(test_engine: AsyncEngine) -> AsyncIterator[None]:
     statements = (
         "DELETE FROM trades",
         "DELETE FROM trade_intents",
+        "DELETE FROM consilium_verdicts",
+        "DELETE FROM consilium_turns",
+        "DELETE FROM llm_calls",
         "DELETE FROM asset_synthesis",
         "DELETE FROM signals",
         "DELETE FROM news_classifications",
-        "DELETE FROM llm_calls",
         "DELETE FROM news",
         "DELETE FROM orchestrator_runs",
     )
@@ -149,18 +135,6 @@ def _bars(n: int = 24) -> list[Candle]:
     ]
 
 
-def _make_svc(engine: AsyncEngine, http: httpx.AsyncClient) -> AnalysisServiceImpl:
-    return AnalysisServiceImpl(
-        sessionmaker=async_sessionmaker(
-            bind=engine, expire_on_commit=False, autoflush=False
-        ),
-        filter_threshold=0.6,
-        daily_budget_usd=Decimal("10.0"),
-        classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
-        claude_cli_binary="claude",
-    )
-
-
 def _items(news_ids: list[int]) -> list[ClassifiedNewsItem]:
     return [
         ClassifiedNewsItem(
@@ -175,31 +149,60 @@ def _items(news_ids: list[int]) -> list[ClassifiedNewsItem]:
     ]
 
 
+def _svc(
+    engine: AsyncEngine, fake: FakeClaudeCLI, monkeypatch: pytest.MonkeyPatch
+) -> AnalysisServiceImpl:
+    svc = make_service(engine)
+    wire_cli(svc, fake, monkeypatch)
+    return svc
+
+
+async def _synthesize(
+    svc: AnalysisServiceImpl,
+    *,
+    tick_id: int,
+    asset: str,
+    news_ids: list[int],
+    with_indicators: bool = False,
+) -> Outcome:
+    return await svc.synthesize_for_asset(
+        tick_id=tick_id,
+        asset=asset,
+        classified_items=_items(news_ids),
+        quote=_quote(),
+        bars=_bars(),
+        rsi=Decimal("55") if with_indicators else None,
+        sma=Decimal("5400") if with_indicators else None,
+    )
+
+
+async def _rows(engine: AsyncEngine) -> tuple[list[AssetSynthesis], list[Signal]]:
+    async with AsyncSession(engine) as session:
+        synths = list((await session.execute(select(AssetSynthesis))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+    return synths, signals
+
+
 # ── tests ────────────────────────────────────────────────────────────────────
 
 
-@respx.mock
 async def test_synth_buy_writes_asset_synthesis_and_signal(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Happy path: BUY verdict -> one asset_synthesis row, one signals row,
-    asset_synthesis.signal_id links the two."""
+    """Majority BUY -> one asset_synthesis row, one signals row with the
+    coordinator's prices, asset_synthesis.signal_id links the two, and every
+    seat turn is recorded in llm_calls at zero cost."""
     tick_id = await _seed_tick(test_engine)
     news_id = await _seed_news(test_engine, news_id_hint="a")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_synth_payload(direction="BUY"))
-    )
+    fake = FakeClaudeCLI(votes=_majority_buy())
 
-    async with httpx.AsyncClient() as http:
-        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
-            tick_id=tick_id,
-            asset="US500",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=Decimal("55"),
-            sma=Decimal("5400"),
-        )
+    outcome = await _synthesize(
+        _svc(test_engine, fake, monkeypatch),
+        tick_id=tick_id,
+        asset="US500",
+        news_ids=[news_id],
+        with_indicators=True,
+    )
     synth = outcome.synthesis
 
     assert synth is not None
@@ -207,10 +210,7 @@ async def test_synth_buy_writes_asset_synthesis_and_signal(
     assert synth.entry_price_estimate == Decimal("5440.0")
     assert synth.take_profit_price == Decimal("5500.0")
 
-    async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-
+    synths, signals = await _rows(test_engine)
     assert len(synths) == 1
     assert synths[0].asset == "US500"
     assert synths[0].direction == "BUY"
@@ -220,186 +220,126 @@ async def test_synth_buy_writes_asset_synthesis_and_signal(
     assert signals[0].asset == "US500"
     assert signals[0].entry_price_estimate == Decimal("5440.0000")
 
+    async with AsyncSession(test_engine) as session:
+        turn_calls = list(
+            (
+                await session.execute(select(LLMCall).where(LLMCall.decision == "consilium_turn"))
+            ).scalars()
+        )
+    assert turn_calls
+    assert all(c.model == SEAT_MODEL for c in turn_calls)
+    assert all(c.cost_usd == 0 for c in turn_calls)
+    assert all(c.synthesis_id == synths[0].id for c in turn_calls)
 
-@respx.mock
+
 async def test_synth_none_writes_synthesis_without_signal(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """NONE verdict -> asset_synthesis row with NULL direction and signal_id;
-    no signal row written."""
+    """Every seat abstains -> asset_synthesis row with NULL direction and
+    signal_id; no signal row written."""
     tick_id = await _seed_tick(test_engine)
     news_id = await _seed_news(test_engine, news_id_hint="b")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_synth_payload(direction="NONE"))
+    abstain = vote("NONE", 0.4)
+    fake = FakeClaudeCLI(
+        votes={"coordinator": abstain, "analyst": abstain, "optimist": abstain, "critic": abstain}
     )
 
-    async with httpx.AsyncClient() as http:
-        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
-            tick_id=tick_id,
-            asset="GOLD",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
+    outcome = await _synthesize(
+        _svc(test_engine, fake, monkeypatch), tick_id=tick_id, asset="GOLD", news_ids=[news_id]
+    )
     synth = outcome.synthesis
 
     assert synth is not None
     assert synth.direction == "NONE"
-
-    async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-
+    synths, signals = await _rows(test_engine)
     assert len(synths) == 1
     assert synths[0].direction is None
     assert synths[0].signal_id is None
     assert signals == []
 
 
-async def test_synth_empty_pack_returns_none(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
-    """Empty classified-items list short-circuits without an LLM call."""
+async def test_synth_empty_pack_returns_none(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Empty classified-items list short-circuits without a CLI call."""
     tick_id = await _seed_tick(test_engine)
+    fake = FakeClaudeCLI(votes=_majority_buy())
 
-    async with httpx.AsyncClient() as http:
-        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
-            tick_id=tick_id,
-            asset="US500",
-            classified_items=[],
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
+    outcome = await _synthesize(
+        _svc(test_engine, fake, monkeypatch), tick_id=tick_id, asset="US500", news_ids=[]
+    )
 
     assert outcome.synthesis is None
-    async with AsyncSession(test_engine) as session:
-        assert (await session.execute(select(AssetSynthesis))).scalars().all() == []
+    assert fake.calls == []
+    synths, _ = await _rows(test_engine)
+    assert synths == []
 
 
-@respx.mock
 async def test_synth_idempotent_per_tick_asset(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second synthesize call on the same (tick, asset) does not duplicate
     rows — UNIQUE(tick_id, asset) holds."""
     tick_id = await _seed_tick(test_engine)
     news_id = await _seed_news(test_engine, news_id_hint="c")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_synth_payload(direction="BUY"))
-    )
+    svc = _svc(test_engine, FakeClaudeCLI(votes=_majority_buy()), monkeypatch)
 
-    async with httpx.AsyncClient() as http:
-        svc = _make_svc(test_engine, http)
-        first = await svc.synthesize_for_asset(
-            tick_id=tick_id,
-            asset="US500",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
-        second = await svc.synthesize_for_asset(
-            tick_id=tick_id,
-            asset="US500",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
+    first = await _synthesize(svc, tick_id=tick_id, asset="US500", news_ids=[news_id])
+    second = await _synthesize(svc, tick_id=tick_id, asset="US500", news_ids=[news_id])
 
     assert first.synthesis is not None
     assert second.synthesis is not None
-
-    async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-    # Second call hit UNIQUE(tick_id, asset) and rolled back — only one row.
+    synths, signals = await _rows(test_engine)
+    # Second call hit UNIQUE(tick_id, asset) and rolled back — only one row,
+    # and its signal insert was rolled back with it.
     assert len(synths) == 1
-    # First call wrote one signal; second call's signal insert was rolled back
-    # with the AssetSynthesis insert.
     assert len(signals) == 1
 
 
-@respx.mock
-async def test_synth_fail_closed_when_openai_down(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+async def test_synth_fail_closed_when_cli_down(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """OpenAI 5xx -> None, no rows written. Per-asset isolation in the
-    orchestrator catches this on its end; the service just returns None."""
+    """Every CLI call fails -> no transcript, Outcome.fail in band, no rows.
+    Per-asset isolation in the orchestrator handles the rest."""
     tick_id = await _seed_tick(test_engine)
     news_id = await _seed_news(test_engine, news_id_hint="d")
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(500, text="Internal Server Error")
+
+    outcome = await _synthesize(
+        _svc(test_engine, FakeClaudeCLI(down=True), monkeypatch),
+        tick_id=tick_id,
+        asset="US500",
+        news_ids=[news_id],
     )
 
-    async with httpx.AsyncClient() as http:
-        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
-            tick_id=tick_id,
-            asset="US500",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
-
     assert outcome.synthesis is None
-    # Fail-closed surfaces an error reason in band.
-    assert outcome.error is not None
-    async with AsyncSession(test_engine) as session:
-        assert (await session.execute(select(AssetSynthesis))).scalars().all() == []
-        assert (await session.execute(select(Signal))).scalars().all() == []
+    assert outcome.error == "synth_unavailable"
+    synths, signals = await _rows(test_engine)
+    assert synths == []
+    assert signals == []
 
 
-@respx.mock
 async def test_synth_buy_with_missing_prices_collapses_to_none(
-    test_engine: AsyncEngine,  # type: ignore[type-arg]
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A BUY verdict missing TP/SL is coerced to NONE rather than persisted
-    with garbage prices."""
+    """A BUY majority whose coordinator returned no TP/SL is coerced to NONE
+    rather than persisted with garbage prices."""
     tick_id = await _seed_tick(test_engine)
     news_id = await _seed_news(test_engine, news_id_hint="e")
-    bad_body = {
-        "choices": [
-            {
-                "message": {
-                    "content": json.dumps(
-                        {
-                            "direction": "BUY",
-                            "confidence": 0.8,
-                            # entry/tp/sl deliberately missing
-                            "rationale": "but with no prices",
-                        }
-                    )
-                }
-            }
-        ],
-        "usage": {"prompt_tokens": 100, "completion_tokens": 10},
-    }
-    respx.post(OPENAI_CHAT_URL).mock(return_value=httpx.Response(200, json=bad_body))
+    votes = _majority_buy() | {"coordinator": vote("BUY", 0.8)}  # entry/tp/sl missing
 
-    async with httpx.AsyncClient() as http:
-        outcome = await _make_svc(test_engine, http).synthesize_for_asset(
-            tick_id=tick_id,
-            asset="OIL_CRUDE",
-            classified_items=_items([news_id]),
-            quote=_quote(),
-            bars=_bars(),
-            rsi=None,
-            sma=None,
-        )
+    outcome = await _synthesize(
+        _svc(test_engine, FakeClaudeCLI(votes=votes), monkeypatch),
+        tick_id=tick_id,
+        asset="OIL_CRUDE",
+        news_ids=[news_id],
+    )
     synth = outcome.synthesis
 
     assert synth is not None
     assert synth.direction == "NONE"
-
-    async with AsyncSession(test_engine) as session:
-        synths = list((await session.execute(select(AssetSynthesis))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
+    assert synth.raw_response is not None
+    assert synth.raw_response["decision"] == "prices_missing"
+    synths, signals = await _rows(test_engine)
     assert len(synths) == 1
     assert synths[0].direction is None
     assert signals == []

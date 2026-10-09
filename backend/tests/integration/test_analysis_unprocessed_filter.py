@@ -1,3 +1,5 @@
+# [review:need-review] integ-tests-llm
+# summary: service built with the Claude-only constructor; assertions unchanged.
 """Integration: list_unprocessed_signals filters processed_at IS NULL;
 mark_signal_processed stamps the timestamp.
 
@@ -7,19 +9,15 @@ Boundary: testcontainers Postgres. No HTTP.
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
 
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from src.analysis import repo
 from src.analysis.schemas import Direction, TradeSignal
 from src.analysis.services import AnalysisServiceImpl
+
+from tests.integration._claude_fakes import make_service
 
 
 @pytest_asyncio.fixture
@@ -72,15 +70,7 @@ def _signal() -> TradeSignal:
 
 
 def _make_svc(engine: AsyncEngine) -> AnalysisServiceImpl:
-    return AnalysisServiceImpl(
-        sessionmaker=async_sessionmaker(
-            bind=engine, expire_on_commit=False, autoflush=False
-        ),
-        filter_threshold=0.6,
-        daily_budget_usd=Decimal("10.0"),
-        classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
-        claude_cli_binary="claude",
-    )
+    return make_service(engine)
 
 
 async def test_list_unprocessed_excludes_processed_and_mark_stamps(

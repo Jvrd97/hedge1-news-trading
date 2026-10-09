@@ -1,5 +1,6 @@
-# [review:need-review] claude-accounts news-themes
+# [review:need-review] claude-accounts news-themes integ-tests-llm
 # summary: filter, classifier and consilium seats all on the Claude CLI account ladder;
+#          the daily cost cap is checked before each news item and each synthesis;
 # non-Claude stored seat models fall back to a Claude alias
 #          the filter and classifier calls carry the tick's thematic shocks,
 # set once per tick through `set_themes`
@@ -105,6 +106,18 @@ _FULLTEXT_PROMPT_CAP = 2000
 # Printed instead of a publisher domain when the article URL is missing or
 # unparseable — an empty field reads to a seat like a redacted source.
 _UNKNOWN_SOURCE = "(unknown source)"
+
+
+async def _check_budget(cost_tracker: CostTracker | None) -> None:
+    """Raise `LLMBudgetExceededError` once today's spend has reached the cap.
+
+    The metered adapters used to call `check_and_reserve` before every HTTP
+    request; the Claude CLI adapters never did, which left the daily cap
+    unenforced. CLI calls record zero cost, so spend cannot move within a
+    tick and one check per unit (news item, asset) is equivalent.
+    """
+    if cost_tracker is not None:
+        await cost_tracker.check_and_reserve()
 
 
 def _opt_decimal(value: float | None) -> Decimal | None:
@@ -264,6 +277,8 @@ class AnalysisServiceImpl:
                 # Idempotent skip — filter telemetry is unknown here.
                 return Outcome.ok()
 
+            # ADR-0015 kill switch. Raises out of the wave on purpose.
+            await _check_budget(cost_tracker)
             try:
                 filter_outcome, passed = await self._run_filter(
                     session,
@@ -423,6 +438,9 @@ class AnalysisServiceImpl:
         """
         if not classified_items:
             return Outcome.ok()
+
+        # ADR-0015 kill switch, before any seat is built or called.
+        await _check_budget(cost_tracker)
 
         # Deterministic order in -> deterministic prompt out (slice 3 of
         # analysis-async-parallelization). Sort by published_at ASC with

@@ -1,91 +1,63 @@
-# [review:need-review] security-hardening
-# summary: ASGI test clients send the CSRF marker header the web app now requires.
+# [review:need-review] integ-tests-llm
+# summary: stage-1 filter + classifier pipeline over a scripted `claude -p` runner
+#          (was respx-mocked Ollama/OpenAI); GET /api/signals with the CSRF header.
 """Integration: stage-1 classifier pipeline + GET /api/signals.
 
-Boundary: testcontainers Postgres + respx-mocked Ollama/OpenAI + ASGITransport FastAPI.
+Boundary: testcontainers Postgres + a scripted Claude CLI runner (see
+`_claude_fakes`) + ASGITransport FastAPI.
 """
 
 from __future__ import annotations
 
-import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
-import httpx
+import pytest
 import pytest_asyncio
-import respx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from src.analysis.models import LLMCall, NewsClassification, Signal
 from src.analysis.repo import today_cost_usd
+from src.analysis.schemas import Outcome
 from src.analysis.services import AnalysisServiceImpl
 from src.news.models import News
 from src.shared.config import get_settings
 from src.shared.db.session import get_engine, get_sessionmaker
 from src.web.main import create_app
 
-CASSETTES = Path(__file__).parents[1] / ".cassettes"
-QWEN_RELEVANT = json.loads((CASSETTES / "ollama_qwen_relevant.json").read_text())
-QWEN_IRRELEVANT = json.loads((CASSETTES / "ollama_qwen_irrelevant.json").read_text())
+from tests.integration._claude_fakes import (
+    FILTER_MODEL_LABEL,
+    FakeClaudeCLI,
+    Verdict,
+    make_service,
+    wire_cli,
+)
 
-OLLAMA_URL = "http://localhost:11434"
-OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+RELEVANT: Verdict = {"relevant": True, "confidence": 0.85, "impact": 0.8}
+IRRELEVANT: Verdict = {"relevant": False, "confidence": 0.9, "impact": 0.1}
 
 
-def _classifier_payload(
+def _classification(
     *, asset: str = "US500", direction: str = "BUY", confidence: float = 0.8
-) -> dict[str, object]:
-    """A gpt-4o-mini chat-completion body carrying a stage-1 classification."""
-    return {
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": json.dumps(
-                        {
-                            "asset": asset,
-                            "direction": direction,
-                            "confidence": confidence,
-                        }
-                    ),
-                },
-                "finish_reason": "stop",
-            }
-        ],
-        "usage": {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48},
-    }
-
-
-def _openai_filter_response(*, relevant: bool, confidence: float) -> dict[str, object]:
-    return {
-        "choices": [
-            {"message": {"content": json.dumps({"relevant": relevant, "confidence": confidence})}}
-        ],
-        "usage": {"prompt_tokens": 180, "completion_tokens": 12},
-    }
+) -> Verdict:
+    return {"asset": asset, "direction": direction, "confidence": confidence}
 
 
 # ── fixtures ────────────────────────────────────────────────────────────────
 
 
 @pytest_asyncio.fixture
-async def test_engine(database_url: str) -> AsyncEngine:  # type: ignore[type-arg]
+async def test_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def truncate_tables(test_engine: AsyncEngine) -> None:  # type: ignore[type-arg]
+async def truncate_tables(test_engine: AsyncEngine) -> AsyncIterator[None]:
     """Wipe per-test state and seed the three tradeable epics."""
     statements = (
         "DELETE FROM trades",
@@ -131,274 +103,224 @@ async def _insert_news(
         return int(result.scalar_one())
 
 
-def _make_svc(
-    engine: AsyncEngine,
-    http: httpx.AsyncClient,
-    **overrides: object,
+def _svc(
+    engine: AsyncEngine, fake: FakeClaudeCLI, monkeypatch: pytest.MonkeyPatch
 ) -> AnalysisServiceImpl:
-    defaults: dict[str, object] = {
-        "sessionmaker": async_sessionmaker(
-            bind=engine, expire_on_commit=False, autoflush=False
-        ),
-        "http": http,
-        "ollama_url": OLLAMA_URL,
-        "qwen_model": "qwen2.5:3b-instruct",
-        "qwen_threshold": 0.6,
-        "daily_budget_usd": Decimal("10.0"),
-        "openai_api_key": "test-key",
-        "classifier_assets": ("US500", "GOLD", "OIL_CRUDE"),
-    }
-    return AnalysisServiceImpl(**(defaults | overrides))  # type: ignore[arg-type]
+    svc = make_service(engine)
+    wire_cli(svc, fake, monkeypatch)
+    return svc
+
+
+async def _classify(engine: AsyncEngine, svc: AnalysisServiceImpl, news_id: int) -> Outcome:
+    async with AsyncSession(engine) as session:
+        news = await session.get(News, news_id)
+        assert news is not None
+        return await svc.classify_and_persist(news)
+
+
+async def _rows(
+    engine: AsyncEngine,
+) -> tuple[list[LLMCall], list[NewsClassification], list[Signal]]:
+    async with AsyncSession(engine) as session:
+        calls = list((await session.execute(select(LLMCall))).scalars())
+        classifications = list((await session.execute(select(NewsClassification))).scalars())
+        signals = list((await session.execute(select(Signal))).scalars())
+    return calls, classifications, signals
 
 
 # ── tests ────────────────────────────────────────────────────────────────────
 
 
-@respx.mock
-async def test_relevant_news_produces_classification_only(test_engine: AsyncEngine) -> None:
-    """Qwen relevant + classifier US500 BUY -> classification row, no signal
-    (stage-2 synthesizer is the only signal producer per ADR-0024)."""
+async def test_relevant_news_produces_classification_only(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filter relevant + classifier US500 BUY -> classification row, no signal
+    (stage-2 consilium is the only signal producer per ADR-0024)."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
-    )
+    fake = FakeClaudeCLI(filter_verdict=RELEVANT, classifier_verdict=_classification())
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
+    result = outcome.classification
 
     assert result is not None
     assert result.asset == "US500"
     assert result.direction == "BUY"
     assert result.confidence == Decimal("0.8")
 
-    async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
-        classifications = list((await session.execute(select(NewsClassification))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-
-    # Two rows now: the filter verdict and the classification. The classifier
+    calls, classifications, signals = await _rows(test_engine)
+    # Two rows: the filter verdict and the classification. The classifier
     # used to write only into `news_classifications`, so the daily budget —
-    # which reads `llm_calls` — never saw its spend (run11-19).
+    # which reads `llm_calls` — never saw it (run11-19).
     assert {c.decision for c in calls} == {"relevant", "classifier"}
+    # Subscription calls are free: nothing lands against the daily budget.
+    assert all(c.cost_usd == 0 for c in calls)
     assert len(classifications) == 1
     assert classifications[0].asset == "US500"
     assert classifications[0].direction == "BUY"
-    # ADR-0024: signals only come from stage-2 synthesizer, not classifier.
+    assert classifications[0].model == FILTER_MODEL_LABEL
+    # ADR-0024: signals only come from stage 2, not the classifier.
     assert signals == []
 
 
-@respx.mock
-async def test_irrelevant_news_writes_only_filter_row(test_engine: AsyncEngine) -> None:
-    """Qwen irrelevant -> None; only the qwen llm_calls row written."""
+async def test_irrelevant_news_writes_only_filter_row(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filter irrelevant -> no classification; only the filter llm_calls row."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_IRRELEVANT)
-    )
+    fake = FakeClaudeCLI(filter_verdict=IRRELEVANT, classifier_verdict=_classification())
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
 
-    assert result is None
-
-    async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
-        classifications = list((await session.execute(select(NewsClassification))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-
+    assert outcome.classification is None
+    assert fake.count("asset") == 0
+    calls, classifications, signals = await _rows(test_engine)
     assert len(calls) == 1
     assert calls[0].decision == "irrelevant"
     assert classifications == []
     assert signals == []
 
 
-@respx.mock
-async def test_qwen_down_falls_back_to_openai_filter(test_engine: AsyncEngine) -> None:
-    """Qwen down -> gpt-4o-mini fallback irrelevant verdict -> single fallback row."""
+async def test_relevant_but_low_impact_is_gated_out(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate is `impact`, not the boolean: relevant at impact below the
+    threshold is recorded as irrelevant and never reaches the classifier."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(500, text="Internal Server Error")
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(
-            200, json=_openai_filter_response(relevant=False, confidence=0.2)
-        )
+    fake = FakeClaudeCLI(
+        filter_verdict={"relevant": True, "confidence": 0.95, "impact": 0.3},
+        classifier_verdict=_classification(),
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
 
-    assert result is None
-
-    async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
-    assert len(calls) == 1
-    assert calls[0].model == "gpt-4o-mini"
-    assert calls[0].decision == "irrelevant"
+    assert outcome.classification is None
+    assert fake.count("asset") == 0
+    calls, classifications, _ = await _rows(test_engine)
+    assert [c.decision for c in calls] == ["irrelevant"]
+    assert calls[0].impact == Decimal("0.3")
+    assert classifications == []
 
 
-@respx.mock
-async def test_filter_both_down_fail_closed(test_engine: AsyncEngine) -> None:
-    """Both filter tiers down -> fail-closed: None, filter_down_fail_closed row."""
+async def test_filter_cli_down_fail_closed(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI failure on the filter -> fail-closed: no classification, one
+    `filter_down_fail_closed` row stamped with the CLI filter model."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(500, text="Internal Server Error")
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(500, text="Internal Server Error")
-    )
+    fake = FakeClaudeCLI(down=True)
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
 
-    assert result is None
-
-    async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
+    assert outcome.classification is None
+    calls, classifications, _ = await _rows(test_engine)
     assert len(calls) == 1
     assert calls[0].decision == "filter_down_fail_closed"
+    assert calls[0].model == FILTER_MODEL_LABEL
+    assert classifications == []
 
 
-@respx.mock
-async def test_classifier_none_writes_classification_no_signal(test_engine: AsyncEngine) -> None:
+async def test_classifier_cli_down_fails_in_band(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filter passes, classifier call fails -> Outcome.fail, filter row kept,
+    no classification row (the news stays unanalyzed for the next tick)."""
+    news_id = await _insert_news(test_engine)
+    fake = FakeClaudeCLI(filter_verdict=RELEVANT, classifier_verdict=None)
+
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
+
+    assert outcome.classification is None
+    assert outcome.error == "classifier_unavailable"
+    calls, classifications, _ = await _rows(test_engine)
+    assert [c.decision for c in calls] == ["relevant"]
+    assert classifications == []
+
+
+async def test_classifier_none_writes_classification_no_signal(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Classifier returns asset=NONE -> classification row (asset NULL); no signal."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(
-            200,
-            json=_classifier_payload(asset="NONE", direction="NONE", confidence=0.0),
-        )
+    fake = FakeClaudeCLI(
+        filter_verdict=RELEVANT,
+        classifier_verdict=_classification(asset="NONE", direction="NONE", confidence=0.0),
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
+    result = outcome.classification
 
     assert result is not None
     assert result.asset is None
     assert result.direction is None
-
-    async with AsyncSession(test_engine) as session:
-        classifications = list((await session.execute(select(NewsClassification))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
-
+    _, classifications, signals = await _rows(test_engine)
     assert len(classifications) == 1
     assert classifications[0].asset is None
     assert signals == []
 
 
-@respx.mock
-async def test_classifier_hallucinated_asset_collapses_to_none(test_engine: AsyncEngine) -> None:
-    """Out-of-set asset (e.g. USDJPY) is rejected as a hallucination -> asset=None."""
+async def test_classifier_hallucinated_asset_collapses_to_none(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out-of-set asset (e.g. USDJPY) is rejected as a hallucination -> asset=None.
+
+    The JSON schema constrains the model in production; the fake bypasses it,
+    which is exactly what exercises the adapter-side guard.
+    """
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    # The strict JSON schema in the adapter constrains the model in production,
-    # but the test mock bypasses schema enforcement — this still exercises the
-    # adapter-side guard against unexpected values.
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(
-            200, json=_classifier_payload(asset="USDJPY", direction="BUY", confidence=0.9)
-        )
+    fake = FakeClaudeCLI(
+        filter_verdict=RELEVANT,
+        classifier_verdict=_classification(asset="USDJPY", direction="BUY", confidence=0.9),
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        outcome = await _make_svc(test_engine, http).classify_and_persist(news)
-        result = outcome.classification
+    outcome = await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
+    result = outcome.classification
 
     assert result is not None
     assert result.asset is None
-
-    async with AsyncSession(test_engine) as session:
-        classifications = list(
-            (await session.execute(select(NewsClassification))).scalars()
-        )
-        signals = list((await session.execute(select(Signal))).scalars())
-    # Hallucinated asset is dropped: classification asset is NULL, no signal.
+    _, classifications, signals = await _rows(test_engine)
     assert len(classifications) == 1
     assert classifications[0].asset is None
     assert signals == []
 
 
-@respx.mock
-async def test_per_asset_classification_for_gold(test_engine: AsyncEngine) -> None:
+async def test_per_asset_classification_for_gold(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """GOLD verdict lands in news_classifications with asset='GOLD' — proves
     per-asset routing at the classifier stage (no signal yet — ADR-0024)."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(
-            200, json=_classifier_payload(asset="GOLD", direction="SELL", confidence=0.7)
-        )
+    fake = FakeClaudeCLI(
+        filter_verdict=RELEVANT,
+        classifier_verdict=_classification(asset="GOLD", direction="SELL", confidence=0.7),
     )
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        await _make_svc(test_engine, http).classify_and_persist(news)
+    await _classify(test_engine, _svc(test_engine, fake, monkeypatch), news_id)
 
-    async with AsyncSession(test_engine) as session:
-        classifications = list(
-            (await session.execute(select(NewsClassification))).scalars()
-        )
-        signals = list((await session.execute(select(Signal))).scalars())
+    _, classifications, signals = await _rows(test_engine)
     assert len(classifications) == 1
     assert classifications[0].asset == "GOLD"
     assert classifications[0].direction == "SELL"
     assert signals == []
 
 
-@respx.mock
-async def test_idempotency_skips_already_classified(test_engine: AsyncEngine) -> None:
-    """A second call on the same news returns None — UNIQUE(news_id) holds."""
+async def test_idempotency_skips_already_classified(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second call on the same news is a no-op — no second CLI round trip,
+    UNIQUE(news_id) holds."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
-    )
+    fake = FakeClaudeCLI(filter_verdict=RELEVANT, classifier_verdict=_classification())
+    svc = _svc(test_engine, fake, monkeypatch)
 
-    async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-        news = await session.get(News, news_id)
-        assert news is not None
-        svc = _make_svc(test_engine, http)
-        first = await svc.classify_and_persist(news)
-        second = await svc.classify_and_persist(news)
+    first = await _classify(test_engine, svc, news_id)
+    second = await _classify(test_engine, svc, news_id)
 
     assert first.classification is not None
     # Idempotent skip: classification is None (the row already existed).
     assert second.classification is None
-
-    async with AsyncSession(test_engine) as session:
-        classifications = list((await session.execute(select(NewsClassification))).scalars())
-        signals = list((await session.execute(select(Signal))).scalars())
+    assert len(fake.calls) == 2  # filter + classifier, first call only
+    _, classifications, signals = await _rows(test_engine)
     assert len(classifications) == 1
-    # ADR-0024: classifier no longer writes signals.
     assert signals == []
 
 
@@ -442,19 +364,15 @@ class _RecordCapture(logging.Handler):
         self.records.append(record)
 
 
-@respx.mock
-async def test_capture_path_persists_qwen_confidence_and_raw_response(
-    test_engine: AsyncEngine,
+async def test_capture_path_persists_filter_scores_and_raw_response(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Qwen rows: qwen_confidence + raw_response populated. Classification row:
-    raw_response carries the verdict. Happy-path INFO logs are emitted."""
+    """Filter row: confidence, impact, tokens and raw_response populated.
+    Classification row: raw_response carries the verdict. Happy-path INFO
+    logs are emitted."""
     news_id = await _insert_news(test_engine)
-    respx.post(f"{OLLAMA_URL}/api/generate").mock(
-        return_value=httpx.Response(200, json=QWEN_RELEVANT)
-    )
-    respx.post(OPENAI_CHAT_URL).mock(
-        return_value=httpx.Response(200, json=_classifier_payload(asset="US500"))
-    )
+    fake = FakeClaudeCLI(filter_verdict=RELEVANT, classifier_verdict=_classification())
+    svc = _svc(test_engine, fake, monkeypatch)
 
     svc_logger = logging.getLogger("src.analysis.services")
     capture = _RecordCapture()
@@ -462,27 +380,25 @@ async def test_capture_path_persists_qwen_confidence_and_raw_response(
     svc_logger.addHandler(capture)
     svc_logger.setLevel(logging.INFO)
     try:
-        async with AsyncSession(test_engine) as session, httpx.AsyncClient() as http:
-            news = await session.get(News, news_id)
-            assert news is not None
-            await _make_svc(test_engine, http).classify_and_persist(news)
+        await _classify(test_engine, svc, news_id)
     finally:
         svc_logger.removeHandler(capture)
         svc_logger.setLevel(original_level)
 
-    async with AsyncSession(test_engine) as session:
-        calls = list((await session.execute(select(LLMCall))).scalars())
-        classifications = list((await session.execute(select(NewsClassification))).scalars())
-    qwen_row = next(c for c in calls if c.decision == "relevant")
-    assert qwen_row.qwen_confidence == Decimal("0.85")
-    assert qwen_row.raw_response == {"relevant": True, "confidence": 0.85}
+    calls, classifications, _ = await _rows(test_engine)
+    filter_row = next(c for c in calls if c.decision == "relevant")
+    assert filter_row.qwen_confidence == Decimal("0.85")
+    assert filter_row.impact == Decimal("0.8")
+    assert filter_row.raw_response == RELEVANT
+    assert filter_row.prompt_tokens == 40
+    assert filter_row.prompt_text is not None
 
     assert len(classifications) == 1
     assert classifications[0].raw_response["asset"] == "US500"
     assert classifications[0].raw_response["direction"] == "BUY"
 
     info_messages = [r.getMessage() for r in capture.records if r.levelno == logging.INFO]
-    assert any("qwen filter" in m for m in info_messages)
+    assert any("claude filter" in m for m in info_messages)
     assert any("classify_news" in m for m in info_messages)
 
 
