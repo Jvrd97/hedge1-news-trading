@@ -73,7 +73,11 @@ def _client() -> AsyncClient:
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
     app = create_app()
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    )
 
 
 def _collect_body(

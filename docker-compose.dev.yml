@@ -1,0 +1,19 @@
+# [review:need-review] security-hardening
+# summary: local-only override that mounts the docker socket into hedge1-web.
+#
+# Layered on top of docker-compose.yml by `make up` and never by `make deploy`.
+# A docker socket is root on the host: anything that can talk to it can start a
+# privileged container. The dashboard's container-log viewer (GET /api/docker/*)
+# is worth that only on a workstation. Without this file the endpoints answer
+# 503 instead of reaching the daemon.
+#
+# The runtime image runs as a non-root user, so on Linux the socket's group must
+# be accessible to it: set DOCKER_GID to the host's `getent group docker` id.
+# The default 0 matches Docker Desktop, where the socket is owned root:root.
+
+services:
+  hedge1-web:
+    group_add:
+      - "${DOCKER_GID:-0}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

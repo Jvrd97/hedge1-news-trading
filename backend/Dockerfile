@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1.7
+# [review:need-review] security-hardening
+# summary: pinned Claude CLI only (Codex dropped), frozen uv sync, non-root runtime user.
 # Single image, three runtime variants (CMD-override per compose service):
 #   1. hedge1-web        — uvicorn src.web.main:app (default)
 #   2. hedge1-cli        — python -m src.cli.main <command>
@@ -26,11 +28,11 @@ ENV UV_LINK_MODE=copy \
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock* backend/README.md ./
-RUN uv sync --frozen --no-install-project --no-dev || uv sync --no-install-project --no-dev
+RUN uv sync --frozen --no-install-project --no-dev
 COPY backend/src ./src
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./alembic.ini
-RUN uv sync --no-dev
+RUN uv sync --frozen --no-dev
 
 # --- Stage 2b: test image ----------------------------------------------------
 # The runtime image installs `--no-dev`, so pytest lives nowhere a server can
@@ -41,7 +43,7 @@ RUN uv sync --no-dev
 # socket to start its Postgres as a sibling. See the `test-docker` target.
 FROM python-build AS test
 COPY backend/tests ./tests
-RUN uv sync --frozen || uv sync
+RUN uv sync --frozen
 CMD ["uv", "run", "pytest", "-q"]
 
 # --- Stage 3: runtime --------------------------------------------------------
@@ -51,37 +53,33 @@ ENV PYTHONUNBUFFERED=1 \
     FRONTEND_DIST_DIR=/app/frontend_dist
 WORKDIR /app
 
-# Claude Code CLI — the transport for the consilium seats when
-# CONSILIUM_PROVIDER=claude_cli. The native installer needs no Node runtime.
-# Authentication is NOT baked in: the container reads CLAUDE_CODE_OAUTH_TOKEN
-# at runtime (generate it with `claude setup-token` on a trusted machine).
+# Claude Code CLI — the only LLM transport (consilium seats, filter). The
+# native installer needs no Node runtime. Authentication is NOT baked in: the
+# container reads CLAUDE_OAUTH_TOKENS / CLAUDE_CODE_OAUTH_TOKEN at runtime
+# (generate one per account with `claude setup-token` on a trusted machine).
 ARG INSTALL_CLAUDE_CLI=true
-ENV CLAUDE_CLI_BINARY=/usr/local/bin/claude
-# The installer takes only a version argument ("stable" by default) and always
-# lands in $HOME/.local/bin — hence the symlink onto PATH rather than an
-# install-directory flag. curl stays installed: the native binary is not worth
-# risking against an aggressive purge of libcurl and friends.
+# Pinned: `install.sh` takes the version as its single argument. Bumping it is
+# a deliberate image change, never a side effect of an unrelated rebuild.
+ARG CLAUDE_CLI_VERSION=2.1.295
+ENV CLAUDE_CLI_BINARY=/usr/local/bin/claude \
+    DISABLE_AUTOUPDATER=1
+# The installer always lands in $HOME/.local (root's, here), which the non-root
+# runtime user cannot traverse — so the resolved binary is copied onto PATH and
+# root's install tree is dropped. curl stays installed: the native binary is
+# not worth risking against an aggressive purge of libcurl and friends.
 RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
         apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
         rm -rf /var/lib/apt/lists/* && \
-        curl -fsSL https://claude.ai/install.sh | bash && \
-        ln -sf /root/.local/bin/claude /usr/local/bin/claude && \
+        curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CLI_VERSION" && \
+        install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude && \
+        rm -rf /root/.local /root/.claude /root/.claude.json && \
         /usr/local/bin/claude --version; \
     fi
 
-# Codex CLI — the transport for the relevance filter and classifier when
-# FILTER_PROVIDER=codex_cli (billed against a ChatGPT subscription, no API key).
-# A static musl binary, so no Node runtime. Login is NOT baked in: compose
-# mounts a directory holding auth.json (`codex login` on a trusted machine).
-ARG INSTALL_CODEX_CLI=true
-RUN if [ "$INSTALL_CODEX_CLI" = "true" ]; then \
-        arch="$(uname -m)" && \
-        curl -fsSL "https://github.com/openai/codex/releases/latest/download/codex-${arch}-unknown-linux-musl.tar.gz" \
-            | tar -xz -C /tmp && \
-        install -m 0755 "/tmp/codex-${arch}-unknown-linux-musl" /usr/local/bin/codex && \
-        rm -f "/tmp/codex-${arch}-unknown-linux-musl" && \
-        /usr/local/bin/codex --version; \
-    fi
+# Non-root runtime user. HOME must be writable: the Claude Code CLI keeps its
+# config and session state under $HOME/.claude.
+ARG APP_UID=10001
+RUN useradd --create-home --home-dir /home/app --uid "$APP_UID" --shell /usr/sbin/nologin app
 
 COPY --from=python-build /app/.venv /app/.venv
 COPY --from=python-build /app/src /app/src
@@ -89,7 +87,10 @@ COPY --from=python-build /app/alembic /app/alembic
 COPY --from=python-build /app/alembic.ini /app/alembic.ini
 COPY --from=frontend-build /app/dist /app/frontend_dist
 COPY backend/scripts/entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+RUN chmod 0755 /app/entrypoint.sh && chmod -R a+rX /app
+
+USER app
+ENV HOME=/home/app
 
 EXPOSE 8000
 ENTRYPOINT ["/app/entrypoint.sh"]

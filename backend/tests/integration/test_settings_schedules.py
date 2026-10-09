@@ -148,7 +148,11 @@ async def client(database_url: str) -> AsyncIterator[AsyncClient]:
     get_sessionmaker.cache_clear()
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as http:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as http:
         yield http
 
 

@@ -1,5 +1,5 @@
-# [review:need-review] run11-01-epic-instrument-names
-# summary: expose broker instrument name/asset_class on the epics admin DTO
+# [review:need-review] security-hardening
+# summary: epics admin router; PATCH bounds leverage to MIN_LEVERAGE..MAX_LEVERAGE
 """FastAPI router for the Capital.com epics admin UI.
 
 Read-only listing plus mutations: flip `tradeable`, edit news-search `keyword`,
@@ -12,13 +12,14 @@ out to Capital.com itself.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.analysis.api import suggest_keywords_for_epic
 from src.shared.clients.capital_com import repo
 from src.shared.clients.capital_com.epics import refresh_all_epics
 from src.shared.clients.capital_com.errors import CapitalTransportError
+from src.shared.clients.capital_com.models import MAX_LEVERAGE, MIN_LEVERAGE
 from src.shared.db.session import get_session
 
 
@@ -47,7 +48,9 @@ class EpicDTO(BaseModel):
 class EpicPatch(BaseModel):
     tradeable: bool | None = None
     keyword: str | None = None
-    leverage: int | None = None
+    # Multiplies straight into position size, so it is bounded here and by a
+    # CHECK constraint on the column.
+    leverage: int | None = Field(default=None, ge=MIN_LEVERAGE, le=MAX_LEVERAGE)
 
 
 class RefreshResult(BaseModel):

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-# [review:need-review] apikeys-01
-# summary: the two routes that open a broker session take resolved Settings,
-# so a Capital.com key entered in the UI is the one they log in with.
+# [review:need-review] security-hardening
+# summary: broker-session routes take resolved Settings; a Capital.com failure
+# is logged with its details and answered with a generic 502 message.
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
@@ -103,6 +103,22 @@ from src.shared.docker_logs import (
 from src.shared.log_buffer import get_recent_logs
 
 logger = logging.getLogger(__name__)
+
+# Broker exceptions carry response bodies and request details. The client gets
+# one of these fixed sentences; the specifics go to the server log.
+_BROKER_AUTH_FAILED_DETAIL = "Capital.com authentication failed; see server logs."
+_BROKER_TRANSPORT_FAILED_DETAIL = "Capital.com is unreachable or erroring; see server logs."
+
+
+def _broker_failure(route: str, exc: Exception) -> HTTPException:
+    """Log a broker failure in full and build the generic 502 for the client."""
+    detail = (
+        _BROKER_AUTH_FAILED_DETAIL
+        if isinstance(exc, CapitalAuthError)
+        else _BROKER_TRANSPORT_FAILED_DETAIL
+    )
+    logger.warning("broker_call_failed route=%s error=%s: %s", route, type(exc).__name__, exc)
+    return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
 
 router = APIRouter(tags=["dashboard"])
 
@@ -514,16 +530,8 @@ async def get_chart_candles(
                 from_dt=from_ts,
                 to_dt=to_ts,
             )
-    except CapitalAuthError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Capital.com auth failed: {exc}",
-        ) from exc
-    except CapitalTransportError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Capital.com transport error: {exc}",
-        ) from exc
+    except (CapitalAuthError, CapitalTransportError) as exc:
+        raise _broker_failure("chart_candles", exc) from exc
     bars = [
         ChartCandleDTO(
             ts=bar.snapshot_time_utc,
@@ -677,16 +685,8 @@ async def sync_account(
             snapshot = await svc.sync_from_broker()
     except IncompatibleAccountConfig as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except CapitalAuthError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Capital.com auth failed: {exc}",
-        ) from exc
-    except CapitalTransportError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Capital.com transport error: {exc}",
-        ) from exc
+    except (CapitalAuthError, CapitalTransportError) as exc:
+        raise _broker_failure("account_sync", exc) from exc
     return AccountDTO.from_dto(snapshot)
 
 

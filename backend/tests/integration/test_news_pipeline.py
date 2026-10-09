@@ -1,3 +1,5 @@
+# [review:need-review] security-hardening
+# summary: ASGI test clients send the CSRF marker header the web app now requires.
 """Integration: news ingestion pipeline + GET /api/news.
 
 Boundary: testcontainers Postgres + respx-mocked Currents API + ASGITransport
@@ -233,7 +235,11 @@ async def test_save_to_db_concurrent_calls_idempotent(test_engine: AsyncEngine) 
 async def test_get_news_endpoint_returns_dto_list(database_url: str) -> None:
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/news?limit=10")
 
     assert response.status_code == 200
@@ -249,7 +255,11 @@ async def test_get_news_endpoint_returns_inserted_rows(
 
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"X-Requested-With": "hedge1"},
+    ) as client:
         response = await client.get("/api/news?limit=50")
 
     assert response.status_code == 200
