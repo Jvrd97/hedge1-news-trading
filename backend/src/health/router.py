@@ -1,39 +1,51 @@
-# [review:need-review] apikeys-01
-# summary: /api/health/llm reports the key the pipeline will actually use —
-# the stored one when set, the env one otherwise.
+# [review:need-review] claude-accounts
+# summary: /api/health/llm reports the Claude CLI account ladder — which accounts exist,
+# which are parked in a usage limit (as this process saw it), and the stage models.
 """FastAPI router for the health endpoint."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.analysis.api import get_openai_models
+from src.analysis.api import claude_account_status, claude_cli_present
 from src.health.api import HealthStatus
 from src.health.services import HealthServiceImpl
 from src.settings.credentials import get_resolved_settings
-from src.shared.config import Settings, reveal
+from src.shared.config import Settings
 from src.shared.db.session import get_session
 
 router = APIRouter(tags=["health"])
 
 
-class OpenAIConfig(BaseModel):
+class ClaudeAccountDTO(BaseModel):
+    name: str
+    kind: str  # "token" | "config_dir" | "inherited"
+    limited_until: datetime | None
+
+
+class ClaudeConfig(BaseModel):
     filter_model: str
-    classifier_model: str
-    synthesizer_model: str
-    daily_budget_usd: float
+    narrator_model: str
     relevance_threshold: float
-    key_present: bool
+    binary_present: bool
+    accounts: list[ClaudeAccountDTO]
 
 
 class LlmHealth(BaseModel):
-    """Status of LLM dependencies. OpenAI is the only provider since the
-    Qwen/Ollama tier was removed — `openai` is set by env-var presence."""
+    """Status of the only LLM transport, the Claude CLI account ladder.
 
-    openai: str  # "configured" | "missing"
-    openai_config: OpenAIConfig
+    `claude` is "ready" when the binary is present and at least one account is
+    outside its limit, "limited" when every account is parked, "missing" when
+    the binary is absent. Limits are as this web process saw them; the
+    scheduler learns its own on its first refused call.
+    """
+
+    claude: str
+    claude_config: ClaudeConfig
 
 
 @router.get("/health", response_model=HealthStatus)
@@ -46,23 +58,33 @@ async def get_health(session: AsyncSession = Depends(get_session)) -> HealthStat
 async def get_llm_health(
     settings: Settings = Depends(get_resolved_settings),
 ) -> LlmHealth:
-    """Report whether an OpenAI key is configured. Does NOT call OpenAI.
-
-    Resolved rather than raw env: a key entered in Settings is the one the next
-    tick will use, and a health page that answered "missing" for it would be
-    reporting on a deployment nobody is running.
-    """
-    key_present = bool(reveal(settings.openai_api_key))
-    openai_status = "configured" if key_present else "missing"
-    openai_models = get_openai_models()
+    """Report the Claude account ladder. Does NOT call the CLI."""
+    present = claude_cli_present(settings.claude_cli_binary)
+    accounts = [
+        ClaudeAccountDTO(
+            name=a.name,
+            kind=a.kind,
+            limited_until=(
+                datetime.fromtimestamp(a.limited_until, tz=UTC)
+                if a.limited_until is not None
+                else None
+            ),
+        )
+        for a in claude_account_status()
+    ]
+    if not present:
+        status = "missing"
+    elif all(a.limited_until is not None for a in accounts):
+        status = "limited"
+    else:
+        status = "ready"
     return LlmHealth(
-        openai=openai_status,
-        openai_config=OpenAIConfig(
-            filter_model=openai_models.filter,
-            classifier_model=openai_models.classifier,
-            synthesizer_model=openai_models.synthesizer,
-            daily_budget_usd=settings.daily_llm_budget_usd,
+        claude=status,
+        claude_config=ClaudeConfig(
+            filter_model=settings.claude_filter_model,
+            narrator_model=settings.report_narrator_model,
             relevance_threshold=settings.filter_relevance_threshold,
-            key_present=key_present,
+            binary_present=present,
+            accounts=accounts,
         ),
     )

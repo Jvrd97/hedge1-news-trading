@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import (
@@ -151,15 +150,13 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
     # the synthesizer call by invoking `_persist_synthesis` directly.
     return AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
         filter_threshold=0.6,
         daily_budget_usd=Decimal("10"),
-        openai_api_key="unused-test-key",
-        openrouter_api_key="unused-test-key",
         analyst_model="deepseek/deepseek-v4-pro",
         critic_model="google/gemini-pro-latest",
         veto_threshold=0.8,
         classifier_assets=("US500",),
+        claude_cli_binary="claude",
     )
 
 

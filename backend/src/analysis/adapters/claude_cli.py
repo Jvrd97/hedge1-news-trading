@@ -1,6 +1,6 @@
-# [review:need-review] consilium-claude-cli
-# summary: consilium seat backed by the Claude Code CLI (`claude -p`) instead
-# of an HTTP provider; one CLI session per seat so the prompt cache is reused.
+# [review:need-review] claude-accounts
+# summary: consilium seat on the Claude Code CLI (`claude -p`), one session per seat; every
+#          call walks the account ladder (limit → next account) and runs with a minimal env.
 """Claude CLI adapter for a consilium seat.
 
 Fills the same seat contract as `OpenRouterClient` — `chat`, `final_vote`,
@@ -31,6 +31,16 @@ Cost is deliberately reported as zero. On a claude.ai subscription the CLI's
 recording it into `llm_calls` would let a phantom spend trip the daily budget
 that guards the genuinely metered OpenAI stages. The estimate is preserved
 inside `raw_response` for telemetry.
+
+**Every call walks the account ladder** (`claude_accounts`). A usage limit
+parks the account and the same call is retried on the next one. A CLI session
+lives in one account's history, so a switch opens a fresh session and sends
+the full prompt instead of the delta.
+
+**The child process gets a minimal env.** News text is third-party input; the
+CLI runs with `--tools ""`, and on top of that it never sees the broker
+password, the credentials master key or the database DSN — only PATH, HOME,
+locale, proxy settings and its own account credential.
 """
 
 from __future__ import annotations
@@ -38,10 +48,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.analysis.adapters.claude_accounts import (
+    ClaudeAccount,
+    ClaudeAccountPool,
+    get_account_pool,
+    is_limit_error,
+)
 from src.analysis.adapters.openai import (
     _CONSENSUS_JSON_SCHEMA,
     _VOTE_JSON_SCHEMA,
@@ -51,7 +68,7 @@ from src.analysis.adapters.openai import (
 from src.analysis.consilium.schemas import ChatReply, VoteReply
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from src.analysis.cost_tracker import CostTracker
 
@@ -84,8 +101,36 @@ _STDERR_LOG_LIMIT = 500
 # a re-render) and the full prompt is sent instead.
 _MIN_DELTA_CHARS = 2
 
+# A delta only makes sense when the new prompt continues the old one. Sharing
+# less than this share of the previous prompt (a new asset whose header happens
+# to start with the same "Asset: ") means it is a different conversation.
+_MIN_SHARED_PREFIX_RATIO = 0.5
 
-async def _spawn(argv: list[str], stdin: str) -> tuple[int, str, str]:
+
+# The only parent-env names a CLI child inherits; account credentials are
+# layered on top by `ClaudeAccount.apply`.
+_CHILD_ENV_ALLOWLIST: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+)
+
+
+def child_env(account: ClaudeAccount) -> dict[str, str]:
+    """Env for one CLI process: the allowlisted parent names plus the account."""
+    base = {k: v for k in _CHILD_ENV_ALLOWLIST if (v := os.environ.get(k)) is not None}
+    return account.apply(base)
+
+
+async def _spawn(argv: list[str], stdin: str, env: Mapping[str, str]) -> tuple[int, str, str]:
     """Run the CLI, feeding the prompt on stdin. Returns (rc, stdout, stderr).
 
     The prompt goes through stdin rather than argv so a long news pack cannot
@@ -96,6 +141,7 @@ async def _spawn(argv: list[str], stdin: str) -> tuple[int, str, str]:
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=dict(env),
     )
     try:
         out, err = await asyncio.wait_for(
@@ -141,13 +187,21 @@ class ClaudeCLIClient:
         model: str,
         effort: str | None = None,
         binary: str = "claude",
-        runner: Callable[[list[str], str], Awaitable[tuple[int, str, str]]]
+        runner: Callable[[list[str], str, Mapping[str, str]], Awaitable[tuple[int, str, str]]]
         | None = None,
+        pool: ClaudeAccountPool | None = None,
+        persist_sessions: bool = True,
     ) -> None:
         self._model = model
+        # One-shot callers (filter, classifier, reports) have no session to
+        # resume; keeping thousands of them on disk would only fill the volume.
+        self._persist = persist_sessions
         self._effort = effort
         self._binary = binary
         self._run = runner if runner is not None else _spawn
+        self._pool = pool if pool is not None else get_account_pool()
+        # The account the sessions below live in; a switch drops them.
+        self._account_name: str | None = None
         self._session_id: str | None = None
         self._last_prompt: str | None = None
         # The consensus probe gets its own session. Sharing the coordinator's
@@ -221,6 +275,23 @@ class ClaudeCLIClient:
             raw_response=envelope,
         )
 
+    async def structured(
+        self, messages: list[dict[str, str]], schema: object
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """One structured call: (structured_output, usage), None on any failure."""
+        envelope = await self._call(messages, json_schema=schema)
+        if envelope is None:
+            return None
+        parsed = envelope.get("structured_output")
+        if not isinstance(parsed, dict):
+            logger.warning(
+                "claude cli call had no structured_output model=%s -- fail-closed",
+                self._model,
+            )
+            return None
+        usage = envelope.get("usage")
+        return parsed, usage if isinstance(usage, dict) else {}
+
     async def check_consensus(
         self,
         messages: list[dict[str, str]],
@@ -250,6 +321,8 @@ class ClaudeCLIClient:
     ) -> list[str]:
         """CLI invocation for one call. `resume_id` None opens a fresh session."""
         argv = [self._binary, *_BASE_FLAGS, "--model", self._model]
+        if not self._persist:
+            argv.append("--no-session-persistence")
         if self._effort:
             argv += ["--effort", self._effort]
         if system_prompt:
@@ -271,6 +344,39 @@ class ClaudeCLIClient:
         json_schema: object | None,
         probe: bool = False,
     ) -> dict[str, Any] | None:
+        """One call on the first account not in its limit; a limit moves on."""
+        for _ in self._pool.accounts:
+            account = self._pool.pick()
+            if account is None:
+                break
+            if account.name != self._account_name:
+                self._drop_sessions()
+                self._account_name = account.name
+            limited, envelope = await self._call_on(
+                account, messages, json_schema=json_schema, probe=probe
+            )
+            if not limited:
+                return envelope
+        logger.warning(
+            "claude cli: every account is in its limit model=%s -- fail-closed", self._model
+        )
+        return None
+
+    def _drop_sessions(self) -> None:
+        self._session_id = None
+        self._last_prompt = None
+        self._probe_session_id = None
+        self._probe_last_prompt = None
+
+    async def _call_on(
+        self,
+        account: ClaudeAccount,
+        messages: list[dict[str, str]],
+        *,
+        json_schema: object | None,
+        probe: bool,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """(limited, envelope): envelope None on failure; limited means try the next one."""
         system_prompt, user_prompt = _split_messages(messages)
         session_id = self._probe_session_id if probe else self._session_id
         last_prompt = self._probe_last_prompt if probe else self._last_prompt
@@ -284,40 +390,39 @@ class ClaudeCLIClient:
         )
 
         try:
-            returncode, stdout, stderr = await self._run(argv, prompt)
+            returncode, stdout, stderr = await self._run(argv, prompt, child_env(account))
         except Exception as exc:
             logger.warning(
                 "claude cli spawn failed model=%s -- fail-closed: %s",
                 self._model,
                 exc,
             )
-            return None
+            return False, None
 
-        if returncode != 0:
+        envelope: object = None
+        if returncode == 0:
+            try:
+                envelope = json.loads(stdout)
+            except json.JSONDecodeError:
+                logger.warning("claude cli emitted non-JSON model=%s -- fail-closed", self._model)
+                return False, None
+        failed = returncode != 0 or not isinstance(envelope, dict) or bool(envelope.get("is_error"))
+        if failed:
+            if _hit_limit(envelope, stdout, stderr):
+                self._pool.mark_limited(account, f"{stderr}\n{stdout}")
+                return True, None
             # The CLI reports some failures (unknown model, not logged in) on
             # stdout, so an empty stderr alone leaves nothing to diagnose.
             logger.warning(
-                "claude cli exited %d model=%s -- fail-closed: %s | stdout: %s",
+                "claude cli failed rc=%d account=%s model=%s -- fail-closed: %s | stdout: %s",
                 returncode,
+                account.name,
                 self._model,
                 stderr[:_STDERR_LOG_LIMIT],
                 stdout[:_STDERR_LOG_LIMIT],
             )
-            return None
-        try:
-            envelope = json.loads(stdout)
-        except json.JSONDecodeError:
-            logger.warning(
-                "claude cli emitted non-JSON model=%s -- fail-closed", self._model
-            )
-            return None
-        if not isinstance(envelope, dict) or envelope.get("is_error"):
-            logger.warning(
-                "claude cli reported an error model=%s -- fail-closed: %s",
-                self._model,
-                stderr[:_STDERR_LOG_LIMIT],
-            )
-            return None
+            return False, None
+        assert isinstance(envelope, dict)
 
         # Only a call that actually landed advances the session: a failed first
         # call must not mute this seat for the rest of the consilium.
@@ -330,22 +435,34 @@ class ClaudeCLIClient:
                 self._session_id = argv[argv.index("--session-id") + 1]
             self._last_prompt = user_prompt
         _log_cache_reuse(self._model, envelope.get("usage") or {})
-        return envelope
+        return False, envelope
+
+
+_LIMIT_HTTP_STATUS = 429
+
+
+def _hit_limit(envelope: object, stdout: str, stderr: str) -> bool:
+    """A usage/rate limit, as opposed to any other failure.
+
+    Only error channels are read: on a failed call stdout is the CLI's error
+    envelope, not model prose that might mention "rate limit" on its own.
+    """
+    if isinstance(envelope, dict):
+        if envelope.get("api_error_status") == _LIMIT_HTTP_STATUS:
+            return True
+        result = envelope.get("result")
+        if isinstance(result, str) and is_limit_error(result):
+            return True
+    return is_limit_error(stderr) or (not isinstance(envelope, dict) and is_limit_error(stdout))
 
 
 def _split_messages(messages: list[dict[str, str]]) -> tuple[str, str]:
     """Fold the chat-completions array the moderator builds into the CLI's
     shape: the system role becomes `--system-prompt`, everything else is
     concatenated into the piped prompt."""
-    system_parts = [
-        m.get("content", "") for m in messages if m.get("role") == "system"
-    ]
-    user_parts = [
-        m.get("content", "") for m in messages if m.get("role") != "system"
-    ]
-    return "\n".join(p for p in system_parts if p), "\n".join(
-        p for p in user_parts if p
-    )
+    system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
+    user_parts = [m.get("content", "") for m in messages if m.get("role") != "system"]
+    return "\n".join(p for p in system_parts if p), "\n".join(p for p in user_parts if p)
 
 
 def _delta(previous: str | None, current: str) -> str:
@@ -365,7 +482,7 @@ def _delta(previous: str | None, current: str) -> str:
     while common < limit and previous[common] == current[common]:
         common += 1
     tail = current[common:]
-    if len(tail) < _MIN_DELTA_CHARS or common == 0:
+    if len(tail) < _MIN_DELTA_CHARS or common < len(previous) * _MIN_SHARED_PREFIX_RATIO:
         # Worth knowing: every fallback resends a transcript the session
         # already holds, and a run full of them means the delta is broken.
         logger.info(

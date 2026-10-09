@@ -1,19 +1,27 @@
+// [review:need-review] claude-accounts
+// summary: /api/health/llm now describes the Claude account ladder instead of an OpenAI key.
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
 
-export interface OpenAIConfig {
+export interface ClaudeAccount {
+  name: string;
+  kind: "token" | "config_dir" | "inherited";
+  /** ISO time the account is parked until; null when it is serving calls. */
+  limited_until: string | null;
+}
+
+export interface ClaudeConfig {
   filter_model: string;
-  classifier_model: string;
-  synthesizer_model: string;
-  daily_budget_usd: number;
+  narrator_model: string;
   relevance_threshold: number;
-  key_present: boolean;
+  binary_present: boolean;
+  accounts: ClaudeAccount[];
 }
 
 export interface LlmHealth {
-  openai: "configured" | "missing";
-  openai_config: OpenAIConfig;
+  claude: "ready" | "limited" | "missing";
+  claude_config: ClaudeConfig;
 }
 
 export function useLlmHealthQuery() {

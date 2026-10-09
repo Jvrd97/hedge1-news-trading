@@ -19,7 +19,6 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
@@ -37,6 +36,9 @@ from src.analysis.models import NewsClassification
 from src.analysis.schemas import Classification, Outcome
 from src.analysis.services import AnalysisServiceImpl
 from src.news.models import News
+from src.settings.repo import ConsiliumConfig, SeatConfig
+
+_SEAT = SeatConfig("sonnet")
 
 pytestmark = pytest.mark.asyncio
 
@@ -143,6 +145,8 @@ class _FakeOpenAI:
         snippet: str,
         text: str,
         *,
+        assets: tuple[str, ...] = (),
+        labels: object | None = None,
         cost_tracker: object | None = None,
     ) -> OpenAIFilterResult:
         return OpenAIFilterResult(
@@ -175,16 +179,14 @@ def _make_svc(
 ) -> AnalysisServiceImpl:
     svc = AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="fake-qwen",
-        qwen_threshold=0.5,
+        filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
         classifier_assets=("US500",),
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(coordinator=_SEAT, analyst=_SEAT, critic=_SEAT, optimist=_SEAT),
+        veto_threshold=0.9,
     )
-    svc._qwen = _FakeQwen()  # type: ignore[assignment]
-    svc._openai = _FakeOpenAI(  # type: ignore[assignment]
+    svc._filter = _FakeOpenAI(  # type: ignore[assignment]
         classify_result=classify_result, classify_raises=classify_raises
     )
     return svc
@@ -230,9 +232,7 @@ async def test_llm_timeout_in_classifier_returns_outcome_fail(
     assert rows == []
 
 
-async def test_integrity_error_idempotent_skip(
-    engine: AsyncEngine, news_id: int
-) -> None:
+async def test_integrity_error_idempotent_skip(engine: AsyncEngine, news_id: int) -> None:
     """A second classify_and_persist call on the same news short-circuits via
     `has_classification`: no second insert, Outcome.ok() with no classification."""
     sm = _sm(engine)
@@ -253,9 +253,7 @@ async def test_integrity_error_idempotent_skip(
     assert len(rows) == 1
 
 
-async def test_integrity_error_branch_returns_existing(
-    engine: AsyncEngine, news_id: int
-) -> None:
+async def test_integrity_error_branch_returns_existing(engine: AsyncEngine, news_id: int) -> None:
     """Force the IntegrityError branch in `_persist_classification` by
     pre-inserting a conflicting row, then assert ok-with-existing."""
     sm = _sm(engine)
@@ -313,9 +311,7 @@ async def test_operational_error_retries_once_then_succeeds(
             raise OperationalError("INSERT", {}, Exception("simulated"))
         await real_insert(*args, **kwargs)
 
-    monkeypatch.setattr(
-        "src.analysis.services.repo.insert_classification", flaky_insert
-    )
+    monkeypatch.setattr("src.analysis.services.repo.insert_classification", flaky_insert)
 
     outcome = await svc._persist_classification(
         news_id=news_id, result=canned, filter_outcome=None, attempt=1
@@ -344,9 +340,7 @@ async def test_operational_error_second_failure_raises(
     async def always_flaky(*args: Any, **kwargs: Any) -> None:
         raise OperationalError("INSERT", {}, Exception("simulated"))
 
-    monkeypatch.setattr(
-        "src.analysis.services.repo.insert_classification", always_flaky
-    )
+    monkeypatch.setattr("src.analysis.services.repo.insert_classification", always_flaky)
 
     with pytest.raises(OperationalError):
         await svc._persist_classification(

@@ -1,6 +1,6 @@
-# [review:need-review] apikeys-01
-# summary: provider keys arrive as resolved Settings and are unwrapped from
-# SecretStr here; the two LLM key checks are re-exported for the settings page
+# [review:need-review] claude-accounts
+# summary: every LLM entry point (pipeline service, complete_text, keyword suggestion)
+# runs on the Claude CLI account ladder; account status is exported for health
 """Public API for the `analysis` module (ADR-0003).
 
 Other modules import ONLY from here — never from analysis.models, analysis.repo,
@@ -14,17 +14,15 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
-import httpx
-
-from src.analysis.adapters.openai import (
-    _CLASSIFIER_MODEL,
-    _FILTER_MODEL,
-    _SYNTHESIZER_MODEL,
-    OpenAIClient,
+from src.analysis.adapters.claude_accounts import (
+    AccountStatus,
+    ClaudeAccountPool,
+    get_account_pool,
 )
-from src.analysis.adapters.verification import verify_openai_key, verify_openrouter_key
+from src.analysis.adapters.claude_cli import ClaudeCLIClient
+from src.analysis.adapters.claude_cli_filter import ClaudeCLIFilterClient
 from src.analysis.consilium.schemas import ChatReply, Turn, Verdict
 from src.analysis.cost_tracker import CostTracker
 from src.analysis.exceptions import (
@@ -90,11 +88,10 @@ from src.analysis.schemas import (
     SynthInputs,
     TradeSignal,
 )
-from src.analysis.services import AnalysisServiceImpl
+from src.analysis.services import AnalysisServiceImpl, claude_model
 from src.settings.credentials import resolved_settings
 from src.settings.repo import ConsiliumConfig
 from src.shared.clients.capital_com.repo import get_epic_by_name, get_tradeable_epics
-from src.shared.config import reveal
 from src.shared.db.session import get_sessionmaker
 
 if TYPE_CHECKING:
@@ -107,21 +104,48 @@ if TYPE_CHECKING:
     from src.shared.dto.quote import Quote
 
 
-class OpenAIModels(Protocol):
-    filter: str
-    classifier: str
-    synthesizer: str
+def claude_account_status() -> list[AccountStatus]:
+    """Account ladder as this process sees it: order and who is in a limit."""
+    return get_account_pool().status()
 
 
-class _OpenAIModelsDTO:
-    filter = _FILTER_MODEL
-    classifier = _CLASSIFIER_MODEL
-    synthesizer = _SYNTHESIZER_MODEL
+def claude_cli_present(binary: str) -> bool:
+    return shutil.which(binary) is not None
 
 
-def get_openai_models() -> OpenAIModels:
-    """Names of OpenAI models used per pipeline stage. Read-only for diagnostics."""
-    return _OpenAIModelsDTO()
+_PROBE_MESSAGES = [
+    {"role": "system", "content": "Answer in one word."},
+    {"role": "user", "content": "Reply with the single word OK."},
+]
+
+
+ProbeResult = Literal["ok", "limited", "failed"]
+
+
+async def probe_claude_accounts(binary: str, model: str) -> list[tuple[str, ProbeResult]]:
+    """One tiny real call per account, each pinned to that account alone.
+
+    The deploy check: a token that expired or an account never logged in
+    shows up as "failed" instead of as a silent fail-closed tick later. An
+    account in its usage limit is "limited" — logged in, just resting.
+    """
+    results: list[tuple[str, ProbeResult]] = []
+    for account in get_account_pool().accounts:
+        single = ClaudeAccountPool([account])
+        client = ClaudeCLIClient(
+            model=claude_model(model),
+            binary=binary,
+            pool=single,
+            persist_sessions=False,
+        )
+        reply = await client.chat(_PROBE_MESSAGES)
+        if reply is not None:
+            results.append((account.name, "ok"))
+        elif single.pick() is None:
+            results.append((account.name, "limited"))
+        else:
+            results.append((account.name, "failed"))
+    return results
 
 
 class AnalysisService(Protocol):
@@ -181,21 +205,16 @@ class AnalysisService(Protocol):
 @asynccontextmanager
 async def analysis_service_cm(
     sessionmaker: async_sessionmaker[AsyncSession],
-    http: httpx.AsyncClient,
     *,
     filter_threshold: float,
     daily_budget_usd: Decimal,
-    openai_api_key: str | None,
-    openrouter_api_key: str | None,
-    consilium_provider: str,
     claude_cli_binary: str,
     consilium: ConsiliumConfig,
     veto_threshold: float,
     classifier_assets: tuple[str, ...],
     instrument_labels: InstrumentLabels | None = None,
     instrument_terms: InstrumentTerms | None = None,
-    filter_provider: str = "openai",
-    codex_cli_binary: str = "codex",
+    filter_model: str = "haiku",
 ) -> AsyncGenerator[AnalysisService]:
     """Build the service against a sessionmaker.
 
@@ -203,46 +222,26 @@ async def analysis_service_cm(
     so callers MUST pass a `async_sessionmaker[AsyncSession]` rather than
     a single session.
 
-    Credentials fail fast at entry rather than letting a run degrade into a
-    silent single-agent fallback. Which credential is required depends on
-    `consilium_provider`: the OpenRouter transport needs an API key, the
-    Claude CLI transport needs an authenticated binary on the host instead
-    (`claude setup-token`, exported as CLAUDE_CODE_OAUTH_TOKEN).
+    Fails fast when the Claude CLI is missing: every stage runs on it, so a
+    run without it would only produce fail-closed rows. Account credentials
+    (CLAUDE_OAUTH_TOKENS / CLAUDE_CONFIG_DIRS) are checked by the CLI itself.
     """
-    if consilium_provider == "claude_cli":
-        if shutil.which(claude_cli_binary) is None:
-            raise RuntimeError(
-                f"CONSILIUM_PROVIDER=claude_cli but {claude_cli_binary!r} is "
-                "not on PATH. Install the Claude Code CLI in the image or set "
-                "CLAUDE_CLI_BINARY to its full path."
-            )
-    elif openrouter_api_key is None:
+    if shutil.which(claude_cli_binary) is None:
         raise RuntimeError(
-            "OPENROUTER_API_KEY is required for the consilium pipeline "
-            "(consilium-03). Set the env var or wire a per-deployment secret."
-        )
-    if filter_provider == "codex_cli" and shutil.which(codex_cli_binary) is None:
-        raise RuntimeError(
-            f"FILTER_PROVIDER=codex_cli but {codex_cli_binary!r} is not on "
-            "PATH. Install the Codex CLI (logged in with `codex login`) or "
-            "set CODEX_CLI_BINARY to its full path."
+            f"{claude_cli_binary!r} is not on PATH. Install the Claude Code CLI "
+            "in the image or set CLAUDE_CLI_BINARY to its full path."
         )
     yield AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=http,
         filter_threshold=filter_threshold,
         daily_budget_usd=daily_budget_usd,
-        openai_api_key=openai_api_key,
-        openrouter_api_key=openrouter_api_key,
-        consilium_provider=consilium_provider,
         claude_cli_binary=claude_cli_binary,
         consilium=consilium,
         veto_threshold=veto_threshold,
         classifier_assets=classifier_assets,
         instrument_labels=instrument_labels,
         instrument_terms=instrument_terms,
-        filter_provider=filter_provider,
-        codex_cli_binary=codex_cli_binary,
+        filter_model=filter_model,
     )
 
 
@@ -266,10 +265,7 @@ async def get_instrument_labels(session: AsyncSession) -> dict[str, str]:
     degrades to the previous behaviour instead of breaking.
     """
     rows = await get_tradeable_epics(session)
-    return {
-        row.epic: format_instrument_label(row.epic, row.name, row.asset_class)
-        for row in rows
-    }
+    return {row.epic: format_instrument_label(row.epic, row.name, row.asset_class) for row in rows}
 
 
 async def get_instrument_terms(session: AsyncSession) -> dict[str, tuple[str, ...]]:
@@ -288,49 +284,43 @@ async def suggest_keywords_for_epic(epic: str) -> str:
     """Cross-module entry point for admin "suggest keywords" UI action.
 
     Routes the call through `analysis/` (ADR-0013/0015 — only this module
-    talks to OpenAI). Spins up its own httpx client; not part of the trading
-    hot path. Raises on misconfiguration or API failure.
+    talks to an LLM). Not part of the trading hot path. Raises on failure.
     """
     settings = await resolved_settings()
-    api_key = reveal(settings.openai_api_key)
-    if not api_key:
-        raise RuntimeError("OpenAI API key is not configured")
     async with get_sessionmaker()() as session:
         row = await get_epic_by_name(session, epic)
     label = (
-        format_instrument_label(row.epic, row.name, row.asset_class)
-        if row is not None
-        else None
+        format_instrument_label(row.epic, row.name, row.asset_class) if row is not None else None
     )
-    async with httpx.AsyncClient() as http:
-        client = OpenAIClient(http, api_key)
-        return await client.suggest_keywords_for_epic(epic, label=label)
+    client = ClaudeCLIFilterClient(
+        model=claude_model(settings.report_narrator_model),
+        binary=settings.claude_cli_binary,
+    )
+    return await client.suggest_keywords_for_epic(epic, label=label)
 
 
-async def complete_text(
-    messages: list[dict[str, str]], *, model: str
-) -> ChatReply | None:
+async def complete_text(messages: list[dict[str, str]], *, model: str) -> ChatReply | None:
     """One free-form completion on `model`, for a caller outside the trading path.
 
     Cross-module entry point (ADR-0003/0013): a service that wants prose out of
-    an LLM asks here rather than holding a client of its own, which is what
-    keeps every provider credential and every tariff inside `analysis/`.
+    an LLM asks here rather than holding a client of its own, which keeps
+    every LLM transport inside `analysis/`. Runs on the Claude CLI account
+    ladder; a model name that is not Claude's falls back to a Claude alias.
 
-    Deliberately not billed and not persisted. No `CostTracker`: the callers
-    are one call per artefact rather than a wave, so the tick's daily cap has
-    nothing to protect against. No `llm_calls` row either — that table is the
-    pipeline's ledger, and a self-report's own spend appearing there would
-    show up as pipeline cost in the next report's money metrics.
+    Deliberately not billed and not persisted: one call per artefact, and the
+    `llm_calls` ledger belongs to the pipeline.
 
-    Returns None when the provider fails; raises only on misconfiguration.
+    Returns None when every account fails; raises only on misconfiguration.
     """
     settings = await resolved_settings()
-    api_key = reveal(settings.openai_api_key)
-    if not api_key:
-        raise RuntimeError("OpenAI API key is not configured")
-    async with httpx.AsyncClient() as http:
-        client = OpenAIClient(http, api_key)
-        return await client.complete_text(messages, model=model)
+    if shutil.which(settings.claude_cli_binary) is None:
+        raise RuntimeError(f"{settings.claude_cli_binary!r} is not on PATH")
+    client = ClaudeCLIClient(
+        model=claude_model(model),
+        binary=settings.claude_cli_binary,
+        persist_sessions=False,
+    )
+    return await client.chat(messages)
 
 
 async def save_signal(
@@ -457,6 +447,8 @@ __all__ = [
     "Verdict",
     "analysis_service_cm",
     "analysis_stats_for_run",
+    "claude_account_status",
+    "claude_cli_present",
     "complete_text",
     "entry_price_estimates_by_signal_ids",
     "fetch_consilium_by_synthesis",
@@ -464,7 +456,6 @@ __all__ = [
     "get_classifier_assets",
     "get_instrument_labels",
     "get_instrument_terms",
-    "get_openai_models",
     "get_synthesis_by_id",
     "list_analyzed_news_ids",
     "list_calls_by_period",
@@ -474,12 +465,11 @@ __all__ = [
     "list_signals_by_epic",
     "list_syntheses_for_run",
     "period_stats",
+    "probe_claude_accounts",
     "save_signal",
     "signal_ids_by_epic",
     "signal_ids_for_run",
     "suggest_keywords_for_epic",
     "synthesis_ids_by_signal_ids",
     "today_cost_usd",
-    "verify_openai_key",
-    "verify_openrouter_key",
 ]

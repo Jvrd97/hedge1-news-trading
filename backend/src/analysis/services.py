@@ -1,5 +1,6 @@
-# [review:need-review] run11-11-source-and-date-in-pack
-# summary: the pack travels as PackItem and carries publisher domain + article date
+# [review:need-review] claude-accounts
+# summary: filter, classifier and consilium seats all on the Claude CLI account ladder;
+# non-Claude stored seat models fall back to a Claude alias
 """AnalysisServiceImpl — Qwen relevance filter -> stage-1 classifier ->
 stage-2 synthesizer (ADR-0024).
 
@@ -39,10 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis import repo
 from src.analysis.adapters.claude_cli import ClaudeCLIClient
-from src.analysis.adapters.codex_cli import MODEL_LABEL as CODEX_MODEL_LABEL
-from src.analysis.adapters.codex_cli import CodexCLIClient
-from src.analysis.adapters.openai import OpenAIClient
-from src.analysis.adapters.openrouter import OpenRouterClient
+from src.analysis.adapters.claude_cli_filter import ClaudeCLIFilterClient
 from src.analysis.concurrency import db_semaphore
 from src.analysis.consilium import (
     ANALYST_AGENT,
@@ -80,9 +78,20 @@ logger = logging.getLogger(__name__)
 # Module-level so it shows up in structured logs (ADR-0016).
 _CRITICAL_ALERT = "critical_alert"
 
-# `settings.consilium_provider` value that swaps the three seats onto the
-# Claude Code CLI. Any other value keeps the OpenRouter transport.
-_PROVIDER_CLAUDE_CLI = "claude_cli"
+# Model a seat falls back to when its stored name is not a Claude model — a
+# settings row saved back when the seats ran on OpenRouter (deepseek/...).
+_FALLBACK_SEAT_MODEL = "sonnet"
+_CLAUDE_MODEL_ALIASES = frozenset({"opus", "sonnet", "haiku", "default", "opusplan"})
+
+
+def claude_model(name: str, fallback: str = _FALLBACK_SEAT_MODEL) -> str:
+    """`name` when the Claude CLI can run it, else `fallback` (logged)."""
+    candidate = name.strip()
+    if candidate.lower() in _CLAUDE_MODEL_ALIASES or candidate.lower().startswith("claude-"):
+        return candidate
+    logger.warning("model %r is not a Claude model -- using %r instead", name, fallback)
+    return fallback
+
 
 # Per-article body cap in the consilium prompt. The scraped `full_text` gives
 # agents real substance over the Currents `snippet`, but the pack is resent on
@@ -176,44 +185,28 @@ class AnalysisServiceImpl:
         self,
         *,
         sessionmaker: async_sessionmaker[AsyncSession],
-        http: httpx.AsyncClient,
         filter_threshold: float,
         daily_budget_usd: Decimal,
-        openai_api_key: str | None,
-        openrouter_api_key: str | None,
-        consilium_provider: str,
         claude_cli_binary: str,
         consilium: ConsiliumConfig,
         veto_threshold: float,
         classifier_assets: tuple[str, ...],
         instrument_labels: InstrumentLabels | None = None,
         instrument_terms: InstrumentTerms | None = None,
-        filter_provider: str = "openai",
-        codex_cli_binary: str = "codex",
+        filter_model: str = "haiku",
     ) -> None:
         # Holds no session as instance state — each coroutine opens its own.
         self._sessionmaker = sessionmaker
-        # Stages 1-2 (filter + classify): gpt-4o-mini via the OpenAI API, or
-        # `codex exec` on a ChatGPT subscription when filter_provider='codex_cli'.
-        self._openai: OpenAIClient | CodexCLIClient
-        if filter_provider == "codex_cli":
-            self._openai = CodexCLIClient(binary=codex_cli_binary)
-            self._filter_model = CODEX_MODEL_LABEL
-        else:
-            self._openai = OpenAIClient(http, openai_api_key)
-            self._filter_model = "gpt-4o-mini"
-        # Stage 3 consilium: three seats (coordinator/analyst/critic), each an
-        # OpenRouter client. v1 points all three at DeepSeek (cheap; roles do
-        # the differentiating) but the per-seat model is configurable. The
-        # mandatory-key check happens at `analysis_service_cm` entry so a
-        # misconfigured run fails fast rather than at the first synthesis.
+        # Stages 1-2 (filter + classify) and stage 3 (consilium seats) all run
+        # on `claude -p` over the account ladder (claude_accounts).
+        self._filter = ClaudeCLIFilterClient(
+            model=claude_model(filter_model, "haiku"), binary=claude_cli_binary
+        )
+        self._filter_model = self._filter.model_label
         # Seats are built per synthesis, not held here: a ClaudeCLIClient
         # owns a CLI session, and reusing one across assets would carry the
         # gold discussion into the oil one.
-        self._provider = consilium_provider
         self._claude_cli_binary = claude_cli_binary
-        self._openrouter_api_key = openrouter_api_key
-        self._http = http
         self._consilium = consilium
         self._veto_threshold = veto_threshold
         self._threshold = filter_threshold
@@ -261,7 +254,11 @@ class AnalysisServiceImpl:
 
             try:
                 filter_outcome, passed = await self._run_filter(
-                    session, news_id, title, snippet, text,
+                    session,
+                    news_id,
+                    title,
+                    snippet,
+                    text,
                     tick_id=tick_id,
                     cost_tracker=cost_tracker,
                 )
@@ -284,7 +281,7 @@ class AnalysisServiceImpl:
                 return Outcome.ok(filter=filter_outcome)
 
             try:
-                result = await self._openai.classify_news(
+                result = await self._filter.classify_news(
                     title,
                     snippet,
                     assets=self._classifier_assets,
@@ -293,9 +290,7 @@ class AnalysisServiceImpl:
                 )
             except (LLMTimeoutError, LLMValidationError, httpx.HTTPStatusError) as exc:
                 self._alert("classifier_llm_failure", news_id=news_id, exc=exc)
-                return Outcome.fail(
-                    f"classifier_{type(exc).__name__}", filter=filter_outcome
-                )
+                return Outcome.fail(f"classifier_{type(exc).__name__}", filter=filter_outcome)
 
             if result is None:
                 logger.warning("classify_news returned None news_id=%d", news_id)
@@ -349,9 +344,7 @@ class AnalysisServiceImpl:
         async def _one(news: News) -> tuple[News, Outcome]:
             if on_start is not None:
                 on_start(news)
-            outcome = await self.classify_and_persist(
-                news, tick_id, cost_tracker=cost_tracker
-            )
+            outcome = await self.classify_and_persist(news, tick_id, cost_tracker=cost_tracker)
             if on_complete is not None:
                 on_complete(news, outcome)
             return news, outcome
@@ -382,20 +375,17 @@ class AnalysisServiceImpl:
                 )
         return by_asset
 
-    def _seat(self, seat: SeatConfig) -> OpenRouterClient | ClaudeCLIClient:
-        """Build one consilium seat on the configured transport.
+    def _seat(self, seat: SeatConfig) -> ClaudeCLIClient:
+        """Build one consilium seat on the Claude CLI.
 
         Called per synthesis: a CLI seat carries a session, so one instance
         must not outlive the discussion it belongs to.
         """
-        if self._provider == _PROVIDER_CLAUDE_CLI:
-            return ClaudeCLIClient(
-                model=seat.model,
-                effort=seat.effort,
-                binary=self._claude_cli_binary,
-            )
-        # OpenRouter has no effort knob — the seat's model carries the choice.
-        return OpenRouterClient(self._http, self._openrouter_api_key, model=seat.model)
+        return ClaudeCLIClient(
+            model=claude_model(seat.model),
+            effort=seat.effort,
+            binary=self._claude_cli_binary,
+        )
 
     async def synthesize_for_asset(
         self,
@@ -446,9 +436,7 @@ class AnalysisServiceImpl:
             consilium = await moderator.run(
                 asset=asset,
                 asset_label=(
-                    self._instrument_labels.get(asset)
-                    if self._instrument_labels
-                    else None
+                    self._instrument_labels.get(asset) if self._instrument_labels else None
                 ),
                 news_items=news_items,
                 quote=quote,
@@ -495,9 +483,7 @@ class AnalysisServiceImpl:
         prepare_inputs: Callable[[str], Awaitable[SynthInputs | None]],
         cost_tracker: CostTracker | None = None,
         on_start: Callable[[str], None] | None = None,
-        on_complete: (
-            Callable[[str, Outcome, SynthInputs | None], None] | None
-        ) = None,
+        on_complete: (Callable[[str, Outcome, SynthInputs | None], None] | None) = None,
         on_turn: Callable[[str, Turn], None] | None = None,
         on_verdict: Callable[[str, Verdict], None] | None = None,
     ) -> dict[str, Outcome]:
@@ -520,17 +506,13 @@ class AnalysisServiceImpl:
         state (ADR-0003) — the orchestrator wires these into
         `progress.wave2_*`.
         """
-        items_iter = [
-            (asset, items)
-            for asset, items in classifications_by_asset.items()
-            if items
-        ]
+        items_iter = [(asset, items) for asset, items in classifications_by_asset.items() if items]
         if not items_iter:
             return {}
 
-        async def _one(asset: str, items: list[ClassifiedNewsItem]) -> tuple[
-            str, Outcome, SynthInputs | None
-        ]:
+        async def _one(
+            asset: str, items: list[ClassifiedNewsItem]
+        ) -> tuple[str, Outcome, SynthInputs | None]:
             if on_start is not None:
                 on_start(asset)
             inputs: SynthInputs | None
@@ -569,9 +551,7 @@ class AnalysisServiceImpl:
                 on_complete(asset, outcome, inputs)
             return asset, outcome, inputs
 
-        results = await asyncio.gather(
-            *[_one(asset, items) for asset, items in items_iter]
-        )
+        results = await asyncio.gather(*[_one(asset, items) for asset, items in items_iter])
         return {asset: outcome for asset, outcome, _ in results}
 
     async def list_unprocessed_signals(
@@ -580,9 +560,7 @@ class AnalysisServiceImpl:
         """Signals not yet consumed by Phase 3, oldest first."""
         return await repo.list_unprocessed_signals(session, limit)
 
-    async def mark_signal_processed(
-        self, session: AsyncSession, signal_id: int
-    ) -> None:
+    async def mark_signal_processed(self, session: AsyncSession, signal_id: int) -> None:
         """Stamp a signal as processed and commit, so it is not re-evaluated."""
         await repo.mark_signal_processed(session, signal_id)
         await session.commit()
@@ -628,12 +606,8 @@ class AnalysisServiceImpl:
             except IntegrityError:
                 await session.rollback()
                 existing = await repo.get_classification_by_news_id(session, news_id)
-                logger.info(
-                    "classification idempotency race news_id=%d", news_id
-                )
-                return Outcome.ok(
-                    classification=existing or result, filter=filter_outcome
-                )
+                logger.info("classification idempotency race news_id=%d", news_id)
+                return Outcome.ok(classification=existing or result, filter=filter_outcome)
             except OperationalError as exc:
                 await session.rollback()
                 if attempt >= 2:
@@ -656,9 +630,7 @@ class AnalysisServiceImpl:
                 )
             except SQLAlchemyError as exc:
                 await session.rollback()
-                self._alert(
-                    "classification_db_failure", news_id=news_id, exc=exc
-                )
+                self._alert("classification_db_failure", news_id=news_id, exc=exc)
                 raise
 
         logger.info(
@@ -764,9 +736,7 @@ class AnalysisServiceImpl:
                 )
             except SQLAlchemyError as exc:
                 await session.rollback()
-                self._alert(
-                    "synth_db_failure", asset=asset, tick_id=tick_id, exc=exc
-                )
+                self._alert("synth_db_failure", asset=asset, tick_id=tick_id, exc=exc)
                 raise
 
         # Everything needed to answer "why did this tick produce no signal"
@@ -788,7 +758,7 @@ class AnalysisServiceImpl:
         )
         return Outcome.ok(synthesis=replace(synthesis, signal_id=signal_id))
 
-    # ── filter (openai-only — Qwen tier removed) ──────────────────────────
+    # ── filter (Claude CLI) ──────────────────────────
 
     async def _run_filter(
         self,
@@ -803,13 +773,15 @@ class AnalysisServiceImpl:
     ) -> tuple[FilterOutcome, bool]:
         """gpt-4o-mini relevance filter. Returns (filter_outcome, passed).
         Commits the llm_calls row on `session`. Fail-closed (returns
-        (filter_outcome, False)) if OpenAI is down or rate-limited.
+        (filter_outcome, False)) if the CLI fails or every account is limited.
 
         Propagates LLM-tier and DB exceptions to the caller (the error
         matrix lives in `classify_and_persist`).
         """
-        result = await self._openai.classify_relevance(
-            title, snippet, text,
+        result = await self._filter.classify_relevance(
+            title,
+            snippet,
+            text,
             assets=self._classifier_assets,
             labels=self._instrument_labels,
             cost_tracker=cost_tracker,
@@ -829,7 +801,8 @@ class AnalysisServiceImpl:
                 confidence=None,
             )
             logger.warning(
-                "openai filter down -- fail-closed for news_id=%d", news_id,
+                "claude filter down -- fail-closed for news_id=%d",
+                news_id,
             )
             return outcome, False
 
@@ -867,7 +840,7 @@ class AnalysisServiceImpl:
             impact=result.impact,
         )
         logger.info(
-            "openai filter: news=%r decision=%s impact=%s confidence=%s",
+            "claude filter: news=%r decision=%s impact=%s confidence=%s",
             title,
             decision,
             result.impact,
@@ -907,9 +880,7 @@ class AnalysisServiceImpl:
             },
         )
 
-    def _alert(
-        self, event: str, *, exc: BaseException, **context: object
-    ) -> None:
+    def _alert(self, event: str, *, exc: BaseException, **context: object) -> None:
         """Emit a structured critical alert (ADR-0016 logs-only observability)."""
         logger.exception(
             event,

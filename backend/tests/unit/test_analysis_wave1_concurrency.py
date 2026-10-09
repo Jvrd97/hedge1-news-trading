@@ -17,13 +17,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from src.analysis import concurrency
 from src.analysis.schemas import Classification, Outcome
 from src.analysis.services import AnalysisServiceImpl
+from src.settings.repo import ConsiliumConfig, SeatConfig
 from src.shared import config as cfg
+
+_SEAT = SeatConfig("sonnet")
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,21 +88,17 @@ class _PassQwen:
         return _R()
 
 
-def _make_svc(
-    sessionmaker: Any, openai_stub: _ConcurrencyTrackingOpenAI
-) -> AnalysisServiceImpl:
+def _make_svc(sessionmaker: Any, openai_stub: _ConcurrencyTrackingOpenAI) -> AnalysisServiceImpl:
     svc = AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="fake-qwen",
-        qwen_threshold=0.5,
+        filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
         classifier_assets=("US500",),
+        claude_cli_binary="claude",
+        consilium=ConsiliumConfig(coordinator=_SEAT, analyst=_SEAT, critic=_SEAT, optimist=_SEAT),
+        veto_threshold=0.9,
     )
-    svc._qwen = _PassQwen()  # type: ignore[assignment]
-    svc._openai = openai_stub  # type: ignore[assignment]
+    svc._filter = openai_stub  # type: ignore[assignment]
     return svc
 
 
@@ -110,7 +108,7 @@ def _make_svc(
 async def test_openai_semaphore_caps_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
     """20 concurrent classifier calls observe peak holders bounded by the
     configured `analysis_openai_concurrency` setting."""
-    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency",3)
+    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency", 3)
     concurrency.reset()
 
     stub = _ConcurrencyTrackingOpenAI()
@@ -120,9 +118,7 @@ async def test_openai_semaphore_caps_in_flight(monkeypatch: pytest.MonkeyPatch) 
     svc = _make_svc(sm, stub)
 
     async def _noop_persist(**kwargs: Any) -> Outcome:
-        return Outcome.ok(
-            classification=kwargs["result"], filter=kwargs["filter_outcome"]
-        )
+        return Outcome.ok(classification=kwargs["result"], filter=kwargs["filter_outcome"])
 
     monkeypatch.setattr(svc, "_persist_classification", _noop_persist)
     # Also skip the per-news `has_classification` repo call and the filter
@@ -166,7 +162,7 @@ async def test_wave_aggregates_regardless_of_completion_order(
 ) -> None:
     """10 fake news items processed in parallel; the `{asset: [...]}` map
     contains all 10 items regardless of completion order."""
-    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency",5)
+    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency", 5)
     concurrency.reset()
 
     stub = _ConcurrencyTrackingOpenAI()
@@ -204,6 +200,9 @@ async def test_wave_aggregates_regardless_of_completion_order(
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"
+            self.full_text = None
+            self.url = f"https://example.com/{nid}"
+            self.source = "example.com"
             self.published_at = datetime(2026, 5, 16, 10, 0, tzinfo=UTC)
 
     news_list = [_N(i) for i in range(10)]
@@ -223,7 +222,7 @@ async def test_wave_partial_failure_yields_fail_for_one(
 ) -> None:
     """One coroutine returns Outcome.fail; the other 9 succeed and land in
     the per-asset map; wave still resolves cleanly."""
-    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency",5)
+    monkeypatch.setattr(cfg.get_settings(), "analysis_openai_concurrency", 5)
     concurrency.reset()
 
     sm = async_sessionmaker()
@@ -261,11 +260,16 @@ async def test_wave_partial_failure_yields_fail_for_one(
             self.id = nid
             self.title = f"n{nid}"
             self.snippet = "s"
+            self.full_text = None
+            self.url = f"https://example.com/{nid}"
+            self.source = "example.com"
             self.published_at = datetime(2026, 5, 16, 10, 0, tzinfo=UTC)
 
     news_list = [_N(i) for i in range(10)]
     result = await svc.run_filter_and_classify_wave(
-        news_list, tick_id=1, on_complete=_on_complete  # type: ignore[arg-type]
+        news_list,
+        tick_id=1,
+        on_complete=_on_complete,  # type: ignore[arg-type]
     )
 
     # 9 successes -> all in GOLD bucket; news_id=3 was a fail, not included.

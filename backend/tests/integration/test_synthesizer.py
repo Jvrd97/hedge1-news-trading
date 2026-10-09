@@ -154,13 +154,10 @@ def _make_svc(engine: AsyncEngine, http: httpx.AsyncClient) -> AnalysisServiceIm
         sessionmaker=async_sessionmaker(
             bind=engine, expire_on_commit=False, autoflush=False
         ),
-        http=http,
-        ollama_url="http://localhost:11434",
-        qwen_model="qwen2.5:3b-instruct",
-        qwen_threshold=0.6,
+        filter_threshold=0.6,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key="test-key",
         classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
+        claude_cli_binary="claude",
     )
 
 

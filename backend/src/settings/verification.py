@@ -1,4 +1,4 @@
-# [review:need-review] apikeys-01
+# [review:need-review] claude-accounts
 # summary: the "check" button behind each credential — ask the provider whether
 # it accepts the resolved value, and answer with a verdict, never a value.
 """Does the provider accept the credential we would actually use?
@@ -12,7 +12,7 @@ Two rules shape everything here.
 
 **The value is never in the answer.** The result carries a boolean and a phrase
 from a fixed vocabulary. Provider response bodies are not forwarded — Capital.com
-and OpenRouter both echo request context into their error envelopes, and a
+and Currents both echo request context into their error envelopes, and a
 "detail" field that pastes an upstream body is how a key ends up in a browser
 tab and in a support screenshot.
 
@@ -32,7 +32,6 @@ from enum import StrEnum
 
 import httpx
 
-from src.analysis.api import verify_openai_key, verify_openrouter_key
 from src.news.api import verify_currents_key
 from src.settings.credentials import CredentialName, env_values
 from src.shared.clients.capital_com import (
@@ -102,10 +101,6 @@ async def verify(name: CredentialName, settings: Settings) -> VerificationResult
 
 
 async def _ask_provider(name: CredentialName, value: str) -> bool:
-    if name == "openai_api_key":
-        return await verify_openai_key(value)
-    if name == "openrouter_api_key":
-        return await verify_openrouter_key(value)
     return await verify_currents_key(value)
 
 
@@ -128,7 +123,7 @@ async def _verify_broker(name: CredentialName, settings: Settings) -> Verificati
         return VerificationResult(name, Verdict.VALID, _BROKER_ACCOUNT_REFUSED)
     except CapitalAuthError:
         return VerificationResult(name, Verdict.INVALID, _REJECTED)
-    except (CapitalTransportError, httpx.HTTPError):
+    except CapitalTransportError, httpx.HTTPError:
         return VerificationResult(name, Verdict.UNKNOWN, _UNREACHABLE)
     return VerificationResult(name, Verdict.VALID, _ACCEPTED)
 

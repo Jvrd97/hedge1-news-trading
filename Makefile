@@ -129,23 +129,11 @@ update-prod:  ## Pull main + rebuild + migrate + load epics + smoke test (run ON
 deploy:  ## Alias for update-prod — the one command CI runs over SSH.
 	$(MAKE) update-prod
 
-claude-check:  ## Verify the Claude CLI inside hedge1-web is installed AND authenticated.
+claude-check:  ## Round-trip every Claude account of the ladder (CLAUDE_OAUTH_TOKENS) inside hedge1-web.
 	@echo "→ binary"
 	@$(COMPOSE) exec -T hedge1-web claude --version
-	@echo "→ auth"
-	@$(COMPOSE) exec -T hedge1-web claude auth status \
-		| grep -q '"loggedIn": true' \
-		&& echo "  ✓ authenticated" \
-		|| { echo "  ✗ not authenticated — set CLAUDE_CODE_OAUTH_TOKEN in $(ENV_FILE) and re-run 'make up'"; exit 1; }
-	@echo "→ round trip"
-	@$(COMPOSE) exec -T hedge1-web claude -p "reply with the single word OK" \
-		--output-format json --tools "" --disable-slash-commands \
-		--setting-sources "" --strict-mcp-config \
-		--system-prompt "Answer in one word." \
-		--model "$${CONSILIUM_CRITIC_MODEL:-claude-opus-4-8}" \
-		| grep -q '"is_error":false' \
-		&& echo "  ✓ CLI round trip OK" \
-		|| { echo "  ✗ CLI call failed"; exit 1; }
+	@echo "→ accounts (✓ ok, ~ in usage limit, ✗ not logged in)"
+	@$(COMPOSE) exec -T hedge1-web python -m src.cli.main claude-check 2>/dev/null
 
 ship:  ## Проверки -> AI-сообщение коммита -> commit -> push (обёртка над ai-commit).
 	@command -v ai-commit >/dev/null 2>&1 \

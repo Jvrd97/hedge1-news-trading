@@ -73,12 +73,11 @@ export function useSaveReportSettings() {
   });
 }
 
-/** The five provider credentials, as the settings page is allowed to see them. */
+/** The three provider credentials, as the settings page is allowed to see them.
+ * LLM access is the Claude account ladder (CLAUDE_OAUTH_TOKENS in .env), not a key here. */
 export const CREDENTIAL_NAMES = [
   "capital_com_api_key",
   "capital_com_password",
-  "openai_api_key",
-  "openrouter_api_key",
   "current_api_key",
 ] as const;
 

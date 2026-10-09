@@ -15,7 +15,6 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
 import pytest
 from src.analysis.adapters.openai import OpenAIFilterResult
 from src.analysis.models import LLMCall
@@ -57,20 +56,14 @@ def _make_svc() -> AnalysisServiceImpl:
     seat = SeatConfig(model="m", effort="low")
     svc = AnalysisServiceImpl(
         sessionmaker=MagicMock(),  # unused — _run_filter takes a session arg
-        http=httpx.AsyncClient(),
         filter_threshold=0.5,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key=None,
-        openrouter_api_key="k",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
-        consilium=ConsiliumConfig(
-            coordinator=seat, analyst=seat, critic=seat, optimist=seat
-        ),
+        consilium=ConsiliumConfig(coordinator=seat, analyst=seat, critic=seat, optimist=seat),
         veto_threshold=0.5,
         classifier_assets=("US500",),
     )
-    svc._openai = _FakeOpenAI()  # type: ignore[assignment]
+    svc._filter = _FakeOpenAI()  # type: ignore[assignment]
     return svc
 
 

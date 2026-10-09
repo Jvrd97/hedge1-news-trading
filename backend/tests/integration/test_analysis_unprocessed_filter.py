@@ -9,7 +9,6 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-import httpx
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -77,13 +76,10 @@ def _make_svc(engine: AsyncEngine) -> AnalysisServiceImpl:
         sessionmaker=async_sessionmaker(
             bind=engine, expire_on_commit=False, autoflush=False
         ),
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="qwen2.5:3b-instruct",
-        qwen_threshold=0.6,
+        filter_threshold=0.6,
         daily_budget_usd=Decimal("10.0"),
-        openai_api_key="test-key",
         classifier_assets=("US500", "GOLD", "OIL_CRUDE"),
+        claude_cli_binary="claude",
     )
 
 

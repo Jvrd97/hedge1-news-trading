@@ -1,5 +1,5 @@
-// [review:need-review] selfreview-02
-// summary: added the Reports route and its nav entry.
+// [review:need-review] claude-accounts
+// summary: header badge shows the Claude account ladder (ready/limited per account) instead of the OpenAI key.
 import {
   QueryClient,
   QueryClientProvider,
@@ -198,36 +198,42 @@ function ClickableBadge({
   );
 }
 
-function openaiRows(data: LlmHealth): ConfigRow[] {
+function accountState(limitedUntil: string | null): string {
+  if (limitedUntil === null) return "ready";
+  return `limit until ${new Date(limitedUntil).toLocaleString()}`;
+}
+
+function claudeRows(data: LlmHealth): ConfigRow[] {
+  const config = data.claude_config;
   return [
-    { label: "filter", value: data.openai_config.filter_model },
-    { label: "classifier", value: data.openai_config.classifier_model },
-    { label: "synthesizer", value: data.openai_config.synthesizer_model },
-    {
-      label: "relevance ≥",
-      value: data.openai_config.relevance_threshold.toFixed(2),
-    },
-    {
-      label: "daily budget",
-      value: `$${data.openai_config.daily_budget_usd.toFixed(2)}`,
-    },
-    { label: "api key", value: data.openai_config.key_present ? "set" : "missing" },
+    ...config.accounts.map(account => ({
+      label: account.name,
+      value: accountState(account.limited_until),
+    })),
+    { label: "filter", value: config.filter_model },
+    { label: "narrator", value: config.narrator_model },
+    { label: "relevance ≥", value: config.relevance_threshold.toFixed(2) },
+    { label: "cli binary", value: config.binary_present ? "present" : "missing" },
   ];
 }
+
+const CLAUDE_VARIANT: Record<LlmHealth["claude"], BadgeVariant> = {
+  ready: "success",
+  limited: "destructive",
+  missing: "destructive",
+};
 
 function LlmStatusBadges() {
   const { data, isLoading, isError } = useLlmHealthQuery();
   if (isLoading) return <Badge variant="secondary">llm…</Badge>;
   if (isError || !data) return <Badge variant="destructive">llm:off</Badge>;
 
-  const openaiVariant: BadgeVariant = data.openai === "configured" ? "success" : "destructive";
-
   return (
     <ClickableBadge
-      variant={openaiVariant}
-      label={`gpt:${data.openai}`}
-      popoverTitle="OpenAI config"
-      rows={openaiRows(data)}
+      variant={CLAUDE_VARIANT[data.claude]}
+      label={`claude:${data.claude}`}
+      popoverTitle="Claude accounts"
+      rows={claudeRows(data)}
     />
   );
 }

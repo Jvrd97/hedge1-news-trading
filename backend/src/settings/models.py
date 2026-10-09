@@ -1,4 +1,4 @@
-# [review:need-review] apikeys-01
+# [review:need-review] claude-accounts
 # summary: added api_credentials — one row, one encrypted column per provider
 # credential, empty string meaning "this deployment runs on the env value".
 from __future__ import annotations
@@ -15,7 +15,7 @@ from src.shared.db.base import Base
 # never create a second configuration that nothing reads.
 SINGLETON_ID = 1
 
-# A provider model name: an OpenRouter slug, a CLI alias, an OpenAI model id.
+# A Claude CLI model name: an alias (opus/sonnet/haiku) or a full model id.
 # One width for every column that stores one.
 MODEL_NAME_MAX_LENGTH = 128
 
@@ -45,14 +45,10 @@ class ConsiliumSettings(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
-    coordinator_model: Mapped[str] = mapped_column(
-        String(MODEL_NAME_MAX_LENGTH), nullable=False
-    )
+    coordinator_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
     analyst_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
     critic_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
-    optimist_model: Mapped[str] = mapped_column(
-        String(MODEL_NAME_MAX_LENGTH), nullable=False
-    )
+    optimist_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
     # NULL effort = leave the flag off and let the CLI pick its own default.
     coordinator_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
     analyst_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -75,9 +71,7 @@ class ReportSettings(Base):
     """
 
     __tablename__ = "report_settings"
-    __table_args__ = (
-        CheckConstraint(f"id = {SINGLETON_ID}", name="ck_report_settings_singleton"),
-    )
+    __table_args__ = (CheckConstraint(f"id = {SINGLETON_ID}", name="ck_report_settings_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     narrator_model: Mapped[str] = mapped_column(String(MODEL_NAME_MAX_LENGTH), nullable=False)
@@ -94,9 +88,7 @@ class RiskSettings(Base):
     """
 
     __tablename__ = "risk_settings"
-    __table_args__ = (
-        CheckConstraint(f"id = {SINGLETON_ID}", name="ck_risk_settings_singleton"),
-    )
+    __table_args__ = (CheckConstraint(f"id = {SINGLETON_ID}", name="ck_risk_settings_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     position_pct: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False)
@@ -123,21 +115,13 @@ class ApiCredentials(Base):
     """
 
     __tablename__ = "api_credentials"
-    __table_args__ = (
-        CheckConstraint(f"id = {SINGLETON_ID}", name="ck_api_credentials_singleton"),
-    )
+    __table_args__ = (CheckConstraint(f"id = {SINGLETON_ID}", name="ck_api_credentials_singleton"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     capital_com_api_key: Mapped[str] = mapped_column(
         String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
     )
     capital_com_password: Mapped[str] = mapped_column(
-        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
-    )
-    openai_api_key: Mapped[str] = mapped_column(
-        String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
-    )
-    openrouter_api_key: Mapped[str] = mapped_column(
         String(ENCRYPTED_VALUE_MAX_LENGTH), nullable=False, server_default=text("''")
     )
     current_api_key: Mapped[str] = mapped_column(

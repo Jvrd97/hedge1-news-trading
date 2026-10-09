@@ -15,7 +15,6 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from src.analysis.consilium.schemas import ChatReply, Turn, Verdict, VoteReply
 from src.analysis.schemas import ClassifiedNewsItem, Outcome, SynthInputs
@@ -66,18 +65,14 @@ def _agent(vote: VoteReply, *, consensus: bool | None = None) -> AsyncMock:
 def _svc() -> AnalysisServiceImpl:
     return AnalysisServiceImpl(
         sessionmaker=AsyncMock(),
-        http=httpx.AsyncClient(),
         filter_threshold=0.5,
         daily_budget_usd=Decimal("10"),
-        openai_api_key="k",
-        openrouter_api_key="k",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
         consilium=ConsiliumConfig(
-            coordinator=SeatConfig("deepseek/x"),
-            analyst=SeatConfig("deepseek/x"),
-            critic=SeatConfig("deepseek/x"),
-            optimist=SeatConfig("deepseek/x"),
+            coordinator=SeatConfig("sonnet"),
+            analyst=SeatConfig("sonnet"),
+            critic=SeatConfig("sonnet"),
+            optimist=SeatConfig("sonnet"),
         ),
         veto_threshold=0.8,
         classifier_assets=("GOLD",),
@@ -101,9 +96,16 @@ async def test_run_synth_wave_streams_turns_into_progress(
     progress.start()
     svc = _svc()
     # Swap the three consilium seats for deterministic mocks.
-    svc._coordinator = _agent(_vote("BUY", with_prices=True), consensus=True)
-    svc._analyst = _agent(_vote("BUY"))
-    svc._critic = _agent(_vote("SELL"))
+    # Built in order: coordinator, analyst, optimist, critic.
+    seats = iter(
+        [
+            _agent(_vote("BUY", with_prices=True), consensus=True),
+            _agent(_vote("BUY")),
+            _agent(_vote("BUY")),
+            _agent(_vote("SELL")),
+        ]
+    )
+    monkeypatch.setattr(svc, "_seat", lambda _seat: next(seats))
 
     # Stub persistence: the live stream is independent of the final DB write.
     async def _ok(**_: Any) -> Outcome:
@@ -156,10 +158,12 @@ async def test_run_synth_wave_streams_turns_into_progress(
     assert {t["agent"] for t in snap["consilium_turns"]} == {
         "COORDINATOR",
         "ANALYST",
+        "OPTIMIST",
         "CRITIC",
     }
     assert {v["agent"] for v in snap["consilium_verdicts"]} == {
         "COORDINATOR",
         "ANALYST",
+        "OPTIMIST",
         "CRITIC",
     }

@@ -115,22 +115,22 @@ def test_absent_in_both_places_is_an_empty_string_not_none() -> None:
 def test_apply_puts_the_resolved_values_back_on_settings() -> None:
     settings = _settings(**{n: ENV_KEY for n in CREDENTIAL_NAMES})
 
-    applied = apply(settings, merge({"openai_api_key": DB_KEY}, settings))
+    applied = apply(settings, merge({"current_api_key": DB_KEY}, settings))
 
-    assert reveal(applied.openai_api_key) == DB_KEY
+    assert reveal(applied.current_api_key) == DB_KEY
     assert reveal(applied.capital_com_api_key) == ENV_KEY
 
 
 def test_apply_turns_an_unset_credential_into_none() -> None:
-    """Consumers test `if not settings.openai_api_key` — `""` must not sneak in."""
+    """Consumers test `if not settings.current_api_key` — `""` must not sneak in."""
     applied = apply(_settings(), merge({}, _settings()))
 
-    assert applied.openai_api_key is None
+    assert applied.current_api_key is None
     assert applied.capital_com_password is None
 
 
 def test_apply_leaves_the_rest_of_settings_alone() -> None:
-    settings = _settings(openai_api_key=ENV_KEY)
+    settings = _settings(current_api_key=ENV_KEY)
 
     applied = apply(settings, merge({}, settings))
 

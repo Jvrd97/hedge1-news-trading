@@ -43,16 +43,6 @@ const META: Record<CredentialName, CredentialMeta> = {
     hint: "Paired with the API key; the broker rejects one without the other.",
     broker: true,
   },
-  openai_api_key: {
-    label: "OpenAI API key",
-    hint: "Filter, classifier and the report narrator.",
-    broker: false,
-  },
-  openrouter_api_key: {
-    label: "OpenRouter API key",
-    hint: "The consilium seats that are not served by the Claude CLI.",
-    broker: false,
-  },
   current_api_key: {
     label: "Currents API key",
     hint: "The news feed phase 0 pulls from.",

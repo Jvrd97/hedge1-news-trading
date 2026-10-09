@@ -150,13 +150,10 @@ def _make_svc(engine: AsyncEngine) -> AnalysisServiceImpl:  # type: ignore[type-
         sessionmaker=async_sessionmaker(
             bind=engine, expire_on_commit=False, autoflush=False
         ),
-        http=httpx.AsyncClient(),
-        ollama_url="http://localhost:11434",
-        qwen_model="qwen2.5:3b-instruct",
-        qwen_threshold=0.6,
+        filter_threshold=0.6,
         daily_budget_usd=Decimal("10"),
-        openai_api_key="test-key",
         classifier_assets=("US500", "GOLD"),
+        claude_cli_binary="claude",
     )
 
 

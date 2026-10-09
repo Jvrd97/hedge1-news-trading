@@ -16,7 +16,6 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import (
@@ -134,12 +133,8 @@ def _make_service(engine: AsyncEngine) -> AnalysisServiceImpl:
     )
     return AnalysisServiceImpl(
         sessionmaker=sessionmaker,
-        http=httpx.AsyncClient(),
         filter_threshold=0.6,
         daily_budget_usd=Decimal("10"),
-        openai_api_key="unused",
-        openrouter_api_key="unused",
-        consilium_provider="openrouter",
         claude_cli_binary="claude",
         consilium=ConsiliumConfig(
             coordinator=SeatConfig("deepseek/deepseek-v4-pro"),
