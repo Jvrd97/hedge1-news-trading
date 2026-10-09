@@ -178,6 +178,13 @@ class Settings(BaseSettings):
             "operator has saved one. One call per report (ADR-0015)."
         ),
     )
+    chat_model: str = Field(
+        default="sonnet",
+        description=(
+            "Model behind the operator chat: one reply per message, plus a "
+            "short memory-extraction call after it. Outside the tick's budget."
+        ),
+    )
     consilium_veto_threshold: float = Field(
         default=0.9,
         description=(
