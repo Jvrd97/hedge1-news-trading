@@ -1,8 +1,47 @@
 # hedge1
 
-Autonomous demo-trading system: news → LLM analysis → Capital.com demo trades, with a React dashboard. Modular monolith, async Python 3.14, Postgres 16, Bun-built React frontend served by FastAPI.
+**A news-driven trading system with an LLM debate, risk checks and idempotent order execution.**
+It runs on a Capital.com **demo account only. No returns are claimed** — this repository shows the engineering, not a trading result.
 
-Architecture lives in [`docs/architecture/`](docs/architecture/) and design decisions in [`docs/adr/`](docs/adr/). Slice #1 is the **foundation-to-scheduler** vertical: news ingestion → Qwen filter → GPT analysis → risk → demo execution, driven automatically by an in-process hourly scheduler (ADR-0021).
+| | |
+|---|---|
+| Architecture decisions | **30 ADRs** in [`docs/adr/`](docs/adr/) |
+| Tests | **650+** unit and integration tests (testcontainers-postgres), coverage gate 70% |
+| Quality gates | `mypy --strict`, `ruff`, `tsc`, `oxlint` |
+| Author | Daniil Bystrov, sole author · started May 2026 |
+
+## What it does
+
+Once an hour a scheduler runs one cycle:
+
+```mermaid
+flowchart LR
+  N[News<br/>Currents API] --> F[LLM relevance filter<br/>fail-closed]
+  F --> C[Classifier<br/>instrument + side, JSON schema]
+  C --> D[Debate of 4 LLM seats<br/>coordinator · analyst · critic · optimist]
+  D --> A{Deterministic<br/>aggregation}
+  A -- critic veto / no majority --> X[No trade]
+  A -- strict majority --> R[Risk checks<br/>SL/TP side, spread, min size]
+  R --> E[Idempotent execution<br/>PENDING → SENT → CONFIRMED]
+  E --> B[(Capital.com demo)]
+  B --> Q[Reconciler<br/>closed positions]
+```
+
+- **LLM debate with a veto.** Four seats argue in rounds, then vote in a structured form. A deterministic rule decides: a confident critic `NONE` vetoes the trade even against a majority; otherwise a direction needs a strict majority of at least two votes. Every turn, vote and prompt is stored for audit.
+- **Risk checks.** A signal is rejected if stop or target sit on the wrong side of the price, the target is closer than the spread, the spread is too wide, or the size is below the broker minimum. Position size = capital × share per trade × confidence × leverage, rounded down to the broker step.
+- **Idempotent orders.** Each trade is a state machine with a unique `intent_id`; a retry resumes from the saved state. Every broker HTTP call gets its own short DB transaction (ADR-0011), and a partial unique index blocks a second open trade on the same instrument.
+- **Fail-closed everywhere.** If a model is down, the news item is dropped; a daily LLM budget stops the pipeline before it is exceeded (ADR-0015). Live trading needs two flags at once and is disabled in v1 (ADR-0018).
+- **Reconciliation.** The broker closes positions silently (stop, target, manual); the reconciler matches open trades against `/positions` and history.
+
+## Architecture
+
+Modular monolith: `news`, `analysis`, `risk`, `execution`, `portfolio`, `prices`, `reports`, `settings`, `orchestrator`, `scheduler`, `dashboard`, `health`. A module exposes only `api.py` with Protocol interfaces (ADR-0003). One image runs in several roles: web (FastAPI + built React), scheduler (croniter + asyncio, advisory lock), reconciler, CLI.
+
+LLM transports sit behind one contract: OpenAI API, OpenRouter, Claude Code CLI and Codex CLI. API keys entered in the UI are encrypted with Fernet; the whole app sits behind Basic Auth (ADR-0030).
+
+## Stack
+
+Python 3.14 · FastAPI · SQLAlchemy 2.0 async · Alembic · Pydantic v2 · PostgreSQL 16 · React 19 · Bun · Tailwind 4 · TanStack Query · Docker Compose
 
 ## Quickstart (5 steps)
 
