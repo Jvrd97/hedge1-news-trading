@@ -37,7 +37,7 @@ flowchart LR
 
 Modular monolith: `news`, `analysis`, `risk`, `execution`, `portfolio`, `prices`, `reports`, `settings`, `orchestrator`, `scheduler`, `dashboard`, `health`. A module exposes only `api.py` with Protocol interfaces (ADR-0003). One image runs in several roles: web (FastAPI + built React), scheduler (croniter + asyncio, advisory lock), reconciler, CLI.
 
-LLM transports sit behind one contract: OpenAI API, OpenRouter, Claude Code CLI and Codex CLI. API keys entered in the UI are encrypted with Fernet; the whole app sits behind Basic Auth (ADR-0030).
+LLM calls are isolated in adapters (OpenAI API and Claude Code CLI) instead of being spread across business services. API keys entered in the UI are encrypted with Fernet; the whole app sits behind Basic Auth (ADR-0030).
 
 ## Stack
 
